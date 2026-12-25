@@ -1,0 +1,487 @@
+import express from 'express';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { APP_ROOT, DATA_DIR, DEMO_REPO, IS_SEA, seaModule } from './paths.mjs';
+import { APP_VERSION } from './version.mjs';
+import { loadState, rememberRepo, forgetRepo } from './state.mjs';
+import { initRepository, cloneRepository } from './repos.mjs';
+import { createGitHubService } from './github.mjs';
+import {
+  GitrailError, findRepoRoot, getRepoInfo, getHistory, getCommitDetail, getStatus, getDiff,
+  stageFiles, unstageFiles, discardFile, resolveConflict, commitChanges, rollbackTo, undoRollback,
+  listBranches, createBranch, switchBranch, checkoutDetached, checkoutRemote, renameBranch, deleteBranch,
+  mergeBranch, rebaseBranch, cherryPickCommit, revertCommit, continueOperation, abortOperation,
+  listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
+  listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts,
+} from './git.mjs';
+
+const github = createGitHubService();
+
+const argv = process.argv.slice(IS_SEA ? 1 : 2);
+let port = Number(process.env.PORT) || 4173;
+let portExplicit = Boolean(process.env.PORT);
+let defaultRepo = process.env.GITRAIL_REPO || '';
+let noOpen = process.env.GITRAIL_NO_OPEN === '1';
+let showHelp = false;
+let showVersion = false;
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--port' && argv[i + 1]) { port = Number(argv[++i]) || port; portExplicit = true; }
+  if (argv[i] === '--repo' && argv[i + 1]) defaultRepo = argv[++i];
+  if (argv[i] === '--no-open') noOpen = true;
+  if (argv[i] === '--help' || argv[i] === '-h') showHelp = true;
+  if (argv[i] === '--version' || argv[i] === '-v') showVersion = true;
+}
+if (showVersion) { console.log(APP_VERSION); process.exit(0); }
+if (showHelp) {
+  console.log('Gitrail ' + APP_VERSION + ' — 本地 Git 可视化工作台\n\n用法：\n  Gitrail.exe [选项]\n  node server/index.mjs [选项]\n\n选项：\n  --port <number>   指定本地端口（默认 4173；被占用时自动尝试下一个可用端口）\n  --repo <path>     启动后自动打开指定仓库\n  --no-open         启动后不自动打开浏览器（EXE 默认打开）\n  --version         显示版本号\n  --help            显示这段帮助\n\n数据目录：' + DATA_DIR + '\n服务只监听 127.0.0.1，不会暴露到局域网。');
+  process.exit(0);
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '3mb' }));
+
+const wrap = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+const locks = new Map();
+function withLock(key, task) {
+  const previous = locks.get(key) || Promise.resolve();
+  const run = previous.catch(() => {}).then(task);
+  const stored = run.catch(() => {});
+  locks.set(key, stored);
+  run.finally(() => { if (locks.get(key) === stored) locks.delete(key); }).catch(() => {});
+  return run;
+}
+
+function repoPath(req) {
+  const value = req.method === 'GET' ? req.query.path : req.body?.path;
+  if (typeof value !== 'string' || !value.trim()) throw new GitrailError('缺少仓库路径。', { code: 'PATH_REQUIRED' });
+  return value;
+}
+
+async function rootOf(req) { return findRepoRoot(repoPath(req)); }
+async function mutate(req, handler) {
+  const root = await rootOf(req);
+  return withLock(root, () => handler(root, req));
+}
+
+app.get('/api/health', (req, res) => {
+  res.json({ ok: true, name: 'Gitrail', version: APP_VERSION, bundled: IS_SEA, dataDir: DATA_DIR, time: new Date().toISOString() });
+});
+
+app.get('/api/bootstrap', wrap(async (req, res) => {
+  const state = await loadState();
+  let demoPresent = false;
+  try { await fsp.access(path.join(DEMO_REPO, '.git')); demoPresent = true; } catch {}
+  res.json({ version: APP_VERSION, recents: state.recents, defaultRepo: defaultRepo || null, demoPresent });
+}));
+
+app.post('/api/repos/open', wrap(async (req, res) => {
+  const root = await findRepoRoot(req.body?.path);
+  const repo = await getRepoInfo(root);
+  await rememberRepo(root, repo.name);
+  res.json({ repo });
+}));
+
+app.post('/api/repos/init', wrap(async (req, res) => {
+  const { root } = await initRepository(req.body?.path, { initialBranch: req.body?.initialBranch });
+  const repo = await getRepoInfo(root);
+  await rememberRepo(root, repo.name);
+  res.json({ repo });
+}));
+
+app.post('/api/repos/clone', wrap(async (req, res) => {
+  const { root } = await cloneRepository(req.body?.url, req.body?.path);
+  const repo = await getRepoInfo(root);
+  await rememberRepo(root, repo.name);
+  res.json({ repo });
+}));
+
+app.post('/api/repos/demo', wrap(async (req, res) => {
+  const mod = await import('../scripts/demo-lib.mjs');
+  const result = await mod.ensureDemo({ reset: Boolean(req.body?.reset) });
+  const repo = await getRepoInfo(result.root);
+  await rememberRepo(result.root, repo.name);
+  res.json({ repo });
+}));
+
+app.get('/api/repo', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json({ repo: await getRepoInfo(root) });
+}));
+
+app.get('/api/history', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await getHistory(root, { limit: req.query.limit, skip: req.query.skip, scope: req.query.scope }));
+}));
+
+app.get('/api/commit', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await getCommitDetail(root, String(req.query.hash || '')));
+}));
+
+app.get('/api/status', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const status = await getStatus(root);
+  res.json({ files: status.files, counts: summarizeCounts(status.files) });
+}));
+
+app.get('/api/diff', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const staged = req.query.staged === '1' || req.query.staged === 'true';
+  res.json(await getDiff(root, String(req.query.file || ''), staged));
+}));
+
+app.get('/api/branches', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await listBranches(root));
+}));
+
+app.get('/api/tags', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json({ tags: await listTags(root) });
+}));
+
+app.get('/api/remotes', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json({ remotes: await listRemotes(root) });
+}));
+
+app.get('/api/stashes', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json({ stashes: await listStashes(root) });
+}));
+
+app.get('/api/stashes/diff', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await getStashDiff(root, String(req.query.ref || '')));
+}));
+
+app.get('/api/reflog', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json({ entries: await getReflog(root, Number(req.query.limit) || 80) });
+}));
+
+app.post('/api/stage', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => stageFiles(root, req.body?.files ?? []));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/unstage', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => unstageFiles(root, req.body?.files ?? []));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/discard', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => discardFile(root, req.body?.file));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/conflict/resolve', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => resolveConflict(root, req.body?.file, req.body?.side));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/commit', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => commitChanges(root, { message: req.body?.message, amend: Boolean(req.body?.amend) }));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/rollback', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => rollbackTo(root, req.body?.target, req.body?.mode));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/rollback/undo', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => undoRollback(root, { backupRef: req.body?.backupRef, expectedHead: req.body?.expectedHead, mode: req.body?.mode, indexTree: req.body?.indexTree }));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/branches/create', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => createBranch(root, req.body?.name, req.body?.startPoint || 'HEAD', Boolean(req.body?.checkout)));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/branches/switch', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => switchBranch(root, req.body?.name));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/branches/checkout-detached', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => checkoutDetached(root, req.body?.rev));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/branches/checkout-remote', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => checkoutRemote(root, req.body?.remoteBranch, req.body?.localName));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/branches/rename', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => renameBranch(root, req.body?.oldName, req.body?.newName));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/branches/delete', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => deleteBranch(root, req.body?.name, Boolean(req.body?.force)));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/branches/merge', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => mergeBranch(root, req.body?.source, Boolean(req.body?.noFf)));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/branches/rebase', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => rebaseBranch(root, req.body?.onto));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/sequence/continue', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => continueOperation(root));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/sequence/abort', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => abortOperation(root));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/commits/cherry-pick', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => cherryPickCommit(root, req.body?.hash));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/commits/revert', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => revertCommit(root, req.body?.hash));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/tags/create', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => createTag(root, { name: req.body?.name, target: req.body?.target, message: req.body?.message }));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/tags/delete', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => deleteTag(root, req.body?.name));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/remotes/add', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => addRemote(root, req.body?.name, req.body?.url));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/remotes/remove', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => removeRemote(root, req.body?.name));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/sync', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => syncRemote(root, req.body?.action));
+  res.json({ ok: true, ...result });
+}));
+
+app.get('/api/github/overview', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await github.overview(root));
+}));
+
+app.post('/api/github/session', wrap(async (req, res) => {
+  const result = await github.connect(req.body?.token);
+  res.json({ ok: true, auth: result.auth, rateLimit: result.rateLimit });
+}));
+
+app.post('/api/github/disconnect', wrap(async (req, res) => {
+  const result = await github.disconnect();
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/pulls', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.createPullRequest(root, {
+    title: req.body?.title,
+    body: req.body?.body,
+    head: req.body?.head,
+    base: req.body?.base,
+    draft: Boolean(req.body?.draft),
+  });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/push', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => github.pushCurrentBranch(root));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/publish', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => github.publishRepository(root, {
+    name: req.body?.name,
+    description: req.body?.description,
+    private: Boolean(req.body?.private),
+  }));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/stashes/create', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => createStash(root, { message: req.body?.message, includeUntracked: Boolean(req.body?.includeUntracked) }));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/stashes/action', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => stashAction(root, req.body?.ref, req.body?.action));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/repos/forget', wrap(async (req, res) => {
+  const recents = await forgetRepo(String(req.body?.path || ''));
+  res.json({ ok: true, recents });
+}));
+
+app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在。', code: 'NOT_FOUND' }));
+
+const distDir = path.join(APP_ROOT, 'dist');
+let bundledAssetKeys = [];
+if (IS_SEA && seaModule && typeof seaModule.getAssetKeys === 'function') {
+  try { bundledAssetKeys = seaModule.getAssetKeys(); } catch { bundledAssetKeys = []; }
+}
+const hasBundledUi = IS_SEA && bundledAssetKeys.includes('index.html');
+
+function sendBundledAsset(res, key, asset) {
+  const ext = path.extname(key).toLowerCase();
+  const contentTypes = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.svg': 'image/svg+xml; charset=utf-8',
+    '.woff2': 'font/woff2',
+    '.json': 'application/json; charset=utf-8',
+  };
+  res.setHeader('Content-Type', contentTypes[ext] || 'application/octet-stream');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', key.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
+  res.status(200).send(asset);
+}
+
+if (hasBundledUi) {
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    if (req.path.startsWith('/api')) return next();
+    let key;
+    try { key = decodeURIComponent(req.path).replace(/^\/+/, ''); } catch { return res.status(400).type('text/plain').send('Bad request'); }
+    if (!key) key = 'index.html';
+    if (key.includes('..') || key.includes('\\') || key.includes('\0')) return next();
+    let assetKey = key;
+    let asset = null;
+    try { asset = seaModule.getAsset(assetKey); } catch { asset = null; }
+    if (!asset) {
+      if (path.extname(key)) return res.status(404).type('text/plain; charset=utf-8').send('Not found');
+      assetKey = 'index.html';
+      try { asset = seaModule.getAsset(assetKey); } catch { asset = null; }
+    }
+    if (!asset) return next();
+    return sendBundledAsset(res, assetKey, Buffer.from(asset));
+  });
+} else if (fs.existsSync(path.join(distDir, 'index.html'))) {
+  app.use(express.static(distDir, { index: false, maxAge: 'no-cache' }));
+  app.use((req, res, next) => {
+    if (req.method === 'GET' && !req.path.startsWith('/api')) return res.sendFile(path.join(distDir, 'index.html'));
+    return next();
+  });
+} else {
+  app.get('/', (req, res) => res.status(200).type('text/plain; charset=utf-8').send('Gitrail API 正在运行。请先执行 npm run build，或使用 npm run dev 启动前端。'));
+}
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err instanceof GitrailError) {
+    return res.status(err.status || 400).json({ error: err.message, code: err.code || 'GIT_ERROR', detail: err.detail || null });
+  }
+  if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: '请求内容不是有效的 JSON。', code: 'BAD_JSON' });
+  if (err?.code === 'ENOENT') return res.status(404).json({ error: '路径不存在。', code: 'PATH_NOT_FOUND' });
+  console.error('[gitrail] unexpected error', err);
+  return res.status(500).json({ error: '服务器内部错误：' + (err?.message || '未知错误'), code: 'INTERNAL_ERROR' });
+});
+
+async function existingGitrailInfo(candidatePort) {
+  try {
+    const response = await fetch('http://127.0.0.1:' + candidatePort + '/api/health', { signal: AbortSignal.timeout(1200) });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data && data.name === 'Gitrail' ? data : null;
+  } catch { return null; }
+}
+
+function listenOnce(candidatePort) {
+  return new Promise((resolve, reject) => {
+    const candidate = app.listen(candidatePort, '127.0.0.1');
+    const onError = (error) => { candidate.removeListener('listening', onListening); reject(error); };
+    const onListening = () => { candidate.removeListener('error', onError); resolve(candidate); };
+    candidate.once('error', onError);
+    candidate.once('listening', onListening);
+  });
+}
+
+function openBrowser(url) {
+  if (noOpen) return;
+  try {
+    const command = process.platform === 'win32' ? 'cmd.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+    const args = process.platform === 'win32' ? ['/d', '/c', 'start', '', url] : [url];
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true });
+    child.on('error', () => {});
+    child.unref();
+  } catch { /* Browser opening is a convenience; the URL is printed above. */ }
+}
+
+async function startServer() {
+  const firstPort = port;
+  const candidates = portExplicit ? [firstPort] : Array.from({ length: 21 }, (_, index) => firstPort + index);
+  let lastError = null;
+  let olderVersionFound = null;
+  for (let index = 0; index < candidates.length; index++) {
+    const candidatePort = candidates[index];
+    try {
+      await listenOnce(candidatePort);
+      const url = 'http://127.0.0.1:' + candidatePort;
+      console.log('');
+      console.log('  Gitrail ' + APP_VERSION + ' · 本地 Git 工作台');
+      console.log('  ────────────────────────────────────────────');
+      console.log('  已启动   ' + url);
+      console.log('  数据目录 ' + DATA_DIR);
+      if (defaultRepo) console.log('  默认仓库 ' + defaultRepo);
+      if (candidatePort !== firstPort) console.log('  端口 ' + firstPort + (olderVersionFound ? ' 正被旧版本 Gitrail ' + olderVersionFound + ' 占用' : ' 已被占用') + '，已自动改用 ' + candidatePort + '。');
+      console.log('  关闭此窗口或按 Ctrl+C 可停止服务。');
+      console.log('');
+      if (IS_SEA && !noOpen) openBrowser(url);
+      return;
+    } catch (error) {
+      lastError = error;
+      if (error && error.code === 'EADDRINUSE') {
+        const existing = await existingGitrailInfo(candidatePort);
+        if (existing && existing.version === APP_VERSION) {
+          const url = 'http://127.0.0.1:' + candidatePort;
+          console.log('检测到同版本 Gitrail 已在运行：' + url);
+          if (IS_SEA && !noOpen) openBrowser(url);
+          process.exit(0);
+        }
+        if (existing) {
+          olderVersionFound = existing.version || '未知版';
+          if (portExplicit) {
+            console.error('端口 ' + candidatePort + ' 正被旧版本 Gitrail ' + olderVersionFound + ' 占用。请先关闭旧窗口，或省略 --port 以自动使用下一个可用端口。');
+            process.exitCode = 1;
+            return;
+          }
+          continue;
+        }
+      }
+      if (!error || error.code !== 'EADDRINUSE') break;
+    }
+  }
+  console.error('[gitrail] 无法启动服务：' + (lastError && lastError.message ? lastError.message : '未知错误'));
+  if (lastError && lastError.code === 'EADDRINUSE') console.error('端口 ' + firstPort + ' 已被其他程序占用。可使用 --port 指定另一个端口。');
+  process.exitCode = 1;
+}
+
+process.on('SIGINT', () => { console.log(''); console.log('Gitrail 已停止。'); process.exit(0); });
+startServer();

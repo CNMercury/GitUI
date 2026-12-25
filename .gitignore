@@ -1,0 +1,30 @@
+# 依赖与构建产物
+node_modules/
+dist/
+build-exe/
+release/
+.npm-cache/
+
+# 本地运行状态与测试沙箱
+.gitrail/
+.gitrail-bridge/
+.test-sandbox/
+.test-github-sandbox/
+.ui-sandbox/
+.exe-test-data/
+.exe-test-data-sea/
+.chrome-profile/
+.chrome-probe/
+.*-out.txt
+.server-*.log
+*.tmp
+
+# 可由 npm run demo 重建的演示仓库
+demo-repo/
+demo-origin.git/
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.tsbuildinfo

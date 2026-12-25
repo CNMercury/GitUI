@@ -1,0 +1,605 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { APP_VERSION } from './version.mjs';
+import { GitrailError, listRemotes, getRepoInfo, addRemote, pushBranchToRemote } from './git.mjs';
+import { parseGitHubRemoteUrl } from './github-url.mjs';
+
+const execFileAsync = promisify(execFile);
+const DEFAULT_API_BASE = 'https://api.github.com';
+const ACCEPT_HEADER = 'application/vnd.github+json';
+const API_VERSION = '2022-11-28';
+const REQUEST_TIMEOUT_MS = 15000;
+
+function emptyAuth() {
+  return { authenticated: false, login: null, name: null, avatarUrl: null, htmlUrl: null, source: null, invalid: false };
+}
+
+function numberOr(value, fallback = 0) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+function stringOrNull(value) {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+function safeHttpsUrl(value) {
+  try {
+    const url = new URL(String(value));
+    return url.protocol === 'https:' ? url.href : null;
+  } catch { return null; }
+}
+
+function safeGitHubHtmlUrl(value, fallback) {
+  try {
+    const url = new URL(String(value));
+    const host = url.hostname.toLowerCase().replace(/^www\./, '');
+    if (url.protocol === 'https:' && host === 'github.com') return url.href;
+  } catch {}
+  return fallback;
+}
+
+function headerValue(headers, name) {
+  if (!headers) return null;
+  if (typeof headers.get === 'function') return headers.get(name);
+  const key = Object.keys(headers).find((entry) => entry.toLowerCase() === name.toLowerCase());
+  return key ? String(headers[key]) : null;
+}
+
+function rateFromHeaders(headers) {
+  const remaining = Number(headerValue(headers, 'x-ratelimit-remaining'));
+  const limit = Number(headerValue(headers, 'x-ratelimit-limit'));
+  const reset = Number(headerValue(headers, 'x-ratelimit-reset'));
+  if (!Number.isFinite(remaining) || headerValue(headers, 'x-ratelimit-remaining') === null) return null;
+  return {
+    remaining: Math.max(0, remaining),
+    limit: Number.isFinite(limit) && limit > 0 ? limit : 0,
+    resetAt: Number.isFinite(reset) && reset > 0 ? new Date(reset * 1000).toISOString() : null,
+  };
+}
+
+function mergeRateLimit(current, next) {
+  if (!current) return next || null;
+  if (!next) return current;
+  return next.remaining <= current.remaining ? next : current;
+}
+
+function sourceIdentity(source, user) {
+  const login = stringOrNull(user?.login);
+  return {
+    authenticated: true,
+    login,
+    name: stringOrNull(user?.name),
+    avatarUrl: safeHttpsUrl(user?.avatar_url),
+    htmlUrl: safeGitHubHtmlUrl(user?.html_url, login ? 'https://github.com/' + encodeURIComponent(login) : null),
+    source,
+    invalid: false,
+  };
+}
+
+function resetHint(rateLimit) {
+  if (!rateLimit?.resetAt) return '';
+  const date = new Date(rateLimit.resetAt);
+  if (Number.isNaN(date.getTime())) return '';
+  try { return '（配额预计在 ' + date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + ' 重置）'; } catch { return ''; }
+}
+
+function flattenedValidation(payload) {
+  if (!Array.isArray(payload?.errors)) return [];
+  return payload.errors.map((entry) => {
+    if (typeof entry === 'string') return entry;
+    if (entry && typeof entry === 'object') return [entry.field, entry.message || entry.code].filter(Boolean).join('：');
+    return '';
+  }).filter(Boolean);
+}
+
+function createApiError(status, payload, context = {}) {
+  const raw = typeof payload?.message === 'string' ? payload.message.trim() : '';
+  const validationDetails = flattenedValidation(payload);
+  const detail = [raw, ...validationDetails].filter(Boolean).join(' | ').slice(0, 3000) || null;
+  const rate = context.rateLimit || null;
+  let code = 'GITHUB_API_ERROR';
+  let message = 'GitHub API 请求失败（HTTP ' + status + '）。';
+  let outStatus = status;
+
+  if (status === 401) {
+    code = 'GITHUB_AUTH_INVALID';
+    outStatus = 401;
+    message = 'GitHub 凭据无效或已过期，请重新连接 GitHub。';
+  } else if ((status === 403 || status === 429) && (rate?.remaining === 0 || /rate limit|secondary rate/i.test(raw))) {
+    code = 'GITHUB_RATE_LIMITED';
+    outStatus = 429;
+    message = 'GitHub API 请求次数已达上限，请稍后重试' + resetHint(rate) + '。连接 GitHub 账号可获得更高配额。';
+  } else if (status === 403) {
+    code = 'GITHUB_FORBIDDEN';
+    outStatus = 403;
+    message = context.forbiddenMessage || (/not accessible|resource not accessible|permission/i.test(raw)
+      ? '当前 GitHub 凭据缺少执行此操作所需的权限。创建 Pull Request 需要 Pull requests 写入权限；读取私有仓库需要仓库读取权限。'
+      : '当前 GitHub 凭据无权执行此操作，请确认你拥有该仓库的访问权限。');
+  } else if (status === 404) {
+    code = 'GITHUB_REPO_NOT_FOUND';
+    outStatus = 404;
+    message = context.notFoundMessage || '找不到请求的 GitHub 资源，可能是私有内容，或当前凭据无权访问。';
+  } else if (status === 422) {
+    code = 'GITHUB_VALIDATION';
+    outStatus = 422;
+    const mapped = typeof context.mapValidationMessage === 'function' ? context.mapValidationMessage(payload) : null;
+    if (mapped) message = mapped;
+    else {
+      message = 'GitHub 拒绝了该请求' + (raw && raw !== 'Validation Failed' ? '：' + raw : '。');
+      if (validationDetails.length > 0) message += ' ' + validationDetails.slice(0, 3).join('；');
+    }
+  } else if (status >= 500) {
+    outStatus = 502;
+    code = 'GITHUB_API_UNAVAILABLE';
+    message = 'GitHub 服务暂时不可用（HTTP ' + status + '），请稍后重试。';
+  }
+
+  const error = new GitrailError(message, { status: outStatus, code, detail });
+  error.rateLimit = rate;
+  return error;
+}
+
+function mapPullRequestValidation(payload) {
+  const raw = String(payload?.message || '').toLowerCase();
+  const entries = Array.isArray(payload?.errors) ? payload.errors : [];
+  const details = flattenedValidation(payload).join(' ').toLowerCase();
+  const text = raw + ' ' + details;
+  if (text.includes('already exists')) return '这个 Pull Request 已经存在：这两个分支之间已有开放的 Pull Request。';
+  if (text.includes('no commits between')) return '源分支与目标分支之间没有新的提交，无法创建 Pull Request。';
+  if (entries.some((entry) => entry && typeof entry === 'object' && entry.field === 'head') || /\bhead\b/.test(text)) return '无法创建 Pull Request：源分支不存在或尚未推送到 GitHub。请先推送源分支。';
+  if (entries.some((entry) => entry && typeof entry === 'object' && entry.field === 'base') || /\bbase\b/.test(text)) return '无法创建 Pull Request：目标分支在 GitHub 上不存在。请确认目标分支名称。';
+  return null;
+}
+
+function mapRepositoryValidation(payload) {
+  const text = [payload?.message, ...flattenedValidation(payload)].filter(Boolean).join(' ').toLowerCase();
+  if (/already exists/.test(text)) return '你名下已经有一个同名仓库。请换一个仓库名称，或先到 GitHub 管理已有仓库。';
+  if (/name.*(invalid|reserved|not available)|invalid name/.test(text)) return '仓库名称无效，请使用 ASCII 字母、数字、点、下划线和连字符。';
+  return null;
+}
+
+function validateBranchName(value, label) {
+  const name = String(value || '').trim();
+  if (!name) throw new GitrailError('请选择 Pull Request 的' + label + '。', { code: 'GITHUB_INVALID_PR' });
+  if (name.startsWith('-') || name === '@' || name.includes('..') || name.includes('@{') || name.endsWith('.') || name.endsWith('/') || name.startsWith('/') || name.includes('//') || /[\s~^:?*\\\[\]\x00-\x1f\x7f]/.test(name) || name.length > 255) {
+    throw new GitrailError(label + '名称不合法，请使用有效的 Git 分支名。', { code: 'GITHUB_INVALID_PR' });
+  }
+  return name;
+}
+
+function toRepository(data, remote) {
+  const value = data && typeof data === 'object' ? data : {};
+  const owner = stringOrNull(value.owner?.login) || remote.owner;
+  const name = stringOrNull(value.name) || remote.repo;
+  const fullName = owner + '/' + name;
+  return {
+    id: numberOr(value.id),
+    name,
+    fullName,
+    owner,
+    description: stringOrNull(value.description),
+    htmlUrl: safeGitHubHtmlUrl(value.html_url, remote.webUrl),
+    defaultBranch: stringOrNull(value.default_branch) || 'main',
+    private: Boolean(value.private),
+    archived: Boolean(value.archived),
+    fork: Boolean(value.fork),
+    stars: numberOr(value.stargazers_count),
+    forks: numberOr(value.forks_count),
+    watchers: numberOr(value.subscribers_count, numberOr(value.watchers_count)),
+    openIssuesCount: numberOr(value.open_issues_count),
+    language: stringOrNull(value.language),
+    updatedAt: stringOrNull(value.updated_at),
+    pushedAt: stringOrNull(value.pushed_at),
+  };
+}
+
+function toPullRequest(data, remote) {
+  if (!data || typeof data !== 'object') return null;
+  const number = numberOr(data.number, NaN);
+  if (!Number.isFinite(number) || number <= 0) return null;
+  const title = stringOrNull(data.title);
+  if (!title) return null;
+  const fallbackUrl = remote.webUrl + '/pull/' + number;
+  return {
+    number,
+    title,
+    htmlUrl: safeGitHubHtmlUrl(data.html_url, fallbackUrl),
+    author: stringOrNull(data.user?.login) || '未知作者',
+    headBranch: stringOrNull(data.head?.ref) || stringOrNull(data.head?.label) || '未知分支',
+    baseBranch: stringOrNull(data.base?.ref) || stringOrNull(data.base?.label) || '未知分支',
+    draft: Boolean(data.draft),
+    state: stringOrNull(data.state) || 'open',
+    createdAt: stringOrNull(data.created_at),
+    updatedAt: stringOrNull(data.updated_at) || stringOrNull(data.created_at),
+    comments: numberOr(data.comments),
+  };
+}
+
+function toRelease(data, remote) {
+  if (!data || typeof data !== 'object') return null;
+  const id = numberOr(data.id, NaN);
+  const tagName = stringOrNull(data.tag_name) || stringOrNull(data.tagName);
+  if (!Number.isFinite(id) || id <= 0 || !tagName) return null;
+  const fallbackUrl = remote.webUrl + '/releases/tag/' + encodeURIComponent(tagName);
+  return {
+    id,
+    tagName,
+    name: stringOrNull(data.name),
+    htmlUrl: safeGitHubHtmlUrl(data.html_url, fallbackUrl),
+    author: stringOrNull(data.author?.login) || '未知作者',
+    draft: Boolean(data.draft),
+    prerelease: Boolean(data.prerelease),
+    createdAt: stringOrNull(data.created_at),
+    publishedAt: stringOrNull(data.published_at),
+    assetsCount: Array.isArray(data.assets) ? data.assets.length : numberOr(data.assets_count),
+  };
+}
+
+function toIssue(data, remote) {
+  if (!data || typeof data !== 'object' || data.pull_request) return null;
+  const number = numberOr(data.number, NaN);
+  if (!Number.isFinite(number) || number <= 0) return null;
+  const title = stringOrNull(data.title);
+  if (!title) return null;
+  const labels = Array.isArray(data.labels)
+    ? data.labels.map((label) => typeof label === 'string' ? label : stringOrNull(label?.name)).filter(Boolean).slice(0, 5)
+    : [];
+  return {
+    number,
+    title,
+    htmlUrl: safeGitHubHtmlUrl(data.html_url, remote.webUrl + '/issues/' + number),
+    author: stringOrNull(data.user?.login) || '未知作者',
+    labels,
+    comments: numberOr(data.comments),
+    state: stringOrNull(data.state) || 'open',
+    createdAt: stringOrNull(data.created_at),
+    updatedAt: stringOrNull(data.updated_at) || stringOrNull(data.created_at),
+  };
+}
+
+function repoApiPath(remote) {
+  return '/repos/' + encodeURIComponent(remote.owner) + '/' + encodeURIComponent(remote.repo);
+}
+
+async function defaultGhToken() {
+  try {
+    const { stdout } = await execFileAsync('gh', ['auth', 'token', '--hostname', 'github.com'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+      maxBuffer: 1024 * 1024,
+      env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' },
+    });
+    return String(stdout || '').trim() || null;
+  } catch { return null; }
+}
+
+export async function detectGitHubRemote(repo) {
+  const remotes = await listRemotes(repo);
+  const matches = remotes.filter((remote) => remote.github);
+  const remote = matches.find((entry) => entry.name === 'origin') || matches[0];
+  if (!remote?.github) return null;
+  return {
+    remoteName: remote.name,
+    owner: remote.github.owner,
+    repo: remote.github.repo,
+    fullName: remote.github.fullName,
+    webUrl: remote.github.webUrl,
+    fetchUrl: remote.fetchUrl,
+    pushUrl: remote.pushUrl,
+  };
+}
+
+function pickPublishRemoteName(remotes) {
+  const used = new Set(remotes.map((remote) => remote.name));
+  if (!used.has('origin')) return 'origin';
+  if (!used.has('github')) return 'github';
+  let index = 2;
+  while (used.has('github-' + index)) index += 1;
+  return 'github-' + index;
+}
+
+export function createGitHubService(options = {}) {
+  const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const env = options.env || process.env;
+  const ghTokenProvider = options.ghTokenProvider || defaultGhToken;
+  const apiBase = String(options.apiBase || DEFAULT_API_BASE).replace(/\/+$/, '');
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : REQUEST_TIMEOUT_MS;
+  const pushBranchImpl = typeof options.pushBranchImpl === 'function' ? options.pushBranchImpl : pushBranchToRemote;
+  let sessionToken = null;
+
+  async function apiRequest(token, apiPath, requestOptions = {}) {
+    const url = apiBase + apiPath;
+    const headers = {
+      Accept: ACCEPT_HEADER,
+      'X-GitHub-Api-Version': API_VERSION,
+      'User-Agent': 'Gitrail/' + APP_VERSION,
+    };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const init = { method: requestOptions.method || 'GET', headers, signal: AbortSignal.timeout(timeoutMs) };
+    if (requestOptions.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(requestOptions.body);
+    }
+    let response;
+    try {
+      response = await fetchImpl(url, init);
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw new GitrailError('GitHub 请求超时，请检查网络后重试。', { status: 504, code: 'GITHUB_TIMEOUT' });
+      }
+      throw new GitrailError('无法连接 GitHub API，请检查网络后重试。', { status: 502, code: 'GITHUB_UNREACHABLE' });
+    }
+    const rateLimit = rateFromHeaders(response.headers);
+    let payload = null;
+    try {
+      const text = await response.text();
+      if (text) payload = JSON.parse(text);
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw new GitrailError('读取 GitHub 响应超时，请检查网络后重试。', { status: 504, code: 'GITHUB_TIMEOUT' });
+      }
+      if (!response.ok) payload = null;
+      else throw new GitrailError('GitHub 返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    if (!response.ok) {
+      throw createApiError(response.status, payload, {
+        rateLimit,
+        notFoundMessage: requestOptions.notFoundMessage,
+        mapValidationMessage: requestOptions.mapValidationMessage,
+        forbiddenMessage: requestOptions.forbiddenMessage,
+      });
+    }
+    if (payload === null) throw new GitrailError('GitHub 返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { data: payload, rateLimit };
+  }
+
+  async function candidateToken() {
+    if (sessionToken) return { token: sessionToken, source: 'session' };
+    const envToken = (typeof env.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN.trim()) || (typeof env.GH_TOKEN === 'string' && env.GH_TOKEN.trim()) || '';
+    if (envToken) return { token: envToken, source: 'environment' };
+    let ghToken = '';
+    try { ghToken = String(await ghTokenProvider() || '').trim(); } catch { ghToken = ''; }
+    if (ghToken) return { token: ghToken, source: 'gh' };
+    return null;
+  }
+
+  async function resolveAuth() {
+    const candidate = await candidateToken();
+    if (!candidate) return { token: null, auth: emptyAuth(), rateLimit: null };
+    try {
+      const result = await apiRequest(candidate.token, '/user');
+      return { token: candidate.token, auth: sourceIdentity(candidate.source, result.data), rateLimit: result.rateLimit };
+    } catch (error) {
+      if (error instanceof GitrailError && (error.status === 401 || error.code === 'GITHUB_AUTH_INVALID')) {
+        return {
+          token: null,
+          auth: { ...emptyAuth(), source: candidate.source, invalid: true },
+          rateLimit: error.rateLimit || null,
+        };
+      }
+      throw error;
+    }
+  }
+
+  async function overview(repo) {
+    const result = {
+      remote: null,
+      auth: emptyAuth(),
+      repository: null,
+      pullRequests: [],
+      issues: [],
+      releases: [],
+      rateLimit: null,
+      error: null,
+      fetchedAt: new Date().toISOString(),
+    };
+    try { result.remote = await detectGitHubRemote(repo); }
+    catch (error) {
+      result.error = { message: error?.message || '无法读取远程仓库。', code: error?.code || 'GITHUB_ERROR', status: error?.status || null };
+      return result;
+    }
+    let context;
+    try { context = await resolveAuth(); } catch (error) {
+      result.error = { message: error?.message || '无法验证 GitHub 凭据。', code: error?.code || 'GITHUB_ERROR', status: error?.status || null };
+      result.rateLimit = error?.rateLimit || null;
+      return result;
+    }
+    result.auth = context.auth;
+    result.rateLimit = context.rateLimit;
+    if (!result.remote) return result;
+    let repoResult;
+    try {
+      repoResult = await apiRequest(context.token, repoApiPath(result.remote), {
+        notFoundMessage: '找不到 GitHub 仓库 ' + result.remote.fullName + '。它可能是私有仓库，或当前凭据没有访问权限。',
+      });
+    } catch (error) {
+      result.error = { message: error?.message || '无法读取 GitHub 仓库。', code: error?.code || 'GITHUB_ERROR', status: error?.status || null };
+      result.rateLimit = mergeRateLimit(result.rateLimit, error?.rateLimit);
+      return result;
+    }
+    result.repository = toRepository(repoResult.data, result.remote);
+    result.rateLimit = mergeRateLimit(result.rateLimit, repoResult.rateLimit);
+    const listSuffix = '?state=open&sort=updated&direction=desc&per_page=30';
+    const [pullsResult, issuesResult, releasesResult] = await Promise.allSettled([
+      apiRequest(context.token, repoApiPath(result.remote) + '/pulls' + listSuffix),
+      apiRequest(context.token, repoApiPath(result.remote) + '/issues' + listSuffix),
+      apiRequest(context.token, repoApiPath(result.remote) + '/releases?per_page=10&sort=created&direction=desc'),
+    ]);
+    let listError = null;
+    if (pullsResult.status === 'fulfilled') {
+      result.rateLimit = mergeRateLimit(result.rateLimit, pullsResult.value.rateLimit);
+      if (Array.isArray(pullsResult.value.data)) result.pullRequests = pullsResult.value.data.map((item) => toPullRequest(item, result.remote)).filter(Boolean);
+    } else { listError = listError || pullsResult.reason; }
+    if (issuesResult.status === 'fulfilled') {
+      result.rateLimit = mergeRateLimit(result.rateLimit, issuesResult.value.rateLimit);
+      if (Array.isArray(issuesResult.value.data)) {
+        result.issues = issuesResult.value.data
+          .filter((item) => item && !item.pull_request)
+          .map((item) => toIssue(item, result.remote))
+          .filter(Boolean)
+          .slice(0, 20);
+      }
+    } else { listError = listError || issuesResult.reason; }
+    if (releasesResult.status === 'fulfilled') {
+      result.rateLimit = mergeRateLimit(result.rateLimit, releasesResult.value.rateLimit);
+      if (Array.isArray(releasesResult.value.data)) {
+        result.releases = releasesResult.value.data
+          .map((item) => toRelease(item, result.remote))
+          .filter(Boolean)
+          .slice(0, 10);
+      }
+    } else { listError = listError || releasesResult.reason; }
+    if (listError) {
+      result.rateLimit = mergeRateLimit(result.rateLimit, listError?.rateLimit);
+      result.error = { message: listError?.message || '部分 GitHub 数据读取失败。', code: listError?.code || 'GITHUB_ERROR', status: listError?.status || null };
+    }
+    result.fetchedAt = new Date().toISOString();
+    return result;
+  }
+
+  async function connect(tokenInput) {
+    const token = typeof tokenInput === 'string' ? tokenInput.trim() : '';
+    if (!token || token.length < 8 || token.length > 512 || /\s/.test(token)) {
+      throw new GitrailError('请输入有效的 GitHub 个人访问令牌。', { status: 400, code: 'INVALID_GITHUB_TOKEN' });
+    }
+    const result = await apiRequest(token, '/user');
+    sessionToken = token;
+    return { auth: sourceIdentity('session', result.data), rateLimit: result.rateLimit };
+  }
+
+  async function disconnect() {
+    const hadSession = sessionToken !== null;
+    sessionToken = null;
+    const context = await resolveAuth();
+    return { auth: context.auth, rateLimit: context.rateLimit, clearedSession: hadSession };
+  }
+
+  async function createPullRequest(repo, input = {}) {
+    const remote = await detectGitHubRemote(repo);
+    if (!remote) throw new GitrailError('这个仓库还没有关联 GitHub 远程仓库。请先在“远程”页添加一个 GitHub 地址。', { code: 'GITHUB_REMOTE_NOT_FOUND' });
+    const title = typeof input.title === 'string' ? input.title.trim() : '';
+    if (!title) throw new GitrailError('请填写 Pull Request 标题。', { code: 'GITHUB_INVALID_PR' });
+    if (title.length > 256) throw new GitrailError('Pull Request 标题不能超过 256 个字符。', { code: 'GITHUB_INVALID_PR' });
+    const body = typeof input.body === 'string' ? input.body : '';
+    if (body.length > 65536) throw new GitrailError('Pull Request 描述过长，请精简到 65536 个字符以内。', { code: 'GITHUB_INVALID_PR' });
+    const draft = Boolean(input.draft);
+    const context = await resolveAuth();
+    if (!context.token || !context.auth.authenticated) {
+      throw new GitrailError(context.auth.invalid ? 'GitHub 凭据无效或已过期，请重新连接后再创建 Pull Request。' : '连接 GitHub 账号后才能创建 Pull Request。', { status: 401, code: 'GITHUB_AUTH_REQUIRED' });
+    }
+    let head = typeof input.head === 'string' ? input.head.trim() : '';
+    let base = typeof input.base === 'string' ? input.base.trim() : '';
+    let rateLimit = context.rateLimit;
+    if (!head) {
+      const info = await getRepoInfo(repo);
+      if (!info.branch) throw new GitrailError('当前处于分离 HEAD 状态，请选择要提交 Pull Request 的源分支。', { code: 'GITHUB_INVALID_PR' });
+      head = info.branch;
+    }
+    if (!base) {
+      const repoResult = await apiRequest(context.token, repoApiPath(remote), {
+        notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
+      });
+      rateLimit = mergeRateLimit(rateLimit, repoResult.rateLimit);
+      base = stringOrNull(repoResult.data?.default_branch) || '';
+    }
+    head = validateBranchName(head, '源分支');
+    base = validateBranchName(base, '目标分支');
+    if (head === base) throw new GitrailError('源分支与目标分支不能相同，请选择不同的分支。', { code: 'GITHUB_INVALID_PR' });
+    const result = await apiRequest(context.token, repoApiPath(remote) + '/pulls', {
+      method: 'POST',
+      body: { title, body, head, base, draft },
+      notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
+      mapValidationMessage: mapPullRequestValidation,
+    });
+    const pullRequest = toPullRequest(result.data, remote);
+    if (!pullRequest) throw new GitrailError('GitHub 返回了无法识别的 Pull Request 数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { pullRequest, rateLimit: mergeRateLimit(rateLimit, result.rateLimit) };
+  }
+
+  async function tokenForGit() {
+    try {
+      const context = await resolveAuth();
+      return context.token || null;
+    } catch { return null; }
+  }
+
+  async function pushWithFallback(repo, remoteName, token) {
+    try {
+      return await pushBranchImpl(repo, { remoteName, token: token || null });
+    } catch (error) {
+      // A connected API token may be read-only while the machine has a working
+      // SSH key or credential helper. Retry only on an authentication failure.
+      if (token && error instanceof GitrailError && error.code === 'GIT_PUSH_AUTH') {
+        return pushBranchImpl(repo, { remoteName, token: null });
+      }
+      throw error;
+    }
+  }
+
+  async function pushCurrentBranch(repo) {
+    const remote = await detectGitHubRemote(repo);
+    if (!remote) {
+      throw new GitrailError('这个仓库还没有关联 GitHub 远程仓库。请先添加 GitHub 远程，或通过“发布到 GitHub”创建仓库。', { code: 'GITHUB_REMOTE_NOT_FOUND' });
+    }
+    const token = await tokenForGit();
+    return pushWithFallback(repo, remote.remoteName, token);
+  }
+
+  async function publishRepository(repo, input = {}) {
+    const existing = await detectGitHubRemote(repo);
+    if (existing) {
+      throw new GitrailError('这个仓库已经关联 GitHub 远程 ' + existing.fullName + '。请直接在 GitHub 页推送当前分支。', { code: 'GITHUB_REMOTE_EXISTS' });
+    }
+    const info = await getRepoInfo(repo);
+    if (!info.branch) throw new GitrailError('当前处于分离 HEAD 状态，请先切换到一个分支，再发布到 GitHub。', { code: 'DETACHED_HEAD' });
+    if (info.empty) throw new GitrailError('当前仓库还没有提交，请先提交第一个版本，再发布到 GitHub。', { code: 'EMPTY_REPO' });
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (!name) throw new GitrailError('请填写新仓库的名称。', { code: 'GITHUB_INVALID_REPO' });
+    if (name.length > 100 || !/^[A-Za-z0-9._-]+$/.test(name) || name === '.' || name === '..') {
+      throw new GitrailError('仓库名称只能包含 ASCII 字母、数字、点、下划线和连字符，且不超过 100 个字符。', { code: 'GITHUB_INVALID_REPO' });
+    }
+    const description = typeof input.description === 'string' ? input.description.trim() : '';
+    if (description.length > 350) throw new GitrailError('仓库简介不能超过 350 个字符。', { code: 'GITHUB_INVALID_REPO' });
+    const isPrivate = input.private === true;
+    const context = await resolveAuth();
+    if (!context.token || !context.auth.authenticated) {
+      throw new GitrailError(context.auth.invalid ? 'GitHub 凭据无效或已过期，请重新连接后再发布仓库。' : '连接 GitHub 账号后才能发布新仓库。', { status: 401, code: 'GITHUB_AUTH_REQUIRED' });
+    }
+    const token = context.token;
+    const createdResult = await apiRequest(token, '/user/repos', {
+      method: 'POST',
+      body: { name, description, private: isPrivate, auto_init: false },
+      mapValidationMessage: mapRepositoryValidation,
+      forbiddenMessage: '当前 GitHub 凭据没有创建仓库的权限。经典令牌需要 repo 范围；细粒度令牌需要 Administration 或 Repository creation 的读写权限。',
+    });
+    const data = createdResult.data && typeof createdResult.data === 'object' ? createdResult.data : {};
+    const owner = stringOrNull(data.owner?.login) || context.auth.login || '';
+    const createdName = stringOrNull(data.name) || name;
+    const parsedClone = parseGitHubRemoteUrl(stringOrNull(data.clone_url)) || parseGitHubRemoteUrl('https://github.com/' + owner + '/' + createdName + '.git');
+    if (!parsedClone || !owner) throw new GitrailError('GitHub 返回了无法识别的仓库数据，请刷新 GitHub 页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    const cloneUrl = parsedClone.webUrl + '.git';
+    const remotes = await listRemotes(repo);
+    const remoteName = pickPublishRemoteName(remotes);
+    try {
+      await addRemote(repo, remoteName, cloneUrl);
+    } catch (error) {
+      throw new GitrailError('已在 GitHub 创建仓库 ' + parsedClone.fullName + '，但添加本地远程 ' + remoteName + ' 失败：' + (error?.message || '未知错误') + '。请到“远程”页检查。', { status: 500, code: 'GITHUB_PUBLISH_PARTIAL', detail: error?.detail || null });
+    }
+    let pushed;
+    try {
+      pushed = await pushWithFallback(repo, remoteName, token);
+    } catch (error) {
+      throw new GitrailError('已在 GitHub 创建仓库 ' + parsedClone.fullName + ' 并添加本地远程 ' + remoteName + '，但推送失败：' + (error?.message || '未知错误') + '。关闭此窗口并刷新 GitHub 页后，可再次推送当前分支。', { status: error?.status || 502, code: 'GITHUB_PUBLISH_PUSH_FAILED', detail: error?.detail || null });
+    }
+    return {
+      repository: toRepository(data, { owner: parsedClone.owner, repo: parsedClone.repo, webUrl: parsedClone.webUrl }),
+      remoteName,
+      remoteUrl: cloneUrl,
+      branch: pushed.branch || info.branch,
+      upstream: pushed.upstream || remoteName + '/' + info.branch,
+    };
+  }
+
+  return { overview, connect, disconnect, createPullRequest, pushCurrentBranch, publishRepository };
+}

@@ -1,0 +1,78 @@
+import { useState } from 'react';
+import { AlertTriangle, ArrowRight, GitCommitHorizontal, Play, X } from 'lucide-react';
+import { gitApi } from '../api';
+import { useApp } from '../context/AppContext';
+
+const COMPLETE_LABEL: Record<string, string> = { merge: '合并已提交', rebase: '变基已完成', 'cherry-pick': '拣选已完成', revert: '还原已完成' };
+
+export function OperationBanner() {
+  const { repo, navigate, confirm, toast, refresh, openModal } = useApp();
+  const [busy, setBusy] = useState(false);
+  const state = repo.operation;
+  if (!state) {
+    if (repo.detached && repo.head) {
+      return (
+        <div className="op-banner op-banner--detached" role="status">
+          <GitCommitHorizontal size={19} aria-hidden="true" />
+          <div className="op-banner__copy">
+            <strong>HEAD 已分离</strong>
+            <span>当前签出的是提交 <code>{repo.head.short}</code>，不在任何分支上。所做的提交需要分支来记住。</span>
+          </div>
+          <div className="op-banner__actions">
+            <button type="button" className="btn btn--small btn--primary" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前提交 ' + repo.head?.short, initialName: '' })}>在此新建分支</button>
+          </div>
+        </div>
+      );
+    }
+    return null;
+  }
+  const conflicts = repo.counts.conflicted;
+  const label = state.label.replace('进行中', '');
+  const canContinue = state.type !== 'bisect';
+  async function handleContinue() {
+    if (!state) return;
+    setBusy(true);
+    try {
+      await gitApi.continueOperation(repo.path);
+      toast(COMPLETE_LABEL[state.type] || '操作已完成', 'success');
+      await refresh();
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '继续操作失败', 'error');
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+  function handleAbort() {
+    if (!state) return;
+    confirm({
+      title: '中止' + label + '？',
+      description: '将放弃本次' + label + '已经进行的所有步骤，仓库会回到操作开始前的状态。',
+      details: <p className="confirm-note">如果你已经解决了一些冲突，这些改动会一并丢失。</p>,
+      tone: 'danger',
+      confirmLabel: '中止' + label,
+      action: async () => {
+        await gitApi.abortOperation(repo.path);
+        toast('已中止' + label + '，仓库已恢复原状', 'info');
+        await refresh();
+      },
+    });
+  }
+  return (
+    <div className="op-banner" role="status">
+      <AlertTriangle size={19} aria-hidden="true" />
+      <div className="op-banner__copy">
+        <strong>{state.label}{conflicts > 0 ? ' · ' + conflicts + ' 个冲突' : ' · 等待提交'}</strong>
+        <span>{conflicts > 0 ? '解决冲突文件并在“变更”页暂存后，回到这里继续。' : '所有冲突都已处理。继续即可完成这一步；也可以随时中止。'}</span>
+      </div>
+      <div className="op-banner__actions">
+        {conflicts > 0 ? (
+          <button type="button" className="btn btn--small btn--primary" onClick={() => navigate('changes')}>解决冲突 <ArrowRight size={14} /></button>
+        ) : canContinue ? (
+          <button type="button" className="btn btn--small btn--primary" onClick={() => { void handleContinue(); }} disabled={busy}>{busy ? '处理中…' : '继续' + label} <Play size={13} /></button>
+        ) : null}
+        <button type="button" className="btn btn--small btn--ghost" onClick={handleAbort} disabled={busy}>中止</button>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,1118 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { parseGitHubRemoteUrl } from './github-url.mjs';
+
+const execFileAsync = promisify(execFile);
+const BASE_ARGS = ['-c', 'core.quotepath=false', '-c', 'color.ui=false', '-c', 'core.pager=cat'];
+
+export class GitrailError extends Error {
+  constructor(message, options = {}) {
+    super(message);
+    this.name = 'GitrailError';
+    this.status = options.status ?? 400;
+    this.code = options.code ?? 'GIT_ERROR';
+    this.detail = options.detail ?? null;
+  }
+}
+
+export function expandUserPath(value) {
+  let input = String(value ?? '').trim();
+  if ((input.startsWith('"') && input.endsWith('"')) || (input.startsWith("'") && input.endsWith("'"))) {
+    input = input.slice(1, -1).trim();
+  }
+  if (!input) return '';
+  if (input === '~') return os.homedir();
+  if (input.startsWith('~/') || input.startsWith('~\\')) return path.join(os.homedir(), input.slice(2));
+  return path.resolve(input);
+}
+
+export function friendlyGitMessage(detail) {
+  const text = String(detail || '');
+  if (/not a git repository/i.test(text)) return '此路径不是 Git 仓库';
+  if (/must be run in a work tree|not a working tree/i.test(text)) return '该路径不是可用的工作区仓库';
+  if (/Please tell me who you are|unable to auto-detect email/i.test(text)) return '尚未设置 Git 用户名或邮箱，请先完成 git config 配置';
+  if (/Your local changes.*would be overwritten|Please commit your changes or stash them|overwritten by checkout|overwritten by merge/i.test(text)) return '未提交的更改与目标分支冲突，请先提交或储藏后再试';
+  if (/already exists/i.test(text)) return '同名引用已存在，请换一个名称';
+  if (/not fully merged/i.test(text)) return '该分支尚未合并，请先合并，或确认后强制删除';
+  if (/divergent branches|Need to specify how to reconcile|Not possible to fast-forward/i.test(text)) return '本地分支与远程分支已分叉，请先手动整合后再同步';
+  if (/no upstream branch/i.test(text)) return '当前分支尚未关联远程分支';
+  if (/Unable to (?:create|write) ['"]?[^'"\n]*\.lock|Unable to create ['"]?[^'"\n]*index\.lock|cannot lock ref|failed to lock/i.test(text)) return '无法写入仓库：当前运行环境没有创建 .git/index.lock 的权限。请把仓库放到 Gitrail 可写的工作区，或在普通 PowerShell 终端中运行 Gitrail（可双击 start-gitrail.cmd）后重试。只读浏览不受影响。';
+  if (/Authentication failed|could not read Username|terminal prompts disabled|HTTP Basic: Access denied/i.test(text)) return '远程认证失败或需要凭据，请在终端中完成认证后重试';
+  if (/does not appear to be a git repository|Could not read from remote repository/i.test(text)) return '无法访问远程仓库，请检查地址和访问权限';
+  if (/CONFLICT|Automatic merge failed|could not apply/i.test(text)) return '操作产生冲突，仓库已保留现场，请在“变更”页解决';
+  if (/not something we can merge|did not match any file/i.test(text)) return '找不到目标引用或文件';
+  if (/nothing to commit|no changes added to commit/i.test(text)) return '没有可提交的更改';
+  if (/You have not concluded your merge|MERGE_HEAD exists/i.test(text)) return '当前有尚未完成的合并，请先完成或中止它';
+  const tail = text.trim().split(/\r?\n/).filter(Boolean).slice(-4).join('\n');
+  return tail || 'Git 操作失败';
+}
+
+export function gitErrorFromResult(result) {
+  const detail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
+  if (result.timedOut) return new GitrailError('Git 操作超时，请稍后重试。', { status: 504, code: 'GIT_TIMEOUT', detail });
+  if (/Unable to (?:create|write) ['"]?[^'"\n]*\.lock|Unable to create ['"]?[^'"\n]*index\.lock|cannot lock ref|failed to lock/i.test(detail)) {
+    return new GitrailError(friendlyGitMessage(detail), { status: 403, code: 'REPO_PERMISSION_DENIED', detail });
+  }
+  return new GitrailError(friendlyGitMessage(detail), { status: 400, code: 'GIT_ERROR', detail });
+}
+
+export function conflictErrorFromResult(result) {
+  const detail = [result?.stdout, result?.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
+  return new GitrailError('操作产生冲突，仓库已保留现场。请在“变更”页解决冲突。', { status: 409, code: 'CONFLICT', detail });
+}
+
+function quoteWindowsArg(value) {
+  const arg = String(value);
+  if (arg.length === 0) return '""';
+  if (!/[\s"]/.test(arg)) return arg;
+  const slash = String.fromCharCode(92);
+  let out = '"';
+  let slashes = 0;
+  for (let i = 0; i < arg.length; i++) {
+    const ch = arg[i];
+    if (ch === slash) { slashes += 1; continue; }
+    if (ch === '"') { out += slash.repeat(slashes * 2 + 1) + '"'; slashes = 0; continue; }
+    out += slash.repeat(slashes) + ch; slashes = 0;
+  }
+  out += slash.repeat(slashes * 2) + '"';
+  return out;
+}
+
+async function runGitViaBridge(cwd, args, options, bridgeDir) {
+  const base = path.resolve(bridgeDir);
+  const reqDir = path.join(base, 'requests');
+  const resDir = path.join(base, 'responses');
+  await fs.mkdir(reqDir, { recursive: true });
+  await fs.mkdir(resDir, { recursive: true });
+  const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  const gitArgs = [...BASE_ARGS, ...args];
+  const envOverrides = {};
+  for (const [key, value] of Object.entries(options.env ?? {})) {
+    if (value !== undefined && value !== null) envOverrides[key] = String(value);
+  }
+  const payload = { id, cwd, args: gitArgs, argLine: gitArgs.map(quoteWindowsArg).join(' '), env: envOverrides, timeoutMs: options.timeout ?? 30000 };
+  const reqPath = path.join(reqDir, id + '.json');
+  const tempPath = reqPath + '.tmp';
+  await fs.writeFile(tempPath, JSON.stringify(payload), 'utf8');
+  await fs.rename(tempPath, reqPath);
+  const resPath = path.join(resDir, id + '.json');
+  const deadline = Date.now() + (options.timeout ?? 30000) + 15000;
+  while (Date.now() < deadline) {
+    try {
+      const text = await fs.readFile(resPath, 'utf8');
+      await fs.unlink(resPath).catch(() => {});
+      const data = JSON.parse(text);
+      const stdout = Buffer.from(data.stdout || '', 'base64').toString('utf8');
+      const stderr = Buffer.from(data.stderr || '', 'base64').toString('utf8');
+      return { ok: data.code === 0, code: data.code ?? 1, stdout, stderr, timedOut: Boolean(data.timedOut), output: [stdout, stderr].filter(Boolean).join('\n').trim() };
+    } catch (error) {
+      if (error && error.code !== 'ENOENT') throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 18));
+  }
+  await fs.unlink(reqPath).catch(() => {});
+  throw new GitrailError('Git 本地桥接没有在规定时间响应，请确认 Git worker 正在运行。', { status: 504, code: 'GIT_BRIDGE_TIMEOUT' });
+}
+
+export async function runGit(cwd, args, options = {}) {
+  const bridgeDir = process.env.GITRAIL_GIT_BRIDGE_DIR;
+  if (bridgeDir) return runGitViaBridge(cwd, args, options, bridgeDir);
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_OPTIONAL_LOCKS: '0',
+    GIT_EDITOR: 'true',
+    GIT_SEQUENCE_EDITOR: 'true',
+    GIT_MERGE_AUTOEDIT: 'no',
+    GCM_INTERACTIVE: 'never',
+    ...(options.env ?? {}),
+  };
+  try {
+    const { stdout, stderr } = await execFileAsync('git', [...BASE_ARGS, ...args], {
+      cwd,
+      env,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: options.timeout ?? 30000,
+      maxBuffer: options.maxBuffer ?? 64 * 1024 * 1024,
+    });
+    return { ok: true, code: 0, stdout, stderr, output: [stdout, stderr].filter(Boolean).join('\n').trim() };
+  } catch (error) {
+    if (error && error.code === 'ENOENT') {
+      throw new GitrailError('未找到 Git，请确认已安装并加入 PATH。', { status: 500, code: 'GIT_NOT_FOUND' });
+    }
+    const stdout = typeof error?.stdout === 'string' ? error.stdout : String(error?.stdout ?? '');
+    const stderr = typeof error?.stderr === 'string' ? error.stderr : String(error?.stderr ?? '');
+    const timedOut = Boolean(error?.killed || error?.signal === 'SIGTERM');
+    return {
+      ok: false,
+      code: typeof error?.code === 'number' ? error.code : (timedOut ? 124 : 1),
+      stdout,
+      stderr,
+      timedOut,
+      output: [stdout, stderr].filter(Boolean).join('\n').trim(),
+    };
+  }
+}
+
+export async function gitOrThrow(cwd, args, options = {}) {
+  const result = await runGit(cwd, args, options);
+  if (!result.ok) throw gitErrorFromResult(result);
+  return result;
+}
+
+function cleanOutput(result) {
+  return [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(0, 12000);
+}
+
+export async function findRepoRoot(inputPath) {
+  const resolved = expandUserPath(inputPath);
+  if (!resolved) throw new GitrailError('请输入仓库路径。', { code: 'PATH_REQUIRED' });
+  let stat;
+  try {
+    stat = await fs.stat(resolved);
+  } catch {
+    throw new GitrailError('路径不存在：' + resolved, { status: 404, code: 'PATH_NOT_FOUND' });
+  }
+  if (!stat.isDirectory()) throw new GitrailError('请选择一个文件夹，而不是文件。', { code: 'NOT_DIRECTORY' });
+  const bare = await runGit(resolved, ['rev-parse', '--is-bare-repository']);
+  if (bare.ok && bare.stdout.trim() === 'true') {
+    throw new GitrailError('这是一个裸仓库，Gitrail 需要带工作区的 Git 仓库。', { code: 'BARE_REPO' });
+  }
+  const top = await runGit(resolved, ['rev-parse', '--show-toplevel']);
+  const detail = [top.stdout, top.stderr].filter(Boolean).join('\n').trim().slice(0, 2000);
+  if (!top.ok) throw new GitrailError('此路径不在 Git 仓库中，请输入仓库根目录或其子目录。', { code: 'NOT_A_REPO', detail });
+  const root = top.stdout.trim();
+  try { return await fs.realpath(root); } catch { return path.resolve(root); }
+}
+
+function assertRelativePaths(repo, files) {
+  if (!Array.isArray(files) || files.length === 0) throw new GitrailError('没有选择文件。', { code: 'NO_FILES' });
+  const rootAbs = path.resolve(repo);
+  const withSep = rootAbs.endsWith(path.sep) ? rootAbs : rootAbs + path.sep;
+  return files.map((file) => {
+    if (typeof file !== 'string' || !file.trim()) throw new GitrailError('文件路径无效。', { code: 'INVALID_PATH' });
+    const abs = path.resolve(rootAbs, file);
+    if (abs !== rootAbs && !abs.startsWith(withSep)) throw new GitrailError('文件路径超出仓库范围。', { code: 'INVALID_PATH' });
+    return path.relative(rootAbs, abs).split(path.sep).join('/');
+  });
+}
+
+async function hasHead(repo) {
+  return (await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD'])).ok;
+}
+
+export async function resolveCommit(repo, rev) {
+  if (typeof rev !== 'string' || !rev.trim() || rev.length > 300) {
+    throw new GitrailError('无效的提交引用。', { status: 400, code: 'INVALID_REVISION' });
+  }
+  const r = await runGit(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', rev + '^{commit}']);
+  if (!r.ok) throw new GitrailError('找不到提交：' + rev.slice(0, 40), { status: 404, code: 'INVALID_REVISION' });
+  return r.stdout.trim();
+}
+
+export async function getGitDir(repo) {
+  const r = await gitOrThrow(repo, ['rev-parse', '--absolute-git-dir']);
+  return r.stdout.trim();
+}
+
+export async function getOperationState(repo) {
+  const dir = await getGitDir(repo);
+  async function exists(name) {
+    try { await fs.access(path.join(dir, name)); return true; } catch { return false; }
+  }
+  if (await exists('rebase-merge') || await exists('rebase-apply')) return { type: 'rebase', label: '变基进行中', command: 'rebase' };
+  if (await exists('MERGE_HEAD')) return { type: 'merge', label: '合并进行中', command: 'merge' };
+  if (await exists('CHERRY_PICK_HEAD')) return { type: 'cherry-pick', label: '拣选进行中', command: 'cherry-pick' };
+  if (await exists('REVERT_HEAD')) return { type: 'revert', label: '还原进行中', command: 'revert' };
+  if (await exists('BISECT_LOG')) return { type: 'bisect', label: '二分查找进行中', command: 'bisect' };
+  return null;
+}
+
+async function assertNoOperation(repo) {
+  const state = await getOperationState(repo);
+  if (state) throw new GitrailError('当前有未完成的' + state.label.replace('进行中', '') + '，请先继续或中止它。', { status: 409, code: 'OPERATION_IN_PROGRESS' });
+}
+
+export async function getStatus(repo) {
+  const r = await gitOrThrow(repo, ['status', '--porcelain=v1', '-z', '--branch', '--untracked-files=all']);
+  const tokens = r.stdout.split('\0');
+  let i = 0;
+  if (tokens[0]?.startsWith('## ')) i = 1;
+  const conflictCodes = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+  const files = [];
+  while (i < tokens.length) {
+    const entry = tokens[i++];
+    if (!entry) continue;
+    const x = entry[0] || ' ';
+    const y = entry[1] || ' ';
+    const code = x + y;
+    const filePath = entry.slice(3);
+    let origPath = null;
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') origPath = tokens[i++] || null;
+    if (!filePath) continue;
+    const untracked = code === '??';
+    const conflicted = conflictCodes.has(code);
+    files.push({
+      path: filePath,
+      origPath,
+      x,
+      y,
+      code,
+      untracked,
+      conflicted,
+      staged: !untracked && !conflicted && x !== ' ',
+      unstaged: !untracked && !conflicted && y !== ' ',
+    });
+  }
+  files.sort((a, b) => Number(b.conflicted) - Number(a.conflicted) || a.path.localeCompare(b.path));
+  return { files };
+}
+
+function summarizeCounts(files) {
+  return {
+    staged: files.filter((f) => f.staged).length,
+    unstaged: files.filter((f) => f.unstaged).length,
+    untracked: files.filter((f) => f.untracked).length,
+    conflicted: files.filter((f) => f.conflicted).length,
+    changed: files.length,
+  };
+}
+
+async function probeRepoWritable(repo) {
+  let probe = null;
+  let created = false;
+  try {
+    const dir = await getGitDir(repo);
+    probe = path.join(dir, '.gitrail-write-probe-' + process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+    const handle = await fs.open(probe, 'wx');
+    created = true;
+    await handle.close();
+    await fs.unlink(probe);
+    created = false;
+    return true;
+  } catch {
+    if (created && probe) { try { await fs.unlink(probe); } catch {} }
+    return false;
+  }
+}
+
+export async function getRepoInfo(repo) {
+  const status = await getStatus(repo);
+  const counts = summarizeCounts(status.files);
+  const headPresent = await hasHead(repo);
+  const sym = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branch = sym.ok && sym.stdout.trim() ? sym.stdout.trim() : null;
+  let head = null;
+  if (headPresent) {
+    const log = await gitOrThrow(repo, ['log', '-1', '--no-show-signature', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%cI%x1f%P', 'HEAD']);
+    const parts = log.stdout.replace(/\n$/, '').split('\x1f');
+    head = { hash: parts[0], short: parts[1], subject: parts[2], author: parts[3], email: parts[4], date: parts[5], parents: parts[6] ? parts[6].split(' ').filter(Boolean) : [] };
+  }
+  let upstream = null;
+  let upstreamGone = false;
+  let ahead = 0;
+  let behind = 0;
+  if (branch) {
+    const upstreamRes = await runGit(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
+    if (upstreamRes.ok && upstreamRes.stdout.trim()) {
+      upstream = upstreamRes.stdout.trim();
+      if (headPresent) {
+        const cnt = await runGit(repo, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']);
+        if (cnt.ok) {
+          const nums = cnt.stdout.trim().split(/\s+/).map(Number);
+          ahead = nums[0] || 0;
+          behind = nums[1] || 0;
+        }
+      }
+    } else {
+      const remoteRes = await runGit(repo, ['config', '--get', 'branch.' + branch + '.remote']);
+      const mergeRes = await runGit(repo, ['config', '--get', 'branch.' + branch + '.merge']);
+      if (remoteRes.ok && mergeRes.ok && remoteRes.stdout.trim() && mergeRes.stdout.trim()) {
+        const mergeName = mergeRes.stdout.trim().replace(/^refs\/heads\//, '');
+        upstream = remoteRes.stdout.trim() === '.' ? mergeName : remoteRes.stdout.trim() + '/' + mergeName;
+        upstreamGone = true;
+      }
+    }
+  }
+  const names = await runGit(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/tags']);
+  const refLines = names.ok ? names.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const branchCount = refLines.filter((x) => x.startsWith('refs/heads/')).length;
+  const tagCount = refLines.filter((x) => x.startsWith('refs/tags/')).length;
+  const remoteRes = await runGit(repo, ['remote']);
+  const remoteCount = remoteRes.ok ? remoteRes.stdout.split(/\r?\n/).filter(Boolean).length : 0;
+  const nameRes = await runGit(repo, ['config', '--get', 'user.name']);
+  const emailRes = await runGit(repo, ['config', '--get', 'user.email']);
+  const operation = await getOperationState(repo);
+  const writable = await probeRepoWritable(repo);
+  return {
+    path: repo,
+    name: path.basename(repo),
+    branch,
+    detached: !branch && headPresent,
+    empty: !headPresent,
+    head,
+    upstream,
+    upstreamGone,
+    ahead,
+    behind,
+    counts,
+    writable,
+    branchCount,
+    tagCount,
+    remoteCount,
+    user: { name: nameRes.ok ? nameRes.stdout.trim() : '', email: emailRes.ok ? emailRes.stdout.trim() : '' },
+    operation,
+  };
+}
+
+async function readAllRefs(repo) {
+  const format = '%(refname)%00%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(symref)';
+  const r = await gitOrThrow(repo, ['for-each-ref', '--format=' + format, 'refs/heads', 'refs/remotes', 'refs/tags']);
+  const map = {};
+  for (const line of r.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const f = line.split('\0');
+    const full = f[0], short = f[1], objectType = f[2], objectName = f[3], peeled = f[4], isHead = f[5], symref = f[6];
+    const type = full.startsWith('refs/heads/') ? 'branch' : full.startsWith('refs/tags/') ? 'tag' : 'remote';
+    if (type === 'remote' && (short.endsWith('/HEAD') || symref)) continue;
+    const hash = objectType === 'tag' ? (peeled || objectName) : objectName;
+    if (!hash) continue;
+    if (!map[hash]) map[hash] = [];
+    map[hash].push({ type, name: short, current: type === 'branch' && isHead === '*', full });
+  }
+  const order = { branch: 0, tag: 1, remote: 2 };
+  for (const list of Object.values(map)) list.sort((a, b) => Number(b.current) - Number(a.current) || order[a.type] - order[b.type] || a.name.localeCompare(b.name));
+  return map;
+}
+
+const HISTORY_FORMAT = '%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b%x1e';
+
+export async function getHistory(repo, options = {}) {
+  const limit = Math.min(Math.max(Number(options.limit) || 80, 1), 300);
+  const skip = Math.max(Number(options.skip) || 0, 0);
+  const scope = options.scope === 'current' ? 'current' : 'all';
+  const refs = await readAllRefs(repo);
+  const headPresent = await hasHead(repo);
+  if (scope === 'current' && !headPresent) return { commits: [], refs, total: 0, hasMore: false, limit, skip };
+  if (scope === 'all' && !headPresent && Object.keys(refs).length === 0) return { commits: [], refs, total: 0, hasMore: false, limit, skip };
+  let revArgs;
+  if (scope === 'current') revArgs = ['HEAD'];
+  else {
+    revArgs = ['--branches', '--remotes', '--tags'];
+    if (headPresent) revArgs.push('HEAD');
+  }
+  const countRes = await runGit(repo, ['rev-list', '--count', ...revArgs]);
+  const total = countRes.ok ? Number(countRes.stdout.trim()) || 0 : 0;
+  const logRes = await runGit(repo, ['log', '--date-order', '--max-count=' + limit, '--skip=' + skip, '--encoding=UTF-8', '--format=' + HISTORY_FORMAT, ...revArgs]);
+  if (!logRes.ok) {
+    if (!headPresent && scope === 'current') return { commits: [], refs, total: 0, hasMore: false, limit, skip };
+    throw gitErrorFromResult(logRes);
+  }
+  const commits = [];
+  const seen = new Set();
+  for (let raw of logRes.stdout.split('\x1e')) {
+    if (raw.startsWith('\r\n')) raw = raw.slice(2);
+    else if (raw.startsWith('\n')) raw = raw.slice(1);
+    if (!raw.trim()) continue;
+    const f = raw.split('\x1f');
+    if (f.length < 10) continue;
+    const hash = f[0];
+    if (seen.has(hash)) continue;
+    seen.add(hash);
+    commits.push({ hash, short: hash.slice(0, 7), parents: f[1] ? f[1].split(' ').filter(Boolean) : [], author: f[2], email: f[3], authorDate: f[4], committer: f[5], committerEmail: f[6], date: f[7], subject: f[8], body: f[9].trim() });
+  }
+  return { commits, refs, total, hasMore: skip + commits.length < total, limit, skip };
+}
+
+function buildUntrackedPatch(relPath, content) {
+  const header = 'diff --git a/' + relPath + ' b/' + relPath + '\nnew file mode 100644\n--- /dev/null\n+++ b/' + relPath + '\n';
+  if (content === null) return header + 'Binary files /dev/null and b/' + relPath + ' differ\n';
+  if (content.length === 0) return header;
+  const endsWithNewline = content.endsWith('\n');
+  const body = endsWithNewline ? content.slice(0, -1) : content;
+  const rows = body.split(/\r?\n/);
+  let patch = header + '@@ -0,0 +1,' + rows.length + ' @@\n';
+  patch += rows.map((row) => '+' + row.replace(/\r$/, '')).join('\n') + '\n';
+  if (!endsWithNewline) patch += '\\ No newline at end of file\n';
+  return patch;
+}
+
+export async function getDiff(repo, file, staged = false) {
+  const [rel] = assertRelativePaths(repo, [file]);
+  let patch = '';
+  let untracked = false;
+  let binary = false;
+  let truncated = false;
+  if (!staged) {
+    const tracked = await runGit(repo, ['ls-files', '--error-unmatch', '--', rel]);
+    if (!tracked.ok) {
+      untracked = true;
+      const abs = path.resolve(repo, rel);
+      let stat;
+      try { stat = await fs.stat(abs); } catch { stat = null; }
+      if (stat && stat.isFile()) {
+        if (stat.size > 1024 * 1024) {
+          patch = 'diff --git a/' + rel + ' b/' + rel + '\nnew file mode 100644\n--- /dev/null\n+++ b/' + rel + '\nBinary files /dev/null and b/' + rel + ' differ (file larger than 1 MB)\n';
+          binary = true; truncated = true;
+        } else {
+          const buf = await fs.readFile(abs);
+          const sample = buf.subarray(0, Math.min(buf.length, 8000));
+          binary = sample.includes(0);
+          const content = binary ? null : buf.toString('utf8');
+          patch = buildUntrackedPatch(rel, content);
+        }
+      }
+    }
+  }
+  if (!untracked) {
+    const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=3'];
+    if (staged) args.push('--cached');
+    args.push('--', rel);
+    const r = await runGit(repo, args, { allowNoDiff: true });
+    if (!r.ok && r.code !== 1) throw gitErrorFromResult(r);
+    patch = r.stdout;
+    if (patch.includes('Binary files ') || patch.includes('GIT binary patch')) binary = true;
+  }
+  if (patch.length > 600000) { patch = patch.slice(0, 600000); truncated = true; }
+  return { patch, staged: Boolean(staged), file, untracked, binary, truncated };
+}
+
+export async function getCommitDetail(repo, rev) {
+  const hash = await resolveCommit(repo, rev);
+  const fmt = '%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b';
+  const info = await gitOrThrow(repo, ['show', '-s', '--no-show-signature', '--format=' + fmt, hash]);
+  const f = info.stdout.replace(/\n$/, '').split('\x1f');
+  const parents = f[1] ? f[1].split(' ').filter(Boolean) : [];
+  const patchRes = await gitOrThrow(repo, ['show', '--format=', '--patch', '--find-renames', '--first-parent', '--root', '--no-color', '--unified=3', hash], { maxBuffer: 96 * 1024 * 1024 });
+  let patch = patchRes.stdout;
+  const truncated = patch.length > 500000;
+  if (truncated) patch = patch.slice(0, 500000);
+  const numstat = await runGit(repo, ['show', '--format=', '--numstat', '--find-renames', '--first-parent', '--root', hash]);
+  const files = [];
+  if (numstat.ok) {
+    for (const line of numstat.stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const parts = line.split('\t');
+      if (parts.length < 3) continue;
+      files.push({ additions: parts[0] === '-' ? null : Number(parts[0]) || 0, deletions: parts[1] === '-' ? null : Number(parts[1]) || 0, path: parts.slice(2).join('\t'), binary: parts[0] === '-' });
+    }
+  }
+  let additions = 0, deletions = 0;
+  for (const file of files) { additions += file.additions || 0; deletions += file.deletions || 0; }
+  return { hash: f[0], short: f[0].slice(0, 7), parents, author: f[2], email: f[3], authorDate: f[4], committer: f[5], committerEmail: f[6], date: f[7], subject: f[8], body: f[9].trim(), isMerge: parents.length > 1, additions, deletions, files, patch, patchTruncated: truncated };
+}
+
+function parseUpstreamTrack(track) {
+  const result = { ahead: 0, behind: 0, gone: false };
+  if (!track) return result;
+  if (/gone/i.test(track)) result.gone = true;
+  const a = track.match(/ahead (\d+)/i); if (a) result.ahead = Number(a[1]);
+  const b = track.match(/behind (\d+)/i); if (b) result.behind = Number(b[1]);
+  return result;
+}
+
+export async function listBranches(repo) {
+  const localFmt = '%(refname:short)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:iso-strict)%00%(authorname)%00%(subject)';
+  const localRes = await gitOrThrow(repo, ['for-each-ref', '--sort=-committerdate', '--format=' + localFmt, 'refs/heads']);
+  const mergedRes = await runGit(repo, ['branch', '--merged', 'HEAD', '--format=%(refname:short)']);
+  const merged = new Set(mergedRes.ok ? mergedRes.stdout.split(/\r?\n/).filter(Boolean) : []);
+  const local = [];
+  for (const line of localRes.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const p = line.split('\0');
+    if (p.length < 8) continue;
+    const track = parseUpstreamTrack(p[4]);
+    local.push({ name: p[0], hash: p[1], current: p[2] === '*', upstream: p[3] || null, ahead: track.ahead, behind: track.behind, upstreamGone: track.gone, date: p[5], author: p[6], subject: p[7], merged: merged.has(p[0]) });
+  }
+  local.sort((a, b) => Number(b.current) - Number(a.current) || String(b.date).localeCompare(String(a.date)));
+  const remoteFmt = '%(refname)%00%(refname:short)%00%(objectname)%00%(*objectname)%00%(committerdate:iso-strict)%00%(authorname)%00%(subject)%00%(symref)';
+  const remoteRes = await gitOrThrow(repo, ['for-each-ref', '--sort=-committerdate', '--format=' + remoteFmt, 'refs/remotes']);
+  const remote = [];
+  for (const line of remoteRes.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const p = line.split('\0');
+    if (p.length < 8) continue;
+    const full = p[0], name = p[1];
+    if (p[7] || name.endsWith('/HEAD')) continue;
+    const shortName = full.replace(/^refs\/remotes\//, '');
+    const slash = shortName.indexOf('/');
+    const remoteName = slash === -1 ? 'origin' : shortName.slice(0, slash);
+    const branchName = slash === -1 ? shortName : shortName.slice(slash + 1);
+    remote.push({ name, remote: remoteName, branch: branchName, hash: p[3] || p[2], date: p[4], author: p[5], subject: p[6] });
+  }
+  remote.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return { local, remote };
+}
+
+export async function validateBranchName(repo, name) {
+  if (typeof name !== 'string' || !name.trim() || name.trim() !== name || name.length > 150 || name.startsWith('-') || name === 'HEAD') {
+    throw new GitrailError('分支名称不合法。请使用简洁的名称，例如 feature/search。', { code: 'INVALID_BRANCH_NAME' });
+  }
+  const r = await runGit(repo, ['check-ref-format', '--branch', name]);
+  if (!r.ok) throw new GitrailError('分支名称不合法。请使用简洁的名称，例如 feature/search。', { code: 'INVALID_BRANCH_NAME', detail: r.stderr.trim() });
+  return name;
+}
+
+export async function createBranch(repo, name, startRev, checkout = false) {
+  await validateBranchName(repo, name);
+  const start = await resolveCommit(repo, startRev || 'HEAD');
+  const args = checkout ? ['switch', '-c', name, start] : ['branch', name, start];
+  const r = await runGit(repo, args, { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { name, hash: start, checkedOut: Boolean(checkout), output: cleanOutput(r) };
+}
+
+export async function switchBranch(repo, name) {
+  await validateBranchName(repo, name);
+  const exists = await runGit(repo, ['show-ref', '--verify', '--quiet', 'refs/heads/' + name]);
+  if (!exists.ok) throw new GitrailError('找不到本地分支：' + name, { status: 404, code: 'BRANCH_NOT_FOUND' });
+  const r = await runGit(repo, ['switch', name], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { name, output: cleanOutput(r) };
+}
+
+export async function checkoutDetached(repo, rev) {
+  const hash = await resolveCommit(repo, rev);
+  await assertNoOperation(repo);
+  const r = await runGit(repo, ['switch', '--detach', hash], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { hash, output: cleanOutput(r) };
+}
+
+export async function checkoutRemote(repo, remoteBranch, localName) {
+  if (typeof remoteBranch !== 'string' || !remoteBranch.includes('/') || remoteBranch.startsWith('-')) throw new GitrailError('无效的远程分支。', { code: 'INVALID_REMOTE_BRANCH' });
+  const fullRef = 'refs/remotes/' + remoteBranch;
+  const exists = await runGit(repo, ['show-ref', '--verify', '--quiet', fullRef]);
+  if (!exists.ok) throw new GitrailError('找不到远程分支：' + remoteBranch, { status: 404, code: 'BRANCH_NOT_FOUND' });
+  const derived = localName || remoteBranch.slice(remoteBranch.indexOf('/') + 1);
+  await validateBranchName(repo, derived);
+  if ((await runGit(repo, ['show-ref', '--verify', '--quiet', 'refs/heads/' + derived])).ok) throw new GitrailError('本地已存在同名分支：' + derived, { code: 'BRANCH_EXISTS' });
+  const r = await runGit(repo, ['switch', '--track', '-c', derived, fullRef], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { name: derived, remoteBranch, output: cleanOutput(r) };
+}
+
+export async function renameBranch(repo, oldName, newName) {
+  await validateBranchName(repo, oldName);
+  await validateBranchName(repo, newName);
+  if (oldName === newName) throw new GitrailError('新名称与原名称相同。', { code: 'SAME_NAME' });
+  const r = await runGit(repo, ['branch', '-m', oldName, newName], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { oldName, newName, output: cleanOutput(r) };
+}
+
+export async function deleteBranch(repo, name, force = false) {
+  await validateBranchName(repo, name);
+  const sym = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  if (sym.ok && sym.stdout.trim() === name) throw new GitrailError('不能删除当前所在的分支。', { code: 'CURRENT_BRANCH' });
+  const r = await runGit(repo, ['branch', force ? '-D' : '-d', name], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { name, output: cleanOutput(r) };
+}
+
+export async function mergeBranch(repo, source, noFf = false) {
+  await assertNoOperation(repo);
+  if (typeof source !== 'string' || !source.trim() || source.startsWith('-')) throw new GitrailError('无效的分支名称。', { code: 'INVALID_BRANCH' });
+  await resolveCommit(repo, source);
+  const args = ['merge', '--no-edit'];
+  if (noFf) args.push('--no-ff');
+  args.push(source);
+  const r = await runGit(repo, args, { allowFail: true, timeout: 60000 });
+  if (r.ok) return { output: cleanOutput(r) };
+  const state = await getOperationState(repo);
+  if (state && state.type === 'merge') throw conflictErrorFromResult(r);
+  throw gitErrorFromResult(r);
+}
+
+export async function rebaseBranch(repo, onto) {
+  await assertNoOperation(repo);
+  if (typeof onto !== 'string' || !onto.trim() || onto.startsWith('-')) throw new GitrailError('无效的目标分支。', { code: 'INVALID_BRANCH' });
+  await resolveCommit(repo, onto);
+  const r = await runGit(repo, ['rebase', onto], { allowFail: true, timeout: 60000 });
+  if (r.ok) return { output: cleanOutput(r) };
+  const state = await getOperationState(repo);
+  if (state && state.type === 'rebase') throw conflictErrorFromResult(r);
+  throw gitErrorFromResult(r);
+}
+
+async function commitParents(repo, hash) {
+  const r = await gitOrThrow(repo, ['rev-list', '--parents', '-n', '1', hash]);
+  return r.stdout.trim().split(/\s+/).slice(1).filter(Boolean);
+}
+
+export async function cherryPickCommit(repo, rev) {
+  await assertNoOperation(repo);
+  const hash = await resolveCommit(repo, rev);
+  const parents = await commitParents(repo, hash);
+  const args = ['cherry-pick'];
+  if (parents.length > 1) args.push('-m', '1');
+  args.push(hash);
+  const r = await runGit(repo, args, { allowFail: true, timeout: 60000 });
+  if (r.ok) return { output: cleanOutput(r), isMerge: parents.length > 1 };
+  const state = await getOperationState(repo);
+  if (state && state.type === 'cherry-pick') throw conflictErrorFromResult(r);
+  throw gitErrorFromResult(r);
+}
+
+export async function revertCommit(repo, rev) {
+  await assertNoOperation(repo);
+  const hash = await resolveCommit(repo, rev);
+  const parents = await commitParents(repo, hash);
+  const args = ['revert', '--no-edit'];
+  if (parents.length > 1) args.push('-m', '1');
+  args.push(hash);
+  const r = await runGit(repo, args, { allowFail: true, timeout: 60000 });
+  if (r.ok) return { output: cleanOutput(r), isMerge: parents.length > 1 };
+  const state = await getOperationState(repo);
+  if (state && state.type === 'revert') throw conflictErrorFromResult(r);
+  throw gitErrorFromResult(r);
+}
+
+export async function continueOperation(repo) {
+  const state = await getOperationState(repo);
+  if (!state) throw new GitrailError('当前没有进行中的操作。', { code: 'NO_OPERATION' });
+  let args;
+  if (state.type === 'merge') args = ['commit', '--no-edit'];
+  else if (state.type === 'rebase') args = ['rebase', '--continue'];
+  else if (state.type === 'cherry-pick') args = ['cherry-pick', '--continue'];
+  else if (state.type === 'revert') args = ['revert', '--continue'];
+  else throw new GitrailError('暂不支持继续该类型的操作。', { code: 'UNSUPPORTED_OPERATION' });
+  const r = await runGit(repo, args, { allowFail: true, timeout: 60000 });
+  if (r.ok) return { output: cleanOutput(r) };
+  const after = await getOperationState(repo);
+  if (after) throw conflictErrorFromResult(r);
+  throw gitErrorFromResult(r);
+}
+
+export async function abortOperation(repo) {
+  const state = await getOperationState(repo);
+  if (!state) throw new GitrailError('当前没有进行中的操作。', { code: 'NO_OPERATION' });
+  if (state.type === 'bisect') throw new GitrailError('暂不支持在此中止二分查找。', { code: 'UNSUPPORTED_OPERATION' });
+  const r = await runGit(repo, [state.command, '--abort'], { allowFail: true, timeout: 60000 });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { output: cleanOutput(r) };
+}
+
+export async function stageFiles(repo, files) {
+  const args = ['add', '-A', '--'];
+  if (!files || files.length === 0) args.push('.');
+  else args.push(...assertRelativePaths(repo, files));
+  const r = await runGit(repo, args, { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { output: cleanOutput(r) };
+}
+
+export async function unstageFiles(repo, files) {
+  const headPresent = await hasHead(repo);
+  const paths = files && files.length > 0 ? assertRelativePaths(repo, files) : [];
+  const r = headPresent
+    ? await runGit(repo, ['reset', '-q', 'HEAD', '--', ...(paths.length ? paths : ['.'])], { allowFail: true })
+    : await runGit(repo, ['rm', '--cached', '-r', '-q', '--', ...(paths.length ? paths : ['.'])], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { output: cleanOutput(r) };
+}
+
+export async function discardFile(repo, file) {
+  const [rel] = assertRelativePaths(repo, [file]);
+  const status = await getStatus(repo);
+  const entry = status.files.find((f) => f.path === rel);
+  if (!entry) throw new GitrailError('文件已不再处于更改状态。', { status: 404, code: 'FILE_NOT_CHANGED' });
+  if (entry.conflicted) throw new GitrailError('冲突文件不能直接丢弃，请先解决冲突。', { code: 'FILE_CONFLICTED' });
+  const r = entry.untracked
+    ? await runGit(repo, ['clean', '-f', '--', rel], { allowFail: true })
+    : await runGit(repo, ['restore', '--worktree', '--', rel], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { file: rel, output: cleanOutput(r) };
+}
+
+export async function resolveConflict(repo, file, side) {
+  if (side !== 'ours' && side !== 'theirs') throw new GitrailError('请选择要采用的冲突版本。', { code: 'INVALID_SIDE' });
+  const [rel] = assertRelativePaths(repo, [file]);
+  const status = await getStatus(repo);
+  const entry = status.files.find((f) => f.path === rel);
+  if (!entry || !entry.conflicted) throw new GitrailError('该文件当前没有冲突。', { code: 'NOT_CONFLICTED' });
+  const take = await runGit(repo, ['checkout', '--' + side, '--', rel], { allowFail: true });
+  if (!take.ok) {
+    const rm = await runGit(repo, ['rm', '-f', '--', rel], { allowFail: true });
+    if (!rm.ok) throw gitErrorFromResult(take);
+  }
+  const add = await runGit(repo, ['add', '--', rel], { allowFail: true });
+  if (!add.ok) throw gitErrorFromResult(add);
+  return { file: rel, side, output: cleanOutput(add) };
+}
+
+export async function commitChanges(repo, options = {}) {
+  const amend = Boolean(options.amend);
+  const message = typeof options.message === 'string' ? options.message.trim() : '';
+  if (!amend && !message) throw new GitrailError('请填写提交标题。', { code: 'EMPTY_MESSAGE' });
+  if (message.length > 8000) throw new GitrailError('提交信息过长。', { code: 'MESSAGE_TOO_LONG' });
+  const status = await getStatus(repo);
+  if (status.files.some((f) => f.conflicted)) throw new GitrailError('仍有未解决的冲突，请先解决并暂存。', { code: 'UNRESOLVED_CONFLICTS' });
+  const staged = status.files.filter((f) => f.staged).length;
+  if (!amend && staged === 0) throw new GitrailError('暂存区为空，请先暂存要提交的更改。', { code: 'NOTHING_STAGED' });
+  if (amend && staged === 0 && !message) throw new GitrailError('没有可修补的更改，请填写新的提交信息。', { code: 'NOTHING_TO_AMEND' });
+  const args = ['commit'];
+  if (amend) args.push('--amend');
+  if (message) args.push('-m', message);
+  else args.push('--no-edit');
+  const r = await runGit(repo, args, { allowFail: true, timeout: 120000 });
+  if (!r.ok) throw gitErrorFromResult(r);
+  const head = await gitOrThrow(repo, ['rev-parse', 'HEAD']);
+  const sub = await runGit(repo, ['log', '-1', '--format=%s', 'HEAD']);
+  const hash = head.stdout.trim();
+  return { hash, short: hash.slice(0, 7), subject: sub.ok ? sub.stdout.trim() : message.split(/\r?\n/)[0], amended: amend, output: cleanOutput(r) };
+}
+
+function randomBackupName() {
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 17);
+  const suffix = Math.random().toString(36).slice(2, 6);
+  return 'refs/gitrail/backups/' + stamp + '-' + suffix;
+}
+
+export async function rollbackTo(repo, targetRev, mode = 'mixed') {
+  if (!['soft', 'mixed', 'hard'].includes(mode)) throw new GitrailError('无效的回退模式。', { code: 'INVALID_MODE' });
+  await assertNoOperation(repo);
+  const target = await resolveCommit(repo, targetRev);
+  const oldHeadRes = await gitOrThrow(repo, ['rev-parse', '--verify', 'HEAD']);
+  const oldHead = oldHeadRes.stdout.trim();
+  if (oldHead === target) throw new GitrailError('目标版本已经是当前版本，无需回退。', { code: 'ALREADY_AT_TARGET' });
+  const branchRes = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const previousBranch = branchRes.ok ? branchRes.stdout.trim() : null;
+  const indexTreeRes = await runGit(repo, ['write-tree'], { allowFail: true });
+  const oldIndexTree = indexTreeRes.ok ? indexTreeRes.stdout.trim() : null;
+  const backupRef = randomBackupName();
+  const backup = await runGit(repo, ['update-ref', backupRef, oldHead], { allowFail: true });
+  if (!backup.ok) throw gitErrorFromResult(backup);
+  let autoStash = false;
+  let stashMessage = null;
+  if (mode === 'hard') {
+    const before = await getStatus(repo);
+    if (before.files.length > 0) {
+      stashMessage = 'Gitrail 回退前自动备份 · ' + new Date().toLocaleString('zh-CN', { hour12: false });
+      const beforeStash = (await runGit(repo, ['rev-parse', '--verify', '--quiet', 'refs/stash'])).stdout.trim();
+      const st = await runGit(repo, ['stash', 'push', '--include-untracked', '-m', stashMessage], { allowFail: true, timeout: 60000 });
+      if (!st.ok) throw gitErrorFromResult(st);
+      const afterStash = (await runGit(repo, ['rev-parse', '--verify', '--quiet', 'refs/stash'])).stdout.trim();
+      if (!afterStash || afterStash === beforeStash) throw new GitrailError('无法创建回退前的自动储藏，已取消回退。', { code: 'AUTO_STASH_FAILED' });
+      autoStash = true;
+    }
+  }
+  const reset = await runGit(repo, ['reset', '--' + mode, target], { allowFail: true, timeout: 120000 });
+  if (!reset.ok) throw gitErrorFromResult(reset);
+  const newHeadRes = await gitOrThrow(repo, ['rev-parse', 'HEAD']);
+  return { backupRef, oldHead, oldShort: oldHead.slice(0, 7), newHead: newHeadRes.stdout.trim(), newShort: target.slice(0, 7), mode, previousBranch, oldIndexTree, autoStash, stashMessage, at: new Date().toISOString() };
+}
+
+export async function undoRollback(repo, payload = {}) {
+  const backupRef = String(payload.backupRef || '');
+  if (!/^refs\/gitrail\/backups\/[A-Za-z0-9._-]+$/.test(backupRef)) throw new GitrailError('无效的回退备份。', { code: 'INVALID_BACKUP' });
+  await assertNoOperation(repo);
+  const backup = await runGit(repo, ['rev-parse', '--verify', '--quiet', backupRef + '^{commit}']);
+  if (!backup.ok) throw new GitrailError('回退备份已不存在，无法自动撤销。', { status: 404, code: 'BACKUP_NOT_FOUND' });
+  const oldHead = backup.stdout.trim();
+  const now = await gitOrThrow(repo, ['rev-parse', '--verify', 'HEAD']);
+  const current = now.stdout.trim();
+  if (payload.expectedHead && String(payload.expectedHead) !== current) throw new GitrailError('回退后又有了新的历史变动，不能再自动撤销。', { status: 409, code: 'HEAD_CHANGED' });
+  const undoMode = payload.mode === 'hard' ? 'hard' : 'mixed';
+  const reset = await runGit(repo, ['reset', '--' + undoMode, oldHead], { allowFail: true, timeout: 120000 });
+  if (!reset.ok) throw gitErrorFromResult(reset);
+  if (undoMode === 'mixed' && typeof payload.indexTree === 'string' && /^[0-9a-f]{40,64}$/i.test(payload.indexTree)) {
+    const validTree = await runGit(repo, ['cat-file', '-e', payload.indexTree + '^{tree}']);
+    if (validTree.ok) await runGit(repo, ['read-tree', payload.indexTree], { allowFail: true });
+  }
+  await runGit(repo, ['update-ref', '-d', backupRef]);
+  return { head: oldHead, short: oldHead.slice(0, 7) };
+}
+
+export async function listTags(repo) {
+  const fmt = '%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(creatordate:iso-strict)%00%(taggername)%00%(contents:subject)';
+  const r = await gitOrThrow(repo, ['for-each-ref', '--sort=-creatordate', '--format=' + fmt, 'refs/tags']);
+  const tags = [];
+  const hashes = new Set();
+  for (const line of r.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const f = line.split('\0');
+    if (f.length < 7) continue;
+    const annotated = f[1] === 'tag';
+    const hash = f[3] || f[2];
+    hashes.add(hash);
+    tags.push({ name: f[0], annotated, hash, date: f[4], tagger: f[5] || '', message: (f[6] || '').trim() });
+  }
+  if (hashes.size > 0) {
+    const rs = await runGit(repo, ['log', '--no-walk=unsorted', '--format=%H%x1f%s%x1f%an%x1f%cI', ...hashes]);
+    const info = new Map();
+    if (rs.ok) {
+      for (const line of rs.stdout.split(/\r?\n/)) {
+        if (!line) continue;
+        const f = line.split('\x1f');
+        if (f.length >= 4) info.set(f[0], { subject: f[1], author: f[2], date: f[3] });
+      }
+    }
+    for (const tag of tags) {
+      const x = info.get(tag.hash);
+      tag.targetSubject = x?.subject || '';
+      tag.targetAuthor = x?.author || '';
+      tag.targetDate = x?.date || tag.date;
+      if (!tag.annotated) tag.message = x?.subject || '';
+    }
+  }
+  return tags;
+}
+
+function validateTagName(repo, name) {
+  if (typeof name !== 'string' || !name.trim() || name.trim() !== name || name.startsWith('-') || name.length > 150) throw new GitrailError('标签名称不合法。', { code: 'INVALID_TAG_NAME' });
+  return name;
+}
+
+export async function createTag(repo, { name, target, message }) {
+  validateTagName(repo, name);
+  const chk = await runGit(repo, ['check-ref-format', 'refs/tags/' + name]);
+  if (!chk.ok) throw new GitrailError('标签名称不合法。', { code: 'INVALID_TAG_NAME', detail: chk.stderr.trim() });
+  const hash = await resolveCommit(repo, target || 'HEAD');
+  const text = typeof message === 'string' ? message.trim() : '';
+  const args = text ? ['tag', '-a', name, '-m', text, hash] : ['tag', name, hash];
+  const r = await runGit(repo, args, { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { name, hash, annotated: Boolean(text), message: text, output: cleanOutput(r) };
+}
+
+export async function deleteTag(repo, name) {
+  validateTagName(repo, name);
+  const r = await runGit(repo, ['tag', '-d', name], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { name, output: cleanOutput(r) };
+}
+
+export async function listRemotes(repo) {
+  const r = await gitOrThrow(repo, ['remote', '-v']);
+  const map = new Map();
+  for (const line of r.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const m = line.match(/^(\S+)\s+(.+?)\s+\((fetch|push)\)\s*$/);
+    if (!m) continue;
+    if (!map.has(m[1])) map.set(m[1], { name: m[1], fetchUrl: '', pushUrl: '', github: null });
+    if (m[3] === 'fetch') map.get(m[1]).fetchUrl = m[2];
+    else map.get(m[1]).pushUrl = m[2];
+  }
+  for (const remote of map.values()) {
+    remote.github = parseGitHubRemoteUrl(remote.fetchUrl) || parseGitHubRemoteUrl(remote.pushUrl);
+  }
+  return [...map.values()];
+}
+
+export async function addRemote(repo, name, url) {
+  if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new GitrailError('远程名称只能包含字母、数字、点、下划线和连字符。', { code: 'INVALID_REMOTE_NAME' });
+  if (typeof url !== 'string' || !url.trim() || url.trim().startsWith('-')) throw new GitrailError('请输入有效的远程地址。', { code: 'INVALID_REMOTE_URL' });
+  const r = await runGit(repo, ['remote', 'add', name, url.trim()], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { name, url: url.trim(), output: cleanOutput(r) };
+}
+
+export async function removeRemote(repo, name) {
+  if (typeof name !== 'string' || !name.trim() || name.startsWith('-')) throw new GitrailError('无效的远程名称。', { code: 'INVALID_REMOTE_NAME' });
+  const r = await runGit(repo, ['remote', 'remove', name], { allowFail: true });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { name, output: cleanOutput(r) };
+}
+
+export async function syncRemote(repo, action) {
+  if (!['fetch', 'pull', 'push'].includes(action)) throw new GitrailError('未知的同步操作。', { code: 'INVALID_SYNC_ACTION' });
+  const remotes = await listRemotes(repo);
+  if (remotes.length === 0) throw new GitrailError('此仓库尚未配置远程仓库。', { code: 'NO_REMOTES' });
+  let args;
+  if (action === 'fetch') args = ['fetch', '--all', '--prune'];
+  else if (action === 'pull') {
+    await assertNoOperation(repo);
+    args = ['pull', '--ff-only'];
+  } else {
+    const branchRes = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    const branch = branchRes.ok ? branchRes.stdout.trim() : null;
+    const upstream = await runGit(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
+    if (upstream.ok && upstream.stdout.trim()) args = ['push'];
+    else if (branch) {
+      let remote = remotes.find((r) => r.name === 'origin')?.name;
+      if (!remote && remotes.length === 1) remote = remotes[0].name;
+      if (!remote) throw new GitrailError('当前分支没有上游分支，请先指定要推送到的远程仓库。', { code: 'NO_UPSTREAM' });
+      args = ['push', '--set-upstream', remote, branch];
+    } else throw new GitrailError('当前处于分离 HEAD 状态，请先切换到分支后再推送。', { code: 'DETACHED_HEAD' });
+  }
+  const r = await runGit(repo, args, { allowFail: true, timeout: 180000, env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } });
+  if (!r.ok) throw gitErrorFromResult(r);
+  return { action, output: cleanOutput(r) };
+}
+
+/**
+ * Build temporary Git config that authenticates an HTTPS push to github.com with
+ * the connected account token. The header is passed through environment config,
+ * so the secret never appears in command-line arguments or on disk.
+ */
+export function buildGitHubAuthEnv(remoteUrl, token) {
+  const secret = typeof token === 'string' ? token.trim() : '';
+  if (!secret) return {};
+  let url;
+  try { url = new URL(remoteUrl); } catch { return {}; }
+  if (url.protocol !== 'https:') return {};
+  const host = url.hostname.toLowerCase();
+  if (host !== 'github.com' && host !== 'www.github.com') return {};
+  const index = Number(process.env.GIT_CONFIG_COUNT) || 0;
+  const basic = Buffer.from('x-access-token:' + secret, 'utf8').toString('base64');
+  return {
+    GIT_CONFIG_COUNT: String(index + 1),
+    ['GIT_CONFIG_KEY_' + index]: 'http.' + url.protocol + '//' + url.host + '/.extraheader',
+    ['GIT_CONFIG_VALUE_' + index]: 'AUTHORIZATION: basic ' + basic,
+  };
+}
+
+function redactGitResult(result, secrets) {
+  let stdout = result.stdout || '';
+  let stderr = result.stderr || '';
+  let output = result.output || '';
+  for (const secret of secrets) {
+    if (!secret) continue;
+    stdout = stdout.split(secret).join('***');
+    stderr = stderr.split(secret).join('***');
+    output = output.split(secret).join('***');
+  }
+  return { ...result, stdout, stderr, output };
+}
+
+function pushErrorFromResult(result) {
+  const detail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
+  if (result.timedOut) return new GitrailError('Git 推送超时，请检查网络后重试。', { status: 504, code: 'GIT_TIMEOUT', detail });
+  if (/non-fast-forward|fetch first|updates were rejected because the remote contains work|updates were rejected because the tip of your current branch is behind|\[rejected\]/i.test(detail)) {
+    return new GitrailError('无法推送：远程分支包含本地没有的提交。请先获取并拉取最新更改，再尝试推送；Gitrail 不会强制覆盖远程历史。', { status: 409, code: 'GIT_PUSH_REJECTED', detail });
+  }
+  if (/authentication failed|could not read Username|terminal prompts disabled|http basic: access denied|permission to .* denied|requested url returned error: 40[13]/i.test(detail)) {
+    return new GitrailError('Git 推送认证失败。请确认当前 GitHub 账号对这个仓库有写入权限，或在终端完成 Git 认证（例如 gh auth login）后重试。', { status: 401, code: 'GIT_PUSH_AUTH', detail });
+  }
+  if (/protected branch|hook declined|required status check|GH006|GH013|remote rejected/i.test(detail)) {
+    return new GitrailError('GitHub 拒绝了这次推送。请确认分支保护规则允许更新远程分支，且当前账号有写入权限。', { status: 403, code: 'GIT_PUSH_REJECTED', detail });
+  }
+  if (/does not appear to be a git repository|could not read from remote repository|repository not found/i.test(detail)) {
+    return new GitrailError('无法访问 GitHub 远程仓库，请检查仓库地址和访问权限。', { status: 404, code: 'GIT_PUSH_REMOTE', detail });
+  }
+  return gitErrorFromResult(result);
+}
+
+/**
+ * Push the current branch to one explicit remote without ever forcing it.
+ * The first push (or a push to a new target) sets the branch upstream. A
+ * connected GitHub token is only used for HTTPS github.com remotes, and can
+ * optionally fall back to the machine's Git credentials when rejected.
+ */
+export async function pushBranchToRemote(repo, options = {}) {
+  const info = await getRepoInfo(repo);
+  const branch = info.branch;
+  if (!branch) throw new GitrailError('当前处于分离 HEAD 状态，请先切换到分支后再推送。', { code: 'DETACHED_HEAD' });
+  if (info.empty) throw new GitrailError('当前仓库还没有提交，无法推送。请先提交第一个版本。', { code: 'EMPTY_REPO' });
+  if (branch.startsWith('-')) throw new GitrailError('当前分支名称不合法，无法推送。', { code: 'INVALID_BRANCH_NAME' });
+  const remoteName = typeof options.remoteName === 'string' ? options.remoteName : '';
+  if (!remoteName || remoteName.startsWith('-')) throw new GitrailError('请选择要推送到的远程仓库。', { code: 'REMOTE_REQUIRED' });
+  const remotes = await listRemotes(repo);
+  const remote = remotes.find((item) => item.name === remoteName);
+  if (!remote) throw new GitrailError('找不到远程仓库：' + remoteName, { status: 404, code: 'REMOTE_NOT_FOUND' });
+  const target = remoteName + '/' + branch;
+  const trackingTarget = info.upstream === target && !info.upstreamGone;
+  if (trackingTarget && info.behind > 0) {
+    throw new GitrailError('当前分支落后 ' + target + ' ' + info.behind + ' 个提交。请先获取并拉取远程更新，再推送。', { status: 409, code: 'GIT_PUSH_BEHIND' });
+  }
+  if (trackingTarget && info.ahead === 0) {
+    throw new GitrailError('当前分支已与 ' + target + ' 同步，没有新的提交需要推送。', { status: 409, code: 'GIT_NOTHING_TO_PUSH' });
+  }
+
+  const env = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+  const token = typeof options.token === 'string' ? options.token.trim() : '';
+  const authEnv = token ? buildGitHubAuthEnv(remote.pushUrl || remote.fetchUrl, token) : {};
+  const args = [];
+  const secrets = [];
+  if (Object.keys(authEnv).length > 0) {
+    Object.assign(env, authEnv);
+    // Keep the connected token as the only HTTPS credential for this attempt.
+    args.push('-c', 'credential.helper=');
+    secrets.push(token, Buffer.from('x-access-token:' + token, 'utf8').toString('base64'));
+  }
+  args.push('push');
+  if (!trackingTarget) args.push('--set-upstream');
+  // Always use the validated remote name and the branch checked out right now.
+  // Never add --force or --force-with-lease: rejected history is reported to the user.
+  args.push(remoteName, branch);
+  let result = await runGit(repo, args, { allowFail: true, timeout: 180000, env });
+  if (secrets.length > 0) result = redactGitResult(result, secrets);
+  if (!result.ok) throw pushErrorFromResult(result);
+  return { branch, remoteName, upstream: target, ahead: 0, behind: 0, output: cleanOutput(result) };
+}
+
+export async function listStashes(repo) {
+  const fmt = '%H%x1f%gs%x1f%ci%x1f%an';
+  const r = await runGit(repo, ['stash', 'list', '--date=iso-strict', '--format=' + fmt]);
+  if (!r.ok) return [];
+  const list = [];
+  for (const line of r.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const f = line.split('\x1f');
+    if (f.length < 4) continue;
+    list.push({ ref: 'stash@{' + list.length + '}', hash: f[0], message: f[1], date: f[2], author: f[3] });
+  }
+  return list;
+}
+
+export async function createStash(repo, { message = '', includeUntracked = false } = {}) {
+  await assertNoOperation(repo);
+  const before = (await runGit(repo, ['rev-parse', '--verify', '--quiet', 'refs/stash'])).stdout.trim();
+  const args = ['stash', 'push'];
+  if (includeUntracked) args.push('--include-untracked');
+  const msg = typeof message === 'string' ? message.trim() : '';
+  if (msg) args.push('-m', msg);
+  const r = await runGit(repo, args, { allowFail: true, timeout: 60000 });
+  if (!r.ok) throw gitErrorFromResult(r);
+  const after = (await runGit(repo, ['rev-parse', '--verify', '--quiet', 'refs/stash'])).stdout.trim();
+  if (!after || after === before) throw new GitrailError('当前没有可储藏的更改。', { status: 400, code: 'NOTHING_TO_STASH' });
+  return { hash: after, message: msg, includeUntracked: Boolean(includeUntracked), output: cleanOutput(r) };
+}
+
+export async function stashAction(repo, ref, action) {
+  if (!/^stash@\{\d+\}$/.test(String(ref))) throw new GitrailError('无效的储藏记录。', { code: 'INVALID_STASH' });
+  if (!['pop', 'apply', 'drop'].includes(action)) throw new GitrailError('未知的储藏操作。', { code: 'INVALID_STASH_ACTION' });
+  if (action !== 'drop') await assertNoOperation(repo);
+  const r = await runGit(repo, ['stash', action, ref], { allowFail: true, timeout: 60000 });
+  if (!r.ok) {
+    if (action !== 'drop') {
+      const st = await getStatus(repo);
+      if (st.files.some((f) => f.conflicted)) throw conflictErrorFromResult(r);
+    }
+    throw gitErrorFromResult(r);
+  }
+  return { ref, action, output: cleanOutput(r) };
+}
+
+export async function getStashDiff(repo, ref) {
+  if (!/^stash@\{\d+\}$/.test(String(ref))) throw new GitrailError('无效的储藏记录。', { code: 'INVALID_STASH' });
+  let r = await runGit(repo, ['stash', 'show', '--patch', '--include-untracked', '--no-color', '--unified=3', ref]);
+  if (!r.ok) r = await runGit(repo, ['stash', 'show', '--patch', '--no-color', '--unified=3', ref]);
+  if (!r.ok) throw gitErrorFromResult(r);
+  let patch = r.stdout;
+  const truncated = patch.length > 400000;
+  if (truncated) patch = patch.slice(0, 400000);
+  return { ref, patch, truncated };
+}
+
+export async function getReflog(repo, limit = 80) {
+  const fmt = '%H%x1f%h%x1f%gd%x1f%gs%x1f%cd%x1f%an';
+  const r = await runGit(repo, ['reflog', 'show', '--date=iso-strict', '--format=' + fmt, '-n', String(Math.min(Math.max(limit, 1), 200)), 'HEAD']);
+  if (!r.ok) return [];
+  const rows = [];
+  for (const line of r.stdout.split(/\r?\n/)) {
+    if (!line) continue;
+    const f = line.split('\x1f');
+    if (f.length < 6) continue;
+    const dateMatch = f[2].match(/^HEAD@\{(.+)\}$/);
+    rows.push({ hash: f[0], short: f[1], selector: 'HEAD@{' + rows.length + '}', message: f[3], date: dateMatch ? dateMatch[1] : f[4], author: f[5] });
+  }
+  return rows;
+}
+
+export { summarizeCounts, assertRelativePaths, assertNoOperation };

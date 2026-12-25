@@ -1,0 +1,71 @@
+.branch-summary { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin-bottom: 19px; }
+.branch-summary > div:not(.branch-summary__current) { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-sm); }
+.branch-summary__icon { display: grid; place-items: center; width: 30px; height: 30px; flex: 0 0 30px; border-radius: 9px; background: var(--surface-2); color: var(--moss); }
+.branch-summary > div:not(.branch-summary__current) > span:last-child { display: flex; flex-direction: column; gap: 1px; }
+.branch-summary small { color: var(--muted); font-size: 10px; line-height: 1.3; }
+.branch-summary strong { font-size: 17px; font-weight: 730; line-height: 1.2; }
+.branch-summary__current { display: flex; align-items: center; gap: 8px; margin-left: auto; padding: 8px 13px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); color: var(--text-2); font-size: 11.5px; }
+.branch-summary__current strong { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; color: var(--text); }
+.branch-summary__current code { padding: 2px 5px; border-radius: 5px; background: var(--surface); color: var(--muted); font-size: 9.5px; }
+.branch-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.branch-card { --branch-tone: var(--graph-2); position: relative; display: flex; flex-direction: column; min-width: 0; padding: 15px 15px 12px; overflow: hidden; border: 1px solid var(--border); border-radius: 17px; background: var(--surface); box-shadow: var(--shadow-sm); }
+.branch-card--tone-0 { --branch-tone: var(--graph-1); } .branch-card--tone-1 { --branch-tone: var(--graph-2); } .branch-card--tone-2 { --branch-tone: var(--graph-3); } .branch-card--tone-3 { --branch-tone: var(--graph-4); } .branch-card--tone-4 { --branch-tone: var(--graph-5); } .branch-card--tone-5 { --branch-tone: var(--graph-6); }
+.branch-card::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--branch-tone); opacity: 0.76; }
+.branch-card.is-current { border-color: color-mix(in srgb, var(--moss) 34%, var(--border)); background: linear-gradient(135deg, color-mix(in srgb, var(--moss-soft) 48%, var(--surface)) 0%, var(--surface) 64%); }
+.branch-card__head { display: flex; align-items: flex-start; gap: 9px; }
+.branch-card__icon { display: grid; place-items: center; width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px; background: var(--surface-2); color: var(--branch-tone); }
+.branch-card.is-current .branch-card__icon { background: var(--moss-soft); color: var(--moss); }
+.branch-card__name { min-width: 0; flex: 1 1 auto; }
+.branch-card__name h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 13px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.5; }
+.branch-card__chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 3px; }
+.branch-card__commit { display: flex; align-items: stretch; width: 100%; margin-top: 12px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-2); text-align: left; transition: border-color 0.14s, background-color 0.14s; }
+.branch-card__commit:hover { border-color: var(--border-strong); background: var(--surface); }
+.branch-card__commit > span { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.branch-card__commit strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 12.5px; font-weight: 630; }
+.branch-card__commit small { color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+.branch-card__commit code { color: var(--text-2); font-size: 9.5px; }
+.branch-card__sync { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; min-height: 24px; margin-top: 8px; color: var(--muted); font-size: 10.5px; }
+.branch-upstream { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.branch-upstream svg { flex: 0 0 auto; color: var(--blue); }
+.branch-aheadbehind { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.branch-aheadbehind em { display: inline-flex; align-items: center; gap: 1px; padding: 2px 6px; border-radius: 99px; background: var(--moss-soft); color: var(--moss); font-family: var(--font-mono); font-size: 9.5px; font-style: normal; font-weight: 600; }
+.branch-aheadbehind em + em { background: var(--gold-soft); color: var(--gold); }
+.branch-aheadbehind .is-synced { color: var(--success); font-size: 10px; font-weight: 600; }
+.branch-local-only { color: var(--faint); font-size: 10.5px; }
+.branch-card__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 46px; margin-top: 11px; padding-top: 10px; border-top: 1px solid var(--border); }
+.branch-card__actions > .icon-btn { width: 33px; height: 33px; flex: 0 0 33px; margin-left: auto; }
+.branch-card__current-note { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 10.5px; }
+.branch-card__current-note::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 12%, transparent); }
+.remote-panel { margin-top: 22px; padding: 18px 18px 10px; }
+.remote-branch-list { margin-top: 9px; }
+.remote-branch { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 11px 2px; border-top: 1px solid var(--border); }
+.remote-branch:first-child { border-top: 0; }
+.remote-branch__icon { display: grid; place-items: center; width: 34px; height: 34px; flex: 0 0 34px; border-radius: 10px; background: var(--blue-soft); color: var(--blue); }
+.remote-branch__copy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.remote-branch__copy strong { font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; }
+.remote-branch__copy > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 12px; }
+.remote-branch__copy small { color: var(--muted); font-size: 10.5px; }
+.remote-branch__copy code { color: var(--text-2); font-size: 9.5px; }
+.remote-branch > .btn { flex: 0 0 auto; }
+.branches-skeleton { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.branches-skeleton .skeleton { min-height: 222px; height: 222px; border-radius: 17px; }
+
+@media (max-width: 950px) {
+  .branch-summary__current { margin-left: 0; }
+}
+@media (max-width: 760px) {
+  .branch-grid { grid-template-columns: minmax(0, 1fr); }
+  .branches-skeleton { grid-template-columns: minmax(0, 1fr); }
+  .branch-summary > div:not(.branch-summary__current) { flex: 1 1 auto; }
+  .branch-card__name h3 { white-space: normal; overflow-wrap: anywhere; }
+  .remote-branch { flex-wrap: wrap; }
+  .remote-branch__copy { flex-basis: calc(100% - 48px); }
+  .remote-branch > .btn { margin-left: 44px; }
+  .remote-panel { padding: 15px 14px 8px; }
+}
+@media (max-width: 480px) {
+  .branch-summary > div:not(.branch-summary__current) { flex: 1 1 calc(50% - 4px); }
+  .branch-card { padding: 13px 12px 11px; }
+  .branch-card__actions .btn { flex: 1 1 auto; }
+  .branch-card__actions > .icon-btn { margin-left: 0; }
+}

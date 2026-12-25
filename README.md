@@ -1,0 +1,272 @@
+# Gitrail · 本地 Git 可视化工作台
+
+> 把版本历史，变成一条看得见的航线。
+
+Gitrail 1.3.0 是一套本地运行的 Git 可视化管理工具：用时间线整理提交历史，用可点击的节点回退版本，
+用分支卡片管理分叉，用三栏工作区完成暂存、差异审阅与提交。界面完整中文化，仓库数据与本地历史留在本机，
+由真实 Git CLI 驱动；本地功能不要求账号，GitHub 协作是可选连接。
+
+## 直接运行（Windows EXE，无需 Node.js）
+
+**[release/Gitrail.exe](release/Gitrail.exe)** 是自包含的 Windows x64 可执行程序，已内嵌 Node 运行时、Express API、
+全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.3.0-win-x64.zip`。
+
+1. 双击 **release/Gitrail.exe**（首次启动约需 1–2 秒）；
+2. 程序只在 `127.0.0.1` 启动本地服务，并自动打开默认浏览器，地址为 `http://127.0.0.1:4173`；
+3. 在起始页输入任意本地 Git 仓库路径（或从最近仓库选择），即可开始管理。
+4. 保持控制台窗口打开；关闭它或按 `Ctrl+C` 即停止服务。
+
+系统要求：Windows 10/11 x64，已安装 Git 2.35+ 且 `git` 在 PATH 中。程序未做商业代码签名，Windows SmartScreen
+可能提示未知发布者，选择“更多信息 → 仍要运行”即可。
+
+EXE 命令行参数：
+
+```powershell
+Gitrail.exe --port 4390      # 指定端口
+Gitrail.exe --repo D:\src\my-repo   # 启动后直接打开仓库
+Gitrail.exe --no-open        # 启动但不自动打开浏览器
+Gitrail.exe --version        # 显示版本
+Gitrail.exe --help           # 查看帮助
+```
+
+- 默认端口 4173 被其他程序占用时，会自动尝试后续端口；
+- 检测到**同版本** Gitrail 已在运行会直接打开已有地址；检测到**旧版本**占用默认端口时，会自动换用下一个端口；
+- EXE 运行状态保存在 `%APPDATA%\Gitrail\state.json`；“载入演示仓库”会在 `%APPDATA%\Gitrail\demo` 中生成演示仓库；
+- 目标 Git 仓库原地使用，不会被复制或移动。
+
+从源码运行（开发/自定义）：
+
+```bash
+npm install
+npm run demo      # 可选：重建 Aster Notes 演示仓库（22 个提交 / 3 条分支 / 3 个标签）
+npm run build     # TypeScript 类型检查 + 生产构建
+npm start         # http://127.0.0.1:4173
+npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24）
+```
+
+源码开发模式（Vite HMR + API 热重启，仅普通终端）：`npm run dev` → `http://127.0.0.1:5173`。
+`start-gitrail.cmd` 仍可用于源码版一键启动；如果它之前用普通权限启动过旧版服务，请先关闭旧窗口再体验新 EXE。
+
+## 1.3.0 GitHub 推送与版本发布
+
+- **推送当前分支**：GitHub 页显示当前分支到 GitHub 上游的同步状态（领先 / 落后 / 已同步）与未提交文件数；领先或尚未关联上游时可一键推送，首次推送自动设置上游。落后时阻止推送并引导先获取、拉取；不会强推。
+- **发布当前项目**：没有 GitHub 远程的仓库，连接账号后可在空状态打开“发布到 GitHub”弹窗，填写仓库名、简介与可见性（默认私有），一次性创建 GitHub 仓库、添加远程并推送当前分支。首次发布只推送当前分支；若创建成功但推送失败，会保留新远程并说明如何重试。
+- **查看版本发布**：GitHub 页展示最近 10 个 GitHub Release 的版本名称、标签、作者、发布时间、附件数与草稿 / 预发布标记；无发布时提供创建入口，所有条目均可直达 GitHub。
+- **推送凭据**：HTTPS 推送优先使用当前连接的 GitHub 账号令牌（令牌只通过子进程环境临时传递，不写入 Git 配置或磁盘）；若令牌无写入权限会回退到本机 Git 凭据。未连接账号时直接使用 `gh auth login` / 本机 Git 凭据完成推送；SSH 远程继续使用 SSH 密钥。
+- **权限提醒**：推送需要对目标仓库的 `Contents: Read and write`；创建新仓库需要经典令牌的 `repo` 范围，或细粒度令牌的 `Administration` / `Repository creation` 写入权限（推送还要 `Contents` 写入）。
+
+## 1.2.0 GitHub 协作
+
+- **自动识别 GitHub 远程**：`origin`（或任意已配置远程）使用 `github.com` 的 HTTPS、SSH、`git://` 或 `git@github.com:owner/repo.git` 地址时，远程页会出现“GitHub 协作”入口；侧栏与命令面板也可直接进入 GitHub 页。
+- **仓库动态**：展示仓库可见性、默认分支、语言、Star / Fork / Watch / 开放议题统计、最近推送时间，以及开放的 Pull Request 与 Issue（Issue 列表已过滤 Pull Request）。
+- **创建 Pull Request**：选择本地源分支与目标分支，填写标题、描述，可创建草稿；后端通过 GitHub REST API 提交并自动刷新列表。源分支需要先推送到 GitHub。
+- **三种连接方式**：
+  1. 推荐在终端执行 `gh auth login`，Gitrail 会自动复用 GitHub CLI 的登录状态；
+  2. 设置环境变量 `GITHUB_TOKEN` 或 `GH_TOKEN`；
+  3. 在“连接 GitHub”弹窗粘贴个人访问令牌。会话令牌只保存在当前 Gitrail 服务进程的内存中，关闭服务即清除，不写入 `.gitrail`、仓库、最近项目或浏览器存储。
+- **凭据与权限**：公开仓库可匿名浏览；私有仓库、更高 API 配额与创建 Pull Request 需要 GitHub 凭据。Fine-grained token 需要目标仓库访问权、`Pull requests: Read and write` 与 `Contents: Read`；Classic token 使用 `repo` 范围（仅公开仓库时可用 `public_repo`）。
+- **可理解的错误**：未连接/凭据失效、限流、无权限、仓库不存在、PR 已存在、没有新提交、源分支未推送等情况会在界面中说明；GitHub API 错误不会显示本地堆栈。
+- **1.2.0 的范围**：仓库概览 + 创建 Pull Request；PR 审阅/合并/关闭、评论与标签编辑、创建或回复 Issue、GitHub Actions、通知与 GitHub Enterprise Server 仍可继续在 GitHub 网站完成。
+
+## 1.1.0 精细打磨
+
+- **只读仓库提示**：打开当前环境不可写的仓库时（例如工作区被 DSH 沙箱限制），顶部会显示“当前仓库为只读”横幅和“重新检测”按钮；
+  暂存/提交等写操作会收到明确的处理提示，而不是裸 `fatal` 文本。
+- **时间线键盘导航**：焦点在提交行时，用 `↑` / `↓` / `Home` / `End` 切换版本并同步右侧详情，焦点跟随选择；
+  采用 roving tabindex，Tab 不会在 22 个提交行间反复停留。
+- **错误边界**：页面局部渲染异常时显示友好的恢复面板，不再整页白屏；仓库数据不受影响。
+- **可访问性**：新增“跳到主要内容”skip link、只读状态 live region、更明显的 `:focus-visible` 焦点反馈与提示；
+- **独立 EXE 体验**：SEA 单文件、内嵌资源、自定义应用图标与文件版本信息、自动打开浏览器、端口回退、同版本实例探测与旧版本端口避让；
+- **启动界面**：`--help` / `--version`、启动横幅（地址、数据目录、说明）与 `Ctrl+C` 停止提示；
+- **文档与测试**：新增 readonly DOM 流程、键盘导航断言、EXE 构建流水线与发布说明。
+
+## 产品地图
+
+| 页面 | 能做什么 |
+| --- | --- |
+| **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、筛选已加载提交、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、逐行 diff、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本 |
+| **工作台** | 当前分支与同步状态、HEAD 摘要、最近航线缩略图；**Git 数据流** 把 工作区 → 暂存区 → 本地版本 → 远程仓库 的状态连成一条可点击的路径；最近提交、活跃分支与快捷动作 |
+| **变更** | 冲突 / 已暂存 / 未暂存分组，单文件与全部暂存/取消暂存，未跟踪文件，暂存前后 diff，丢弃未暂存改动或删除未跟踪文件，采用 ours / theirs 解决冲突，提交标题 + 详情 + amend，Ctrl+Enter 提交 |
+| **分支** | 本地 / 远程分支卡片，切换、合并到当前、变基当前到目标、重命名、安全或强制删除、从远程跟踪分支创建本地分支；领先 / 落后 / 已合并状态 |
+| **标签** | 附注与轻量标签卡片、版本说明、查看目标提交、从此标签新建分支、删除标签 |
+| **储藏** | 储藏当前更改（可包含未跟踪文件），查看逐行差异、应用、恢复并移除、删除；冲突会引导到变更页，储藏仍保留 |
+| **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
+| **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases 与 API 配额；连接账号，推送当前分支、发布新仓库、创建草稿或正式 Pull Request，并在 GitHub 打开详情 |
+| **引用日志** | HEAD 的提交、切换、重置等移动记录；可把任意旧状态设为当前版本（同样有备份与撤销） |
+| **命令面板** | `Ctrl + K` 打开，搜索页面、操作和提交（含提交说明 / 作者 / 短哈希），方向键选择、Enter 执行、Esc 关闭 |
+| **外观** | 浅色 / 深色主题切换并记住偏好；窄屏下侧栏变抽屉，提交详情变右侧抽屉；支持 `prefers-reduced-motion` |
+
+### 更多能力
+
+- **仓库接入**：输入路径自动识别仓库根目录、可从子目录打开；仓库切换器与最近仓库；初始化新仓库；克隆远程仓库；
+- **一键回退**：时间线选中任意提交 → “回退到此版本” → 选择模式 → 确认；成功后顶部出现“撤销回退”；
+- **安全恢复**：回退前创建内部引用 `refs/gitrail/backups/<timestamp>-<random>` 并保存原暂存区树；
+  撤销会同时恢复分支指针与原始暂存区；如果回退后又有了新的历史变动，自动撤销会被拒绝并说明原因；
+- **冲突流程**：合并 / 变基 / 拣选 / 还原发生冲突时，页面顶部显示操作横幅和冲突数量；可采用一侧解决并回到横幅继续或中止；
+- **提交级操作**：拣选（合并提交取第一父主线）、还原（生成反向提交）、分离 HEAD 检出；
+- **导入演示数据**：Aster Notes 演示仓库包含真实分支、合并、标签、远程、储藏与未提交改动。
+
+### 尚未支持的 Git 能力（路线图）
+
+当前明确未提供：交互式变基（`rebase -i`）待办编辑；按 hunk / 行暂存（目前以整个文件为最小暂存单位）；
+submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
+多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成。
+
+## 一键回退的三种方式
+
+| 模式 | 分支指针 | 之后的改动 | 适合 |
+| --- | --- | --- | --- |
+| **保留更改到工作区**（推荐） | 移到目标提交 | 保留为未暂存文件 | 想回到旧版本检查，同时继续修改 |
+| **仅移动分支指针** | 移到目标提交 | 保留在暂存区 | 想重新整理提交 / 拆分提交 |
+| **彻底回退** | 移到目标提交 | 自动先存入“储藏”，再让工作区干净 | 想让工作区完全回到旧版本 |
+
+回退前的 `HEAD` 会先存入内部安全引用（不会弄脏分支列表）。在第一次产生新的历史变动之前，页面顶部的
+**撤销回退** 会恢复分支指针和原始暂存区（soft / mixed），彻底回退则在需要时从储藏恢复未提交改动。
+
+## 安全边界
+
+- 服务只监听 `127.0.0.1`，没有 Gitrail 账号系统、联网遥测或 Gitrail 云端存储；最近仓库写在 `.gitrail/state.json`（EXE 为 `%APPDATA%\Gitrail\state.json`），主题偏好写在浏览器 `localStorage`；
+- GitHub 协作是可选功能：只有打开 GitHub 页、连接账号、创建或查看 Pull Request / 版本发布，或确认推送、发布时，服务端才会请求 `api.github.com` 或 `github.com`；公开仓库可以匿名读取，要写入 GitHub 必须由用户提供凭据；
+- Gitrail 不会把 GitHub 令牌写入磁盘或日志：`GITHUB_TOKEN` / `GH_TOKEN` 来自环境，`gh` 凭据由 GitHub CLI 管理，弹窗中的令牌只驻留当前 Node 进程内存；调用 REST API 时通过 `Authorization` 头发送，推送到 github.com 的 HTTPS 仓库时仅通过子进程环境临时传递 Basic 认证头，不写入 Git 配置、URL 或命令参数；
+- 所有 Git 调用使用参数数组（`execFile`）或等价的 spawn 参数传递，不拼接 shell 字符串；
+- 写入型操作按仓库串行排队，减少多个按钮并发导致的索引锁冲突；
+- 危险动作（丢弃改动、删除未跟踪文件、删除分支/标签/远程、中止冲突操作）都要求确认；
+- 拉取固定 `--ff-only`，不会在背后制造合并提交；推送在落后于远程时被禁用；不提供强推，GitHub 页拒绝非快进更新；
+- “发布到 GitHub”只在用户打开弹窗并确认后创建仓库，默认私有；创建成功但推送失败时会保留已添加的远程，便于修复凭据后重试；
+- 回退 `hard` 前自动把未提交更改（包括未跟踪文件）存入一条新储藏；发生冲突会留下可恢复现场；
+- 打开不可写仓库时显示只读横幅；权限失败返回 `REPO_PERMISSION_DENIED` 和处理指引。
+
+## 快捷键
+
+| 按键 | 动作 |
+| --- | --- |
+| `Ctrl + K` / `⌘K` | 打开或关闭命令面板（输入框聚焦时同样生效；模态框打开时不抢占） |
+| `↑` `↓` / `Home` `End` | 时间线提交列表切换选中版本（焦点在提交行时） |
+| `↑` `↓` / `Enter` / `Esc` | 命令面板选择、执行、关闭 |
+| `Ctrl + Enter` | 在“变更”页提交表单内提交 |
+| `Esc` | 关闭模态框、下拉菜单；焦点回到触发按钮 |
+
+## EXE 的构成与数据位置
+
+Gitrail.exe 使用 Node.js 24 的 **Single Executable Application（SEA）** 机制构建：
+
+- 约 88.9 MB 的单文件，内含 Node 24 运行时、Rollup 打包后的 Express 服务（约 1.12 MB）以及 16 个前端资源（JS/CSS/字体/favicon/index.html）；
+- 生产前端约 406 KB JS（压缩后）+ 146 KB CSS，字体全部本地内嵌；只有使用 GitHub 功能时才请求 GitHub API；
+- 应用图标与版本资源：`assets/gitrail.ico`、ProductName `Gitrail`、FileVersion `1.3.0.0`；
+- 源码模式数据目录：`<仓库目录>/.gitrail/`；EXE 模式：`%APPDATA%\Gitrail\`；也可用 `GITRAIL_DATA_DIR` 覆盖；
+- 演示仓库：源码模式在项目根目录；EXE 模式在 `%APPDATA%\Gitrail\demo\`。
+
+## 架构
+
+```text
+src/                    React 19 + TypeScript 前端
+  pages/                时间线、工作台、变更、分支、标签、储藏、远程、GitHub 协作、引用日志、起始页
+  components/           Graph / DiffView / 详情面板 / 命令面板 / 模态框 / 侧栏 / 顶栏 / 错误边界 / 只读横幅
+  context/AppContext    仓库状态、主题、导航、提示、模态框等共享约定
+  lib/                  Git 图布局、unified diff 解析、日期/作者头像格式化、hooks
+  styles/               设计令牌与分模块原生 CSS（浅/深两套主题）
+server/                 Express 5 + 原生 ESM
+  git.mjs               全部 Git CLI 能力 + 可写性探针 + 错误翻译
+  github.mjs            GitHub 凭据发现、REST 适配、Releases、PR 创建、推送/发布与错误映射
+  github-url.mjs        GitHub 远程 URL 解析（HTTPS / SSH / SCP 形式）
+  repos.mjs             初始化 / 克隆仓库
+  state.mjs             最近仓库状态持久化
+  index.mjs             本地 REST API、嵌入式静态资源、端口回退、启动器
+  paths.mjs / version.mjs  源码与 SEA 模式路径适配 / 版本号
+scripts/
+  seed-demo.mjs, demo-lib.mjs   重建演示仓库（Aster Notes）
+  build-ui.mjs          TypeScript 转译 + Rollup 打包 + 字体/CSS/HTML 生成（不依赖 esbuild 子进程）
+  build-server.mjs      用 Rollup 把服务端打包成 CJS SEA 入口
+  prepare-sea.mjs       生成 sea-config.json（16 个内嵌资源）
+  build-exe.mjs         一键：UI → server bundle → SEA blob → 图标/版本 → postject → SHA256
+  make-icon.py          Pillow 生成 256px 图标与多尺寸 .ico
+  test-backend.mjs      后端 Git 行为测试（在 .test-sandbox 副本中运行）
+  test-github.mjs       GitHub 适配层测试（模拟 REST 响应，不触网）
+  ui-dom-*.mjs          以 happy-dom 驱动真实构建产物的界面交互测试
+  git-worker.ps1        可选：Node 无法创建子进程的受限宿主使用的 Git 文件桥 worker
+assets/                 浏览器/Windows 图标源文件
+build-exe/              EXE 构建中间产物
+release/                Gitrail.exe、便携 ZIP、README.txt、SHA256SUMS.txt
+demo-repo/              Aster Notes 演示仓库（真实分支、合并、标签、远程、未提交改动）
+demo-origin.git/        演示仓库的本地裸远程
+dist/                   已构建前端（npm start 直接读取）
+```
+
+### 后端接口概览
+
+均为同源 `/api` JSON 接口，错误统一返回 `{ error, code, detail }`。
+
+- 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；
+- 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
+- 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
+- GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、仓库、Pull Request、Issue、`releases`、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）。
+
+`GET /api/repo` 的返回包含 `writable`（在 `.git` 中创建并删除一个探针文件的真实可写检测）。
+
+## 验证
+
+```bash
+npm test                    # 后端：读取、暂存/提交/丢弃、回退撤销、分支/合并冲突/变基、标签/储藏、远程/初始化/克隆 + GitHub 适配层（含 Releases / 推送 / 发布）
+npm run test:ui             # 界面只读流程（42 项）：时间线、键盘导航、图、筛选、详情、总览、变更、分支、标签、储藏、远程、reflog、命令面板、主题
+npm run test:ui:mutate      # 界面写入流程（19 项）：撤销回退、新建分支、逐文件暂存、提交（在 .ui-sandbox 副本中）
+npm run test:ui:conflict    # 界面冲突流程（12 项）：采用 ours、暂存冲突解决、继续合并
+npm run test:ui:landing     # 起始页（8 项）：三个标签页、无效路径错误、载入演示仓库
+npm run test:ui:readonly    # 只读仓库横幅（4 项，在不可写的外部仓库上）
+npm run test:ui:github      # GitHub 界面流程（78 项）：版本列表、推送状态、凭据连接/错误提示、发布新仓库、新建草稿 PR、断开、无远程与错误重试
+node scripts/check-css.mjs  # PostCSS 解析全部样式文件
+```
+
+当前会话中的结果：`npm test` 的 98 项 Git 后端检查与 267 项 GitHub 适配层检查通过；GitHub 界面流程 78 项通过，界面只读 42 项、写入 19 项、冲突 12 项、起始页 8 项通过；只读仓库流程在当前可写环境中自动跳过。TypeScript、CSS 解析与生产构建通过。
+另在真实 Chrome 中检查了 GitHub 页 1440px 浅 / 深色、606px 窄屏布局与“发布到 GitHub”弹窗：无横向溢出、无控制台错误。
+并已重建 `release/Gitrail.exe`（1.3.0）：`--version`、健康接口（`bundled:true`）、内嵌资源、SPA 路由与 GitHub 新接口的冒烟检查通过；`release/SHA256SUMS.txt` 与便携 ZIP 已同步更新。
+`test:ui*` 需要 `http://127.0.0.1:4173`（可用 `UI_TEST_BASE` 覆盖）已启动；GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
+
+### 在受限宿主中运行（可选）
+
+有些 Windows 沙箱会禁止 Node 创建子进程，但允许 PowerShell 启动 Git。此时可使用附带的 Git 文件桥：
+
+```powershell
+# 终端 A（需要保持运行）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\git-worker.ps1
+# 终端 B
+$env:GITRAIL_GIT_BRIDGE_DIR="$PWD\.gitrail-bridge"
+node server/index.mjs
+```
+
+桥接模式对本地 Git 读写、状态、提交、回退、合并冲突等生效；其中依赖 Git 命名管道的远程 helper
+（例如本地裸仓库上的 fetch/push）仍应在普通终端中验证。设置 `GITRAIL_TEST_SKIP_SYNC=1` 可在该模式下跳过后端远程测试组。
+这是受限环境的调试/验证方式；**普通用户请直接使用 release\Gitrail.exe**。
+
+## 常见问题
+
+### `fatal: Unable to create '…/.git/index.lock': Permission denied` 怎么办？
+
+这不是 Git 的正常锁冲突，通常也不是“残留 index.lock”。如果 Gitrail 当前运行在 workspace-write 沙箱中，
+它只有当前工作区的写权限；打开工作区之外的仓库时，读取、diff、时间线可用，但暂存、提交、回退会被拒绝。
+Gitrail 会在顶部显示“当前仓库为只读”横幅，并给出可执行的处理提示。
+
+**推荐解决：** 双击 `release\Gitrail.exe`（或普通 PowerShell 中 `npm start`）后用完整用户权限运行，再打开仓库。
+若 `4173` 被旧版服务占用，EXE 会自动改用下一个端口并打开它；也可以关闭旧控制台窗口后再启动。
+
+如果**普通终端**也报同一个错误：先确认没有其他 Git/Gitrail 进程仍在运行，再检查残留锁：
+
+```powershell
+Test-Path C:\path\to\repo\.git\index.lock
+# 仅当确认没有 Git 进程运行时，才删除残留锁
+Remove-Item C:\path\to\repo\.git\index.lock -Force -ErrorAction SilentlyContinue
+```
+
+若目录本身被 ACL 锁定，再以管理员 PowerShell 修复目标仓库的所有权：
+
+```powershell
+takeown /F C:\path\to\repo /R /D Y
+icacls C:\path\to\repo /grant "$env:USERNAME:(OI)(CI)F" /T /C
+```
+
+## 说明
+
+- `demo-repo` 与 `demo-origin.git` 是便于体验的演示数据，可随时用 `npm run demo` 重建（会覆盖演示目录里的手工改动）；
+- 真实仓库可以位于任意本地路径；Gitrail 只读写你主动打开的仓库、自己的状态目录，以及在你明确操作 GitHub 功能时与 GitHub 交换的数据；
+- 服务没有暴露到网络，也没有 CORS 放开；请不要将端口反向代理到公网；
+- EXE 未做商业代码签名；如组织内分发，可使用自己的代码签名证书对 `release/Gitrail.exe` 二次签名；
+- 详细构建过程见 `scripts/build-exe.mjs`；哈希见 `release/SHA256SUMS.txt`。

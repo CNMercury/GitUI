@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as g from '../server/git.mjs';
+import { initRepository, cloneRepository } from '../server/repos.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const DEMO = path.join(ROOT, 'demo-repo');
+const ORIGIN = path.join(ROOT, 'demo-origin.git');
+const SANDBOX = path.join(ROOT, '.test-sandbox');
+fs.rmSync(SANDBOX, { recursive: true, force: true });
+fs.mkdirSync(SANDBOX, { recursive: true });
+
+let checks = 0;
+function ok(value, message) { assert.ok(value, message); checks += 1; }
+function eq(actual, expected, message) { assert.equal(actual, expected, message); checks += 1; }
+
+async function fresh(name, clean = true) {
+  const dest = path.join(SANDBOX, name);
+  fs.cpSync(DEMO, dest, { recursive: true });
+  const originCopy = path.join(SANDBOX, name + '-origin.git');
+  fs.cpSync(ORIGIN, originCopy, { recursive: true });
+  await g.gitOrThrow(dest, ['remote', 'set-url', 'origin', originCopy.split(path.sep).join('/')]);
+  if (clean) {
+    await g.gitOrThrow(dest, ['reset', '--hard', 'HEAD']);
+    await g.gitOrThrow(dest, ['clean', '-fd']);
+  }
+  return dest;
+}
+
+async function write(repo, file, content) {
+  const abs = path.join(repo, file);
+  fs.mkdirSync(path.dirname(abs), { recursive: true });
+  fs.writeFileSync(abs, content, 'utf8');
+}
+
+async function expectReject(promise, code) {
+  let caught = null;
+  try { await promise; } catch (error) { caught = error; }
+  ok(caught, 'expected rejection ' + code);
+  if (code) eq(caught.code, code, 'error code');
+  return caught;
+}
+
+console.log('1 · repository reads');
+{
+  const info = await g.getRepoInfo(DEMO);
+  eq(info.branch, 'main'); eq(info.behind, 1); eq(info.counts.changed, 3); eq(info.counts.staged, 1); eq(info.counts.untracked, 1);
+  const hist = await g.getHistory(DEMO, { limit: 100 });
+  eq(hist.commits.length, 22); eq(hist.total, 22); eq(hist.hasMore, false);
+  ok(hist.commits.some((c) => c.parents.length > 1), 'contains merge commits');
+  ok(hist.refs[info.head.hash].some((r) => r.type === 'branch' && r.current), 'head is current branch');
+  ok(hist.refs[info.head.hash].some((r) => r.type === 'tag' && r.name === 'v0.3.0'), 'tag ref is mapped');
+  const merge = hist.commits.find((c) => c.parents.length > 1);
+  const detail = await g.getCommitDetail(DEMO, merge.hash);
+  ok(detail.isMerge && detail.parents.length > 1 && detail.files.length > 0 && detail.patch.length > 100, 'merge detail has files and patch');
+  const status = await g.getStatus(DEMO);
+  eq(status.files.length, 3);
+  const stagedDiff = await g.getDiff(DEMO, 'README.md', true);
+  ok(stagedDiff.patch.includes('## 接下来') && stagedDiff.staged, 'staged diff works');
+  const untracked = await g.getDiff(DEMO, 'docs/roadmap.md', false);
+  ok(untracked.untracked && untracked.patch.includes('+## 上半年'), 'untracked diff is synthetic');
+  const branches = await g.listBranches(DEMO);
+  eq(branches.local.length, 3); eq(branches.remote.length, 2);
+  eq(branches.local.find((b) => b.name === 'feature/markdown-export').ahead, 1);
+  const tags = await g.listTags(DEMO);
+  eq(tags.length, 3);
+  ok(tags.every((t) => t.targetSubject), 'all tags have target subject');
+  eq(tags.find((t) => t.name === 'v0.3.0').annotated, true);
+  eq((await g.listRemotes(DEMO)).length, 1);
+  eq((await g.listStashes(DEMO)).length, 0);
+  const reflog = await g.getReflog(DEMO, 8);
+  ok(reflog.length > 0 && reflog[0].selector === 'HEAD@{0}', 'reflog selectors are numeric');
+  ok(!Number.isNaN(Date.parse(reflog[0].date)), 'reflog has a date');
+  const scoped = await g.getHistory(DEMO, { limit: 100, scope: 'current' });
+  ok(scoped.commits.length < hist.commits.length, 'current branch scope narrows history');
+}
+
+console.log('2 · staging, committing, discarding');
+{
+  const repo = await fresh('commit');
+  await write(repo, 'notes/test-note.md', '# Test\n\nA temporary note for validation.\n');
+  await g.stageFiles(repo, ['notes/test-note.md']);
+  eq((await g.getRepoInfo(repo)).counts.staged, 1);
+  let res = await g.commitChanges(repo, { message: 'test: add validation note' });
+  eq(res.subject, 'test: add validation note');
+  ok((await g.getCommitDetail(repo, res.hash)).files.some((f) => f.path === 'notes/test-note.md'), 'committed file is in detail');
+  res = await g.commitChanges(repo, { message: 'test: reword validation note', amend: true });
+  eq(res.subject, 'test: reword validation note');
+  await expectReject(g.commitChanges(repo, { message: 'should fail' }), 'NOTHING_STAGED');
+  await write(repo, 'notes/test-note.md', '# Changed\n');
+  eq((await g.getStatus(repo)).files.length, 1);
+  await g.discardFile(repo, 'notes/test-note.md');
+  eq((await g.getStatus(repo)).files.length, 0);
+  await write(repo, 'scratch.txt', 'untracked');
+  await g.discardFile(repo, 'scratch.txt');
+  eq(fs.existsSync(path.join(repo, 'scratch.txt')), false);
+  await write(repo, 'a.md', 'a\n'); await write(repo, 'b.md', 'b\n');
+  await g.stageFiles(repo, ['a.md', 'b.md']);
+  eq((await g.getRepoInfo(repo)).counts.staged, 2);
+  await g.unstageFiles(repo, ['a.md']);
+  eq((await g.getRepoInfo(repo)).counts.staged, 1);
+  await g.unstageFiles(repo, []);
+  eq((await g.getRepoInfo(repo)).counts.staged, 0);
+}
+
+console.log('3 · rollback and undo');
+{
+  const repo = await fresh('rollback');
+  const info = await g.getRepoInfo(repo);
+  const oldHead = info.head.hash;
+  const hist = await g.getHistory(repo, { limit: 30 });
+  const target = hist.commits.find((c) => c.subject === '完善设置面板的说明与无障碍体验').hash;
+  await write(repo, 'staged-before-rollback.txt', 'staged before rollback\n');
+  await g.stageFiles(repo, ['staged-before-rollback.txt']);
+  const receipt = await g.rollbackTo(repo, target, 'mixed');
+  eq(receipt.oldHead, oldHead); eq(receipt.newHead, target); eq(receipt.mode, 'mixed');
+  eq((await g.getRepoInfo(repo)).head.hash, target);
+  ok((await g.getStatus(repo)).files.length > 0, 'mixed rollback keeps changes');
+  ok(typeof receipt.oldIndexTree === 'string' && receipt.oldIndexTree.length === 40, 'rollback receipt records index tree');
+  const undo = await g.undoRollback(repo, { backupRef: receipt.backupRef, expectedHead: receipt.newHead, mode: receipt.mode, indexTree: receipt.oldIndexTree });
+  eq(undo.head, oldHead);
+  eq((await g.getRepoInfo(repo)).head.hash, oldHead);
+  const restoredStatus = await g.getStatus(repo);
+  ok(restoredStatus.files.some((f) => f.path === 'staged-before-rollback.txt' && f.staged), 'undo restores the original staged index');
+  const stale = await g.rollbackTo(repo, target, 'soft');
+  await g.gitOrThrow(repo, ['commit', '--allow-empty', '-m', 'post rollback work']);
+  await expectReject(g.undoRollback(repo, { backupRef: stale.backupRef, expectedHead: stale.newHead, mode: stale.mode }), 'HEAD_CHANGED');
+  await g.gitOrThrow(repo, ['reset', '--hard', stale.oldHead]);
+  await g.gitOrThrow(repo, ['update-ref', '-d', stale.backupRef]);
+  await write(repo, 'scratch-hard.txt', 'dirty work\n');
+  fs.appendFileSync(path.join(repo, 'README.md'), 'uncommitted hard rollback change\n', 'utf8');
+  const hard = await g.rollbackTo(repo, target, 'hard');
+  ok(hard.autoStash, 'hard rollback auto-stashes local changes');
+  eq((await g.getStatus(repo)).files.length, 0);
+  ok((await g.listStashes(repo)).some((s) => s.message.includes('Gitrail 回退前自动备份')), 'auto stash is listed');
+  await g.undoRollback(repo, { backupRef: hard.backupRef, expectedHead: hard.newHead, mode: hard.mode });
+  eq((await g.getRepoInfo(repo)).head.hash, oldHead);
+  await expectReject(g.rollbackTo(repo, oldHead, 'mixed'), 'ALREADY_AT_TARGET');
+}
+
+console.log('4 · branches, conflicts, merge, rebase');
+{
+  const repo = await fresh('branches');
+  const base = (await g.getRepoInfo(repo)).head.hash;
+  await g.createBranch(repo, 'feature/conflict-check', base, true);
+  fs.appendFileSync(path.join(repo, 'README.md'), 'feature side\n', 'utf8');
+  await g.stageFiles(repo, ['README.md']);
+  const featureCommit = await g.commitChanges(repo, { message: 'feature side change' });
+  await g.switchBranch(repo, 'main');
+  fs.appendFileSync(path.join(repo, 'README.md'), 'main side\n', 'utf8');
+  await g.stageFiles(repo, ['README.md']);
+  const mainCommit = await g.commitChanges(repo, { message: 'main side change' });
+  const err = await expectReject(g.mergeBranch(repo, 'feature/conflict-check'), 'CONFLICT');
+  ok(err.status === 409, 'conflict is 409');
+  ok((await g.getRepoInfo(repo)).operation.type === 'merge', 'merge state is reported');
+  const status = await g.getStatus(repo);
+  ok(status.files.some((f) => f.path === 'README.md' && f.conflicted), 'conflict file is flagged');
+  await expectReject(g.commitChanges(repo, { message: 'should not commit conflict' }), 'UNRESOLVED_CONFLICTS');
+  await g.resolveConflict(repo, 'README.md', 'ours');
+  eq((await g.getStatus(repo)).files.some((f) => f.conflicted), false);
+  await g.continueOperation(repo);
+  eq((await g.getRepoInfo(repo)).operation, null);
+  const merged = await g.getCommitDetail(repo, 'HEAD');
+  ok(merged.isMerge, 'merge commit created');
+  const list = await g.listBranches(repo);
+  ok(list.local.find((b) => b.name === 'feature/conflict-check').merged, 'merged branch is marked');
+  await expectReject(g.deleteBranch(repo, 'main'), 'CURRENT_BRANCH');
+  await g.renameBranch(repo, 'feature/conflict-check', 'feature/conflict-renamed');
+  ok((await g.listBranches(repo)).local.some((b) => b.name === 'feature/conflict-renamed'));
+  await g.deleteBranch(repo, 'feature/conflict-renamed');
+  await g.createBranch(repo, 'feature/abort-me', base, false);
+  await g.switchBranch(repo, 'feature/abort-me');
+  fs.appendFileSync(path.join(repo, 'README.md'), 'abort side\n', 'utf8');
+  await g.stageFiles(repo, ['README.md']); await g.commitChanges(repo, { message: 'abort branch' });
+  await g.switchBranch(repo, 'main');
+  fs.appendFileSync(path.join(repo, 'README.md'), 'main side again\n', 'utf8');
+  await g.stageFiles(repo, ['README.md']); await g.commitChanges(repo, { message: 'main moves again' });
+  await expectReject(g.mergeBranch(repo, 'feature/abort-me'), 'CONFLICT');
+  const beforeAbort = (await g.getRepoInfo(repo)).head.hash;
+  await g.abortOperation(repo);
+  eq((await g.getRepoInfo(repo)).operation, null);
+  eq((await g.getRepoInfo(repo)).head.hash, beforeAbort);
+}
+{
+  const repo = await fresh('rebase');
+  const base = (await g.getRepoInfo(repo)).head.hash;
+  await g.createBranch(repo, 'feature/rebase-check', base, true);
+  await write(repo, 'rebase-a.txt', 'a\n'); await g.stageFiles(repo, ['rebase-a.txt']); await g.commitChanges(repo, { message: 'rebase: branch commit' });
+  await g.switchBranch(repo, 'main');
+  await write(repo, 'rebase-b.txt', 'b\n'); await g.stageFiles(repo, ['rebase-b.txt']); await g.commitChanges(repo, { message: 'rebase: main commit' });
+  await g.switchBranch(repo, 'feature/rebase-check');
+  await g.rebaseBranch(repo, 'main');
+  const parents = (await g.getCommitDetail(repo, 'HEAD')).parents;
+  eq((await g.getCommitDetail(repo, parents[0])).subject, 'rebase: main commit');
+  eq((await g.getRepoInfo(repo)).operation, null);
+}
+
+console.log('5 · cherry-pick, revert, tags, stashes');
+{
+  const repo = await fresh('pick');
+  const head = (await g.getRepoInfo(repo)).head.hash;
+  await g.createBranch(repo, 'test/cherry', 'HEAD~1', true);
+  await g.cherryPickCommit(repo, head);
+  eq((await g.getCommitDetail(repo, 'HEAD')).subject, '发布 v0.3.0：打磨写作与键盘体验');
+  await g.switchBranch(repo, 'main');
+  await g.revertCommit(repo, 'HEAD');
+  eq((await g.getRepoInfo(repo)).head.subject, 'Revert "发布 v0.3.0：打磨写作与键盘体验"');
+  await g.createTag(repo, { name: 'test-tag', target: 'HEAD', message: 'A test tag' });
+  let tags = await g.listTags(repo);
+  ok(tags.find((t) => t.name === 'test-tag').annotated, 'annotated tag created');
+  ok(tags.find((t) => t.name === 'test-tag').targetSubject.includes('Revert'), 'new tag target subject resolved');
+  await expectReject(g.createTag(repo, { name: 'bad name', target: 'HEAD', message: '' }), 'INVALID_TAG_NAME');
+  await g.deleteTag(repo, 'test-tag');
+  ok(!(await g.listTags(repo)).some((t) => t.name === 'test-tag'), 'tag deleted');
+  await expectReject(g.createTag(repo, { name: 'v0.3.0', target: 'HEAD', message: '' }));
+}
+{
+  const repo = await fresh('stash', false);
+  await g.createStash(repo, { message: 'wip: writing roadmap', includeUntracked: true });
+  eq((await g.getStatus(repo)).files.length, 0);
+  const stashes = await g.listStashes(repo);
+  eq(stashes.length, 1); ok(stashes[0].message.includes('wip: writing roadmap'));
+  const diff = await g.getStashDiff(repo, stashes[0].ref);
+  ok(diff.patch.includes('roadmap'), 'stash diff includes untracked file');
+  await g.stashAction(repo, stashes[0].ref, 'pop');
+  eq((await g.listStashes(repo)).length, 0);
+  eq((await g.getStatus(repo)).files.length, 3);
+}
+
+if (process.env.GITRAIL_TEST_SKIP_SYNC === '1') {
+  console.log('6 · sync, init, clone SKIPPED (bridge mode lacks Git remote helper named pipes)');
+} else {
+console.log('6 · sync, init, clone');
+{
+  const repo = await fresh('sync');
+  await g.syncRemote(repo, 'fetch');
+  await g.syncRemote(repo, 'pull');
+  const info = await g.getRepoInfo(repo);
+  eq(info.behind, 0); eq(info.ahead, 0);
+  ok(fs.existsSync(path.join(repo, 'CONTRIBUTING.md')), 'pull brought remote file');
+  await write(repo, 'local-sync.txt', 'sync\n'); await g.stageFiles(repo, ['local-sync.txt']); await g.commitChanges(repo, { message: 'sync: local commit' });
+  eq((await g.getRepoInfo(repo)).ahead, 1);
+  await g.syncRemote(repo, 'push');
+  eq((await g.getRepoInfo(repo)).ahead, 0);
+}
+{
+  const initPath = path.join(SANDBOX, 'brand-new-repo');
+  const { root } = await initRepository(initPath, { initialBranch: 'main' });
+  eq((await g.getRepoInfo(root)).empty, true);
+  ok((await g.getStatus(root)).files.some((f) => f.path === 'README.md' && f.untracked), 'initial README is untracked');
+  await g.stageFiles(root, ['README.md']);
+  const first = await g.commitChanges(root, { message: 'initial commit' });
+  eq((await g.getRepoInfo(root)).head.hash, first.hash);
+  const clonePath = path.join(SANDBOX, 'cloned-demo');
+  const cloned = await cloneRepository(ORIGIN.split(path.sep).join('/'), clonePath);
+  ok((await g.getRepoInfo(cloned.root)).name === 'cloned-demo', 'clone opens as repository');
+}
+}
+
+console.log('BACK-END CHECKS PASSED: ' + checks);
+console.log('Sandbox preserved at ' + SANDBOX);
