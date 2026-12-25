@@ -78,7 +78,7 @@
   --diff-del-bg-strong: rgba(178, 62, 48, 0.15);
   --diff-hunk-bg: #eef4f3;
   --diff-hunk-text: #315e5d;
-  --diff-no: #89958c;
+  --diff-no: #5c6a60;
   --hero-bg: #0f251d;
   --hero-bg-2: #17352a;
   --hero-text: #f4efe4;
@@ -160,7 +160,7 @@
   --diff-del-bg-strong: rgba(232, 102, 88, 0.2);
   --diff-hunk-bg: #15302c;
   --diff-hunk-text: #8bc6bf;
-  --diff-no: #73877b;
+  --diff-no: #8fa297;
   --hero-bg: #10251e;
   --hero-bg-2: #173a2d;
   --hero-text: #f4efe4;
@@ -172,6 +172,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 html { min-height: 100%; background: var(--bg); }
 body { margin: 0; min-width: 320px; min-height: 100vh; color: var(--text); background-color: var(--bg); font-family: var(--font-sans); font-size: 14px; font-weight: 480; line-height: 1.55; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+.sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 body::before { content: ''; position: fixed; inset: 0; z-index: 0; pointer-events: none; background-image: radial-gradient(var(--bg-grain) 1px, transparent 0); background-size: 19px 19px; }
 #root { position: relative; z-index: 1; min-height: 100vh; }
 h1, h2, h3, h4, p, dl, dd, dt, figure, fieldset, legend { margin: 0; }
@@ -241,7 +242,7 @@ body.has-modal, body.has-palette { overflow: hidden; }
 .icon-btn--bordered { border-color: var(--border); background: var(--surface); }
 .icon-btn--bordered:hover:not(:disabled) { border-color: var(--border-strong); }
 
-.text-link { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; color: var(--link); font-size: 12.5px; font-weight: 650; border-radius: 4px; }
+ .text-link { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 0; color: var(--link); font-size: 12.5px; font-weight: 650; border-radius: 4px; }
 .text-link:hover { text-decoration: underline; }
 .text-link:disabled { opacity: 0.45; }
 
@@ -333,7 +334,7 @@ input[type='checkbox'], input[type='radio'] { width: 16px; height: 16px; flex: 0
 .checkbox-row strong { font-size: 12px; font-weight: 650; }
 .checkbox-row small { color: var(--muted); font-size: 11.5px; line-height: 1.5; }
 
-.short-hash { display: inline-flex; align-items: center; gap: 4px; padding: 2px 5px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; }
+ .short-hash { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 5px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; }
 .short-hash:hover { background: var(--surface-3); color: var(--text); }
 
 .modal { border: 0; padding: 0; background: transparent; color: var(--text); max-width: none; max-height: none; overflow: visible; }

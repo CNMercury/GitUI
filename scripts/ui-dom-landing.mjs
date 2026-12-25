@@ -51,6 +51,12 @@ try {
   ok(document.querySelectorAll('.landing-graphic__label').length >= 3, 'rail illustration labels');
   ok(document.querySelector('.landing-demo').textContent.includes('Aster Notes'), 'demo CTA');
   console.log('landing loaded, recents', document.querySelectorAll('.recent-row').length);
+  document.querySelector('#landing-tab-open').focus();
+  document.querySelector('#landing-tab-open').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  await waitFor(() => Boolean(document.querySelector('#landing-new-path')), 3000, 'arrow-key switches landing tab');
+  equal(document.activeElement?.id, 'landing-tab-new', 'landing tab focus follows arrow key');
+  equal(document.querySelector('#landing-tab-new').getAttribute('aria-selected'), 'true', 'landing tab aria-selected updated');
+  console.log('landing tabs keyboard navigation passed');
   byText('.landing-tabs button', '新建仓库').click();
   await waitFor(() => Boolean(document.querySelector('#landing-new-path')), 3000, 'new repo tab');
   byText('.landing-tabs button', '克隆远程').click();

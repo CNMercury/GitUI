@@ -94,6 +94,7 @@ try {
   ok(document.querySelector('.op-banner').textContent.includes('1 个冲突'), 'operation banner shows conflict count');
   await waitFor(() => Boolean(document.querySelector('.diff-panel__body .diff-file')), 30000, 'conflict diff rendered');
   console.log('conflict UI rendered', document.querySelector('.diff-group-badge').textContent);
+  ok(document.querySelector('.file-row__action[aria-label="标记已解决 README.md"]'), 'manual mark-resolved action exists');
   const oursButton = document.querySelector('.conflict-banner__actions .btn');
   ok(oursButton.textContent.includes('当前分支'), 'adopt ours button'); oursButton.click();
   await waitFor(() => Boolean(document.querySelector('dialog[open]')), 3000, 'resolve confirm dialog');

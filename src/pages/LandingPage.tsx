@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   ArrowRight, Check, CircleAlert, CloudDownload, Command, FolderGit2, FolderOpen, GitBranch,
   GitCommitHorizontal, LoaderCircle, Moon, Plus, ShieldCheck, Sparkles, Sun, Tag,
@@ -9,6 +9,7 @@ import { cn, relativeTime } from '../lib/format';
 import { LogoMark, Wordmark } from '../components/Logo';
 
 type LandingTab = 'open' | 'new' | 'clone';
+const LANDING_TABS: LandingTab[] = ['open', 'new', 'clone'];
 
 function LandingArt() {
   return (
@@ -40,13 +41,14 @@ function LandingArt() {
 }
 
 export function LandingPage({
-  bootstrap, theme, setTheme, onOpened, initialNotice,
+  bootstrap, theme, setTheme, onOpened, initialNotice, serviceOnline = true,
 }: {
   bootstrap: Bootstrap;
   theme: 'light' | 'dark';
   setTheme: (theme: 'light' | 'dark') => void;
   onOpened: (repo: RepoInfo) => void;
   initialNotice?: string | null;
+  serviceOnline?: boolean;
 }) {
   const [tab, setTab] = useState<LandingTab>('open');
   const [recents, setRecents] = useState<RecentRepo[]>(bootstrap.recents);
@@ -58,6 +60,19 @@ export function LandingPage({
   const [cloneUrl, setCloneUrl] = useState('');
   const [clonePath, setClonePath] = useState('');
   function changeTab(next: LandingTab) { setTab(next); setNotice(null); }
+  function handleTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, current: LandingTab) {
+    const currentIndex = LANDING_TABS.indexOf(current);
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % LANDING_TABS.length;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + LANDING_TABS.length) % LANDING_TABS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = LANDING_TABS.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    const next = LANDING_TABS[nextIndex];
+    changeTab(next);
+    requestAnimationFrame(() => document.getElementById('landing-tab-' + next)?.focus());
+  }
   async function openRepository(path: string, source = 'open') {
     if (!path.trim()) { setNotice('请输入本地 Git 仓库的路径。'); return; }
     setBusy(source); setNotice(null);
@@ -107,15 +122,15 @@ export function LandingPage({
       </section>
       <main className="landing-access">
         <div className="landing-access__top">
-          <span className="landing-local"><i className="status-dot status-dot--light" />本地服务运行中 <code>127.0.0.1</code></span>
+          <span className={cn('landing-local', !serviceOnline && 'landing-local--offline')}><i className="status-dot status-dot--light" />{serviceOnline ? '本地服务运行中' : '本地服务连接失败'} <code>127.0.0.1</code></span>
           <button type="button" className="icon-btn landing-theme" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label={theme === 'light' ? '切换到深色外观' : '切换到浅色外观'} title={theme === 'light' ? '切换到深色外观' : '切换到浅色外观'}>{theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}</button>
         </div>
         <div className="landing-form-wrap">
           <div className="landing-access__heading"><span className="eyebrow">START HERE</span><h2>打开一个 Git 仓库</h2><p>输入本地仓库的路径，或从最近打开的地方继续。本地核心无需账号；需要协作时，再连接 GitHub。</p></div>
           <div className="landing-tabs" role="tablist" aria-label="仓库来源">
-            <button type="button" role="tab" id="landing-tab-open" aria-selected={tab === 'open'} aria-controls="landing-panel" tabIndex={tab === 'open' ? 0 : -1} className={cn(tab === 'open' && 'is-active')} onClick={() => changeTab('open')}><FolderOpen size={15} />打开仓库</button>
-            <button type="button" role="tab" id="landing-tab-new" aria-selected={tab === 'new'} aria-controls="landing-panel" tabIndex={tab === 'new' ? 0 : -1} className={cn(tab === 'new' && 'is-active')} onClick={() => changeTab('new')}><Plus size={15} />新建仓库</button>
-            <button type="button" role="tab" id="landing-tab-clone" aria-selected={tab === 'clone'} aria-controls="landing-panel" tabIndex={tab === 'clone' ? 0 : -1} className={cn(tab === 'clone' && 'is-active')} onClick={() => changeTab('clone')}><CloudDownload size={15} />克隆远程</button>
+            <button type="button" role="tab" id="landing-tab-open" aria-selected={tab === 'open'} aria-controls="landing-panel" tabIndex={tab === 'open' ? 0 : -1} className={cn(tab === 'open' && 'is-active')} onClick={() => changeTab('open')} onKeyDown={(event) => handleTabKeyDown(event, 'open')}><FolderOpen size={15} />打开仓库</button>
+            <button type="button" role="tab" id="landing-tab-new" aria-selected={tab === 'new'} aria-controls="landing-panel" tabIndex={tab === 'new' ? 0 : -1} className={cn(tab === 'new' && 'is-active')} onClick={() => changeTab('new')} onKeyDown={(event) => handleTabKeyDown(event, 'new')}><Plus size={15} />新建仓库</button>
+            <button type="button" role="tab" id="landing-tab-clone" aria-selected={tab === 'clone'} aria-controls="landing-panel" tabIndex={tab === 'clone' ? 0 : -1} className={cn(tab === 'clone' && 'is-active')} onClick={() => changeTab('clone')} onKeyDown={(event) => handleTabKeyDown(event, 'clone')}><CloudDownload size={15} />克隆远程</button>
           </div>
           <div id="landing-panel" role="tabpanel" aria-labelledby={'landing-tab-' + tab} className="landing-panel">
             {notice ? <div className="landing-alert" role="alert"><CircleAlert size={17} /><span>{notice}</span></div> : null}

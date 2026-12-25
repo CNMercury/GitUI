@@ -62,7 +62,7 @@ export function RemotesPage() {
   const remotes = data?.remotes ?? [];
   const branches = data?.branches.local ?? [];
   const remoteBranches = data?.branches.remote ?? [];
-  const pushBlocked = repo.detached || repo.behind > 0;
+  const cardPushBlocked = syncing !== null || repo.detached || repo.empty;
   return (
     <div className="page remotes-page">
       <PageHeader
@@ -93,8 +93,8 @@ export function RemotesPage() {
                       <div className="remote-card__title"><span className="section-label">REMOTE</span><h2>{remote.name}</h2></div>
                       <div className="remote-card__actions">
                         {remote.github ? <button type="button" className="btn btn--secondary btn--small" onClick={() => navigate('github')} title={'查看 ' + remote.github.fullName + ' 的 Pull Request 与 Issues'}><Github size={14} />GitHub 协作</button> : null}
-                        <button type="button" className="btn btn--secondary btn--small" onClick={() => { void runSync('fetch'); }} disabled={syncing !== null}>{syncing === 'fetch' ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}获取更新</button>
-                        <button type="button" className="btn btn--primary btn--small" onClick={() => { void runSync('push'); }} disabled={syncing !== null || pushBlocked} title={pushBlocked ? '请先拉取远程更新，再推送本地提交' : '把当前分支推送到 ' + remote.name}><LoaderCircle size={14} className={cn(syncing === 'push' && 'spin')} style={{ opacity: syncing === 'push' ? 1 : 0 }} /><ArrowUp size={14} />推送当前分支</button>
+                        <button type="button" className="btn btn--secondary btn--small" onClick={() => { void runSync('fetch', remote.name); }} disabled={syncing !== null} title={'仅获取 ' + remote.name + ' 的远程引用'}>{syncing === 'fetch' ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}获取更新</button>
+                        <button type="button" className="btn btn--primary btn--small" onClick={() => { void runSync('push', remote.name); }} disabled={cardPushBlocked} title={repo.detached ? '分离 HEAD 状态无法直接推送，请先创建分支' : repo.empty ? '尚无提交，无法推送' : '把当前分支推送到 ' + remote.name}><LoaderCircle size={14} className={cn(syncing === 'push' && 'spin')} style={{ opacity: syncing === 'push' ? 1 : 0 }} /><ArrowUp size={14} />推送当前分支</button>
                         <button type="button" className="icon-btn icon-btn--bordered" aria-label={'移除远程 ' + remote.name} title="移除远程" onClick={() => remove(remote)}><Trash2 size={16} /></button>
                       </div>
                     </header>

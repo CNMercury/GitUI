@@ -47,6 +47,8 @@ export function OverviewPage() {
   const heroHeadline = repo.operation ? repo.operation.label.replace('进行中', '') + '进行中' : (repo.counts.conflicted > 0 ? '有冲突需要处理' : null);
   const behind = repo.behind;
   const ahead = repo.ahead;
+  const remoteValue = repo.remoteCount === 0 ? '未连接' : repo.upstreamGone ? '上游已不存在' : !repo.upstream ? '未关联上游' : ahead > 0 && behind > 0 ? '领先 ' + ahead + ' · 落后 ' + behind : behind > 0 ? '落后 ' + behind : ahead > 0 ? '领先 ' + ahead : '已同步';
+  const remoteDescription = repo.remoteCount === 0 ? '添加一个远程地址开始同步' : repo.upstreamGone ? (repo.upstream || '原上游') + ' 已不存在' : repo.upstream || '还没有设置上游分支';
   let syncLabel = repo.upstream || '';
   let syncState = '';
   if (repo.upstreamGone) { syncState = '上游已不存在'; }
@@ -76,8 +78,8 @@ export function OverviewPage() {
     },
     {
       id: 'remote', step: '04', title: '远程仓库', icon: Cloud, accent: 'blue',
-      value: repo.remoteCount === 0 ? '未连接' : (behind > 0 ? '落后 ' + behind : ahead > 0 ? '领先 ' + ahead : '已同步'),
-      description: repo.upstream || (repo.remoteCount > 0 ? '还没有设置上游分支' : '添加一个远程地址开始同步'),
+      value: remoteValue,
+      description: remoteDescription,
       active: behind > 0 || ahead > 0, onClick: () => navigate('remotes'),
     },
   ];
@@ -179,7 +181,7 @@ export function OverviewPage() {
               <section className="paper-panel quick-card" aria-labelledby="quick-heading">
                 <header className="panel-head"><div><span className="section-label">SHORTCUTS</span><h2 id="quick-heading">快捷动作</h2></div></header>
                 <div className="quick-grid">
-                  <button type="button" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })}><GitBranch size={17} /><span>新建分支</span><Plus size={13} /></button>
+                  <button type="button" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><GitBranch size={17} /><span>新建分支</span><Plus size={13} /></button>
                   <button type="button" onClick={() => openModal({ type: 'tag-create', target: repo.head?.hash || 'HEAD', targetLabel: repo.head?.short || 'HEAD' })} disabled={repo.empty}><Tag size={17} /><span>创建标签</span><Plus size={13} /></button>
                   <button type="button" onClick={() => openModal({ type: 'stash-create' })} disabled={repo.counts.changed === 0}><Archive size={17} /><span>储藏更改</span><Plus size={13} /></button>
                   <button type="button" onClick={() => navigate('remotes')}><Cloud size={17} /><span>管理远程</span><ArrowRight size={13} /></button>

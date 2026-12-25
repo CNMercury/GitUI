@@ -25,6 +25,7 @@ import { ReflogPage } from './pages/ReflogPage';
 
 const LAST_REPO_KEY = 'gitrail.lastRepo';
 const THEME_KEY = 'gitrail.theme';
+const ROLLBACK_RECEIPT_KEY = 'gitrail.rollbackReceipt';
 const PAGE_IDS: PageId[] = ['timeline', 'overview', 'changes', 'branches', 'tags', 'stashes', 'remotes', 'github', 'reflog'];
 const PAGE_TITLES: Record<PageId, string> = { timeline: '时间线', overview: '工作台', changes: '变更', branches: '分支', tags: '标签', stashes: '储藏', remotes: '远程', github: 'GitHub 协作', reflog: '引用日志' };
 
@@ -36,6 +37,15 @@ function pageFromHash(): PageId | null {
 function getInitialTheme(): 'light' | 'dark' {
   try { const stored = window.localStorage.getItem(THEME_KEY); if (stored === 'light' || stored === 'dark') return stored; } catch {}
   return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function readRollbackReceipt(repoPath: string): RollbackReceipt | null {
+  try {
+    const raw = window.localStorage.getItem(ROLLBACK_RECEIPT_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as { repoPath?: string; receipt?: RollbackReceipt };
+    return saved.repoPath === repoPath && saved.receipt?.backupRef ? saved.receipt : null;
+  } catch { return null; }
 }
 
 export default function App() {
@@ -50,6 +60,7 @@ export default function App() {
   const [modal, setModal] = useState<ModalSpec | null>(null);
   const [focusCommit, setFocusCommit] = useState<string | null>(null);
   const [landingNotice, setLandingNotice] = useState<string | null>(null);
+  const [serviceOnline, setServiceOnline] = useState(true);
   const [syncing, setSyncing] = useState<string | null>(null);
   const [rollbackReceipt, setRollbackReceipt] = useState<RollbackReceipt | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -64,6 +75,13 @@ export default function App() {
     document.documentElement.style.colorScheme = themeState;
     try { window.localStorage.setItem(THEME_KEY, themeState); } catch {}
   }, [themeState]);
+  useEffect(() => {
+    if (!repo) return;
+    try {
+      if (rollbackReceipt) window.localStorage.setItem(ROLLBACK_RECEIPT_KEY, JSON.stringify({ repoPath: repo.path, receipt: rollbackReceipt }));
+      else window.localStorage.removeItem(ROLLBACK_RECEIPT_KEY);
+    } catch {}
+  }, [repo?.path, rollbackReceipt]);
   const changeTheme = useCallback((next: 'light' | 'dark') => setThemeState(next), []);
   useEffect(() => {
     let alive = true;
@@ -71,6 +89,7 @@ export default function App() {
       try {
         const boot = await gitApi.bootstrap();
         if (!alive) return;
+        setServiceOnline(true);
         setBootstrapInfo(boot);
         let preferred: string | null = null;
         if (window.location.hash !== '#/welcome') {
@@ -81,6 +100,7 @@ export default function App() {
           try {
             const result = await gitApi.openRepo(preferred);
             if (!alive) return;
+            setRollbackReceipt(readRollbackReceipt(result.repo.path));
             setRepo(result.repo);
             try { window.localStorage.setItem(LAST_REPO_KEY, result.repo.path); } catch {}
             if (window.location.hash === '#/welcome' || !window.location.hash) window.history.replaceState(null, '', '#/timeline');
@@ -93,6 +113,7 @@ export default function App() {
         }
       } catch (caught) {
         if (!alive) return;
+        setServiceOnline(false);
         setBootstrapInfo({ version: '1.4.0', recents: [], defaultRepo: null, demoPresent: false });
         setLandingNotice('无法连接本地 Gitrail 服务：' + (caught instanceof Error ? caught.message : '请确认服务已启动。'));
       } finally { if (alive) setBooting(false); }
@@ -134,7 +155,7 @@ export default function App() {
   const handleOpened = useCallback((opened: RepoInfo) => {
     setRepo(opened);
     try { window.localStorage.setItem(LAST_REPO_KEY, opened.path); } catch {}
-    setLandingNotice(null); setRollbackReceipt(null); setFocusCommit(null); setVersion((value) => value + 1);
+    setLandingNotice(null); setRollbackReceipt(readRollbackReceipt(opened.path)); setFocusCommit(null); setVersion((value) => value + 1);
     setBootstrapInfo((previous) => previous ? { ...previous, recents: [{ path: opened.path, name: opened.name, lastOpened: new Date().toISOString() }, ...previous.recents.filter((entry) => entry.path !== opened.path)] } : previous);
     setRoute('timeline');
     if (window.location.hash !== '#/timeline') window.location.hash = '#/timeline';
@@ -164,19 +185,20 @@ export default function App() {
     try {
       const result = await gitApi.openRepo(path);
       setRepo(result.repo);
+      setRollbackReceipt(readRollbackReceipt(result.repo.path));
       try { window.localStorage.setItem(LAST_REPO_KEY, result.repo.path); } catch {}
-      setRollbackReceipt(null); setFocusCommit(null); setVersion((value) => value + 1);
+      setFocusCommit(null); setVersion((value) => value + 1);
       toast('已切换到仓库 ' + result.repo.name, 'success');
       void gitApi.bootstrap().then((info) => setBootstrapInfo((previous) => previous ? { ...previous, recents: info.recents, demoPresent: info.demoPresent } : info)).catch(() => {});
     } catch (caught) { toast(caught instanceof Error ? caught.message : '切换仓库失败', 'error'); }
   }, [toast]);
-  const runSync = useCallback(async (action: 'fetch' | 'pull' | 'push') => {
+  const runSync = useCallback(async (action: 'fetch' | 'pull' | 'push', remoteName?: string) => {
     const currentPath = repo?.path;
     if (!currentPath) return;
     setSyncing(action);
     try {
-      await gitApi.sync(currentPath, action);
-      toast(action === 'fetch' ? '远程引用已更新' : action === 'pull' ? '已拉取远程更新' : '当前分支已推送到远程', 'success');
+      await gitApi.sync(currentPath, action, remoteName);
+      toast(action === 'fetch' ? (remoteName ? remoteName + ' 的远程引用已更新' : '远程引用已更新') : action === 'pull' ? '已拉取远程更新' : (remoteName ? '当前分支已推送到 ' + remoteName : '当前分支已推送到远程'), 'success');
     } catch (caught) { toast(caught instanceof Error ? caught.message : '同步失败', 'error'); }
     finally { setSyncing(null); }
     await refresh();
@@ -187,7 +209,7 @@ export default function App() {
   }
   if (!repo) {
     const boot = bootstrapInfo ?? { version: '1.4.0', recents: [], defaultRepo: null, demoPresent: false };
-    return <><LandingPage bootstrap={boot} theme={themeState} setTheme={changeTheme} onOpened={handleOpened} initialNotice={landingNotice} /><ToastStack toasts={toasts} onDismiss={handleToastDismiss} /></>;
+    return <><LandingPage bootstrap={boot} theme={themeState} setTheme={changeTheme} onOpened={handleOpened} initialNotice={landingNotice} serviceOnline={serviceOnline} /><ToastStack toasts={toasts} onDismiss={handleToastDismiss} /></>;
   }
   const value = {
     repo, version, refresh, navigate, viewCommit, focusCommit, clearFocusCommit, toast, openModal, closeModal, confirm,
@@ -209,8 +231,8 @@ export default function App() {
       <a className="skip-link" href="#main-content">跳到主要内容</a>
       <div className="app-shell">
         <Sidebar route={route} />
-        {sidebarOpen ? <button type="button" className="sidebar-scrim" aria-label="关闭导航" onClick={() => setSidebarOpen(false)} /> : null}
-        <main id="main-content" className="app-main" tabIndex={-1}>
+        {sidebarOpen ? <button type="button" className="sidebar-scrim" tabIndex={-1} aria-label="关闭导航" onClick={() => setSidebarOpen(false)} /> : null}
+        <main id="main-content" className="app-main" tabIndex={-1} inert={sidebarOpen ? true : undefined}>
           <Topbar />
           <div className="app-content">
             <ReadOnlyBanner />

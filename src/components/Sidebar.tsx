@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import {
   Archive, ChevronDown, Cloud, Command, FileDiff, FolderGit2, FolderOpen, GitBranch, Github,
   GitCommitHorizontal, History, LayoutDashboard, Moon, Sun, Tag, X, type LucideIcon,
@@ -8,6 +9,7 @@ import { Dropdown, type MenuItem } from './Dropdown';
 import { useApp } from '../context/AppContext';
 import type { PageId } from '../types';
 import { cn } from '../lib/format';
+import { useMediaQuery } from '../lib/hooks';
 
 interface NavDef { id: PageId; label: string; icon: LucideIcon; badge?: number | null; accent?: boolean; }
 
@@ -29,6 +31,26 @@ const LIBRARY: NavDef[] = [
 export function Sidebar({ route }: { route: PageId }) {
   const app = useApp();
   const { repo, recents, navigate, switchRepo, openLanding, setSidebarOpen, sidebarOpen, theme, setTheme, openPalette } = app;
+  const narrowNav = useMediaQuery('(max-width: 1024px)');
+  const sidebarRef = useRef<HTMLElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!narrowNav && sidebarOpen) setSidebarOpen(false);
+  }, [narrowNav, sidebarOpen, setSidebarOpen]);
+  useEffect(() => {
+    if (!sidebarOpen || !narrowNav) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const frame = requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLElement>('.sidebar__close')?.focus());
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') { event.preventDefault(); setSidebarOpen(false); }
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('keydown', onKeyDown);
+      previousFocusRef.current?.focus?.();
+    };
+  }, [sidebarOpen, narrowNav, setSidebarOpen]);
   const changeCount = repo.counts.changed;
   const badgeFor = (id: PageId): number | null => {
     if (id === 'changes') return changeCount > 0 ? changeCount : null;
@@ -64,7 +86,7 @@ export function Sidebar({ route }: { route: PageId }) {
     );
   }
   return (
-    <aside className={cn('sidebar', sidebarOpen && 'is-open')} aria-label="Gitrail 导航">
+    <aside ref={sidebarRef} id="app-sidebar" className={cn('sidebar', sidebarOpen && 'is-open')} aria-label="Gitrail 导航" role={sidebarOpen ? 'dialog' : undefined} aria-modal={sidebarOpen ? true : undefined}>
       <div className="sidebar__top">
         <button type="button" className="brand" onClick={() => { navigate('timeline'); setSidebarOpen(false); }} aria-label="Gitrail · 时间线">
           <LogoMark size={31} />

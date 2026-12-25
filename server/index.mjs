@@ -13,6 +13,7 @@ import {
   stageFiles, unstageFiles, discardFile, resolveConflict, commitChanges, rollbackTo, undoRollback,
   listBranches, createBranch, switchBranch, checkoutDetached, checkoutRemote, renameBranch, deleteBranch,
   mergeBranch, rebaseBranch, cherryPickCommit, revertCommit, continueOperation, abortOperation,
+  skipOperation,
   listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
   listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts,
 } from './git.mjs';
@@ -49,6 +50,31 @@ if (showHelp) {
 
 const app = express();
 app.disable('x-powered-by');
+
+// Refuse DNS-rebinding/cross-site requests before reading any request body.
+// The service itself only listens on loopback, so a non-loopback Host can only
+// be an untrusted browser name that was re-pointed at 127.0.0.1.
+app.use((req, res, next) => {
+  const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+  const hostName = hostHeader.replace(/:\d+$/, '');
+  if (hostName !== '127.0.0.1' && hostName !== 'localhost') {
+    return res.status(403).json({ error: '仅允许从本机地址访问 Gitrail。', code: 'UNTRUSTED_HOST' });
+  }
+  const origin = req.headers.origin;
+  if (origin) {
+    let originHost = '';
+    try { originHost = new URL(String(origin)).hostname.toLowerCase(); } catch { /* rejected below */ }
+    if (originHost !== '127.0.0.1' && originHost !== 'localhost') {
+      return res.status(403).json({ error: '已拒绝来自其他站点的请求。', code: 'UNTRUSTED_ORIGIN' });
+    }
+  }
+  if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
+    return res.status(403).json({ error: '已拒绝跨站请求。', code: 'UNTRUSTED_ORIGIN' });
+  }
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  next();
+});
 
 const wrap = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const locks = new Map();
@@ -218,7 +244,10 @@ app.post('/api/rollback', wrap(async (req, res) => {
 }));
 
 app.post('/api/rollback/undo', wrap(async (req, res) => {
-  const result = await mutate(req, (root) => undoRollback(root, { backupRef: req.body?.backupRef, expectedHead: req.body?.expectedHead, mode: req.body?.mode, indexTree: req.body?.indexTree }));
+  const result = await mutate(req, (root) => undoRollback(root, {
+    backupRef: req.body?.backupRef, expectedHead: req.body?.expectedHead, previousBranch: req.body?.previousBranch,
+    mode: req.body?.mode, indexTree: req.body?.indexTree, autoStash: req.body?.autoStash, autoStashRef: req.body?.autoStashRef,
+  }));
   res.json({ ok: true, ...result });
 }));
 
@@ -267,6 +296,11 @@ app.post('/api/sequence/continue', wrap(async (req, res) => {
   res.json({ ok: true, ...result });
 }));
 
+app.post('/api/sequence/skip', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => skipOperation(root));
+  res.json({ ok: true, ...result });
+}));
+
 app.post('/api/sequence/abort', wrap(async (req, res) => {
   const result = await mutate(req, (root) => abortOperation(root));
   res.json({ ok: true, ...result });
@@ -303,7 +337,7 @@ app.post('/api/remotes/remove', wrap(async (req, res) => {
 }));
 
 app.post('/api/sync', wrap(async (req, res) => {
-  const result = await mutate(req, (root) => syncRemote(root, req.body?.action));
+  const result = await mutate(req, (root) => syncRemote(root, req.body?.action, req.body?.remoteName ?? null));
   res.json({ ok: true, ...result });
 }));
 

@@ -342,6 +342,7 @@ export interface RollbackReceipt {
   previousBranch: string | null;
   oldIndexTree?: string | null;
   autoStash: boolean;
+  autoStashRef?: string | null;
   stashMessage: string | null;
   at: string;
 }

@@ -36,7 +36,7 @@ export interface AppContextValue {
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
   openPalette: () => void;
-  runSync: (action: 'fetch' | 'pull' | 'push') => Promise<void>;
+  runSync: (action: 'fetch' | 'pull' | 'push', remoteName?: string) => Promise<void>;
   syncing: string | null;
   recents: RecentRepo[];
   switchRepo: (path: string) => Promise<void>;

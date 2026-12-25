@@ -29,6 +29,7 @@ export function OperationBanner() {
   const conflicts = repo.counts.conflicted;
   const label = state.label.replace('进行中', '');
   const canContinue = state.type !== 'bisect';
+  const canSkip = ['rebase', 'cherry-pick', 'revert'].includes(state.type);
   async function handleContinue() {
     if (!state) return;
     setBusy(true);
@@ -58,6 +59,21 @@ export function OperationBanner() {
       },
     });
   }
+  function handleSkip() {
+    if (!state) return;
+    confirm({
+      title: '跳过当前提交？',
+      description: '将放弃本次' + label + '中当前这一步，并继续后面的步骤。',
+      details: <p className="confirm-note">被跳过的提交不会进入结果，这一步已做的改动也不会保留。若只是提交为空，可以安全跳过。</p>,
+      tone: 'danger',
+      confirmLabel: '跳过此提交',
+      action: async () => {
+        await gitApi.skipOperation(repo.path);
+        toast('已跳过当前提交', 'info');
+        await refresh();
+      },
+    });
+  }
   return (
     <div className="op-banner" role="status">
       <AlertTriangle size={19} aria-hidden="true" />
@@ -71,6 +87,7 @@ export function OperationBanner() {
         ) : canContinue ? (
           <button type="button" className="btn btn--small btn--primary" onClick={() => { void handleContinue(); }} disabled={busy}>{busy ? '处理中…' : '继续' + label} <Play size={13} /></button>
         ) : null}
+        {conflicts === 0 && canSkip ? <button type="button" className="btn btn--small btn--ghost" onClick={handleSkip} disabled={busy}>跳过此提交</button> : null}
         <button type="button" className="btn btn--small btn--ghost" onClick={handleAbort} disabled={busy}>中止</button>
       </div>
     </div>

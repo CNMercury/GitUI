@@ -28,7 +28,7 @@ function DiffLineRow({ line }: { line: DiffLine }) {
       <span className="diff-no" aria-hidden="true">{line.oldNo ?? ''}</span>
       <span className="diff-no" aria-hidden="true">{line.newNo ?? ''}</span>
       <span className="diff-sign" aria-hidden="true">{sign}</span>
-      <span className="diff-text">{line.text || '\u00a0'}</span>
+      <span className="diff-text">{line.kind === 'add' ? <span className="sr-only">新增行：</span> : line.kind === 'del' ? <span className="sr-only">删除行：</span> : null}{line.text || '\u00a0'}</span>
     </div>
   );
 }

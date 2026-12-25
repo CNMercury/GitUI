@@ -13,6 +13,7 @@
     "build:exe": "node scripts/build-exe.mjs",
     "test": "node scripts/test-backend.mjs && node scripts/test-github.mjs",
     "test:ui": "node scripts/ui-dom-flow.mjs",
+    "test:ui:history": "node scripts/ui-dom-long-history.mjs",
     "test:ui:mutate": "node scripts/ui-dom-mutate.mjs",
     "test:ui:conflict": "node scripts/ui-dom-conflict.mjs",
     "test:ui:landing": "node scripts/ui-dom-landing.mjs",

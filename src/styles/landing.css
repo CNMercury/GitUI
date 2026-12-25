@@ -40,6 +40,8 @@
 .landing-access__top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; }
 .landing-local { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
 .landing-local code { padding: 2px 5px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); font-size: 9.5px; }
+.landing-local--offline { color: var(--danger); }
+.landing-local--offline .status-dot { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 .landing-theme { border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-sm); }
 .landing-form-wrap { width: 100%; max-width: 510px; margin: auto; padding: 26px 0 20px; }
 .landing-access__heading h2 { margin-top: 5px; font-size: 32px; font-weight: 760; letter-spacing: -0.035em; }

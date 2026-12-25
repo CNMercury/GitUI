@@ -105,6 +105,76 @@ console.log('2 · staging, committing, discarding');
   eq((await g.getRepoInfo(repo)).counts.staged, 0);
 }
 
+console.log('2b · literal pathspecs and index.lock');
+{
+  const repo = await fresh('literal-paths');
+  await write(repo, '[ab].txt', 'bracket base\n'); await write(repo, 'a.txt', 'a base\n');
+  await g.stageFiles(repo, ['[ab].txt', 'a.txt']); await g.commitChanges(repo, { message: 'literal base' });
+  await write(repo, '[ab].txt', 'bracket changed\n'); await write(repo, 'a.txt', 'a changed\n');
+  await g.stageFiles(repo, ['[ab].txt']);
+  let st = await g.getStatus(repo);
+  ok(st.files.find((f) => f.path === '[ab].txt')?.staged, 'bracket file is staged');
+  ok(!st.files.find((f) => f.path === 'a.txt')?.staged, 'literal pathspec does not stage a.txt');
+  await g.unstageFiles(repo, ['[ab].txt']);
+  await g.discardFile(repo, '[ab].txt');
+  st = await g.getStatus(repo);
+  eq(st.files.map((f) => f.path).join(','), 'a.txt', 'literal discard only restores the bracket file');
+  await write(repo, '[xy].txt', 'untracked bracket\n'); await write(repo, 'x.txt', 'untracked x\n');
+  await g.discardFile(repo, '[xy].txt');
+  ok(!fs.existsSync(path.join(repo, '[xy].txt')), 'literal clean removes the selected untracked bracket file');
+  ok(fs.existsSync(path.join(repo, 'x.txt')), 'literal clean keeps x.txt');
+  const lockRepo = await fresh('index-lock');
+  fs.appendFileSync(path.join(lockRepo, 'README.md'), 'lock test\n', 'utf8');
+  fs.writeFileSync(path.join(lockRepo, '.git', 'index.lock'), 'locked', 'utf8');
+  const locked = await expectReject(g.stageFiles(lockRepo, ['README.md']), 'INDEX_LOCKED');
+  eq(locked.status, 409, 'index.lock conflict has 409 status');
+  ok(!locked.message.includes('没有权限'), 'index.lock is not reported as permission denied');
+  fs.rmSync(path.join(lockRepo, '.git', 'index.lock'), { force: true });
+  const boundary = await fresh('diff-boundary');
+  await g.gitOrThrow(boundary, ['remote', 'add', 'secret', 'https://user:topsecret@example.invalid/x.git']);
+  await expectReject(g.getDiff(boundary, '.git/config', false), 'INVALID_PATH');
+  fs.appendFileSync(path.join(boundary, '.gitignore'), '\n.env\n', 'utf8');
+  await write(boundary, '.env', 'TOKEN=must-not-leak\n');
+  await expectReject(g.getDiff(boundary, '.env', false), 'FILE_NOT_CHANGED');
+}
+
+console.log('2c · conflict edge cases and skip');
+{
+  const repo = await fresh('conflict-delete');
+  await g.gitOrThrow(repo, ['switch', '-c', 'delete-side']);
+  fs.rmSync(path.join(repo, 'README.md'));
+  await g.stageFiles(repo, ['README.md']);
+  await g.gitOrThrow(repo, ['commit', '-q', '-m', 'delete README']);
+  await g.switchBranch(repo, 'main');
+  fs.appendFileSync(path.join(repo, 'README.md'), 'main keeps editing README\n', 'utf8');
+  await g.stageFiles(repo, ['README.md']); await g.commitChanges(repo, { message: 'edit README' });
+  await expectReject(g.mergeBranch(repo, 'delete-side'), 'CONFLICT');
+  ok((await g.getStatus(repo)).files.some((f) => f.conflicted), 'modify/delete merge is conflicted');
+  const resolved = await g.resolveConflict(repo, 'README.md', 'theirs');
+  ok(resolved.deleted, 'taking the deleted side marks the result as deleted');
+  const st = await g.getStatus(repo);
+  ok(!st.files.some((f) => f.conflicted) && st.files.some((f) => f.path === 'README.md' && f.staged), 'delete-side conflict is resolved and staged');
+  await g.continueOperation(repo);
+  eq((await g.getRepoInfo(repo)).operation, null);
+}
+{
+  const repo = await fresh('skip-empty');
+  await g.gitOrThrow(repo, ['switch', '-c', 'feature/empty-pick']);
+  fs.appendFileSync(path.join(repo, 'README.md'), 'feature side for empty pick\n', 'utf8');
+  await g.stageFiles(repo, ['README.md']);
+  const picked = await g.commitChanges(repo, { message: 'feature conflict side' });
+  await g.switchBranch(repo, 'main');
+  fs.appendFileSync(path.join(repo, 'README.md'), 'main side for empty pick\n', 'utf8');
+  await g.stageFiles(repo, ['README.md']); await g.commitChanges(repo, { message: 'main conflict side' });
+  await expectReject(g.cherryPickCommit(repo, picked.hash), 'CONFLICT');
+  await g.resolveConflict(repo, 'README.md', 'ours');
+  const empty = await expectReject(g.continueOperation(repo), 'EMPTY_OPERATION');
+  eq(empty.status, 409);
+  eq((await g.getRepoInfo(repo)).operation?.type, 'cherry-pick');
+  await g.skipOperation(repo);
+  eq((await g.getRepoInfo(repo)).operation, null);
+}
+
 console.log('3 · rollback and undo');
 {
   const repo = await fresh('rollback');
@@ -119,25 +189,50 @@ console.log('3 · rollback and undo');
   eq((await g.getRepoInfo(repo)).head.hash, target);
   ok((await g.getStatus(repo)).files.length > 0, 'mixed rollback keeps changes');
   ok(typeof receipt.oldIndexTree === 'string' && receipt.oldIndexTree.length === 40, 'rollback receipt records index tree');
-  const undo = await g.undoRollback(repo, { backupRef: receipt.backupRef, expectedHead: receipt.newHead, mode: receipt.mode, indexTree: receipt.oldIndexTree });
+  const undo = await g.undoRollback(repo, { backupRef: receipt.backupRef, expectedHead: receipt.newHead, previousBranch: receipt.previousBranch, mode: receipt.mode, indexTree: receipt.oldIndexTree });
   eq(undo.head, oldHead);
   eq((await g.getRepoInfo(repo)).head.hash, oldHead);
   const restoredStatus = await g.getStatus(repo);
   ok(restoredStatus.files.some((f) => f.path === 'staged-before-rollback.txt' && f.staged), 'undo restores the original staged index');
   const stale = await g.rollbackTo(repo, target, 'soft');
   await g.gitOrThrow(repo, ['commit', '--allow-empty', '-m', 'post rollback work']);
-  await expectReject(g.undoRollback(repo, { backupRef: stale.backupRef, expectedHead: stale.newHead, mode: stale.mode }), 'HEAD_CHANGED');
+  await expectReject(g.undoRollback(repo, { backupRef: stale.backupRef, expectedHead: stale.newHead, previousBranch: stale.previousBranch, mode: stale.mode }), 'HEAD_CHANGED');
+  await expectReject(g.undoRollback(repo, { backupRef: stale.backupRef, mode: stale.mode }), 'EXPECTED_HEAD_REQUIRED');
   await g.gitOrThrow(repo, ['reset', '--hard', stale.oldHead]);
   await g.gitOrThrow(repo, ['update-ref', '-d', stale.backupRef]);
   await write(repo, 'scratch-hard.txt', 'dirty work\n');
   fs.appendFileSync(path.join(repo, 'README.md'), 'uncommitted hard rollback change\n', 'utf8');
   const hard = await g.rollbackTo(repo, target, 'hard');
   ok(hard.autoStash, 'hard rollback auto-stashes local changes');
+  ok(typeof hard.autoStashRef === 'string' && hard.autoStashRef.length >= 40, 'hard rollback records the exact auto stash commit');
   eq((await g.getStatus(repo)).files.length, 0);
   ok((await g.listStashes(repo)).some((s) => s.message.includes('Gitrail 回退前自动备份')), 'auto stash is listed');
-  await g.undoRollback(repo, { backupRef: hard.backupRef, expectedHead: hard.newHead, mode: hard.mode });
+  await write(repo, 'after-hard.txt', 'work after rollback must not be lost\n');
+  const dangerous = await expectReject(g.undoRollback(repo, { backupRef: hard.backupRef, expectedHead: hard.newHead, previousBranch: hard.previousBranch, mode: hard.mode, autoStash: hard.autoStash, autoStashRef: hard.autoStashRef }), 'UNDO_WOULD_OVERWRITE');
+  eq(dangerous.status, 409);
+  ok(fs.existsSync(path.join(repo, 'after-hard.txt')), 'dirty work is preserved when automatic undo is refused');
+  fs.rmSync(path.join(repo, 'after-hard.txt'));
+  await expectReject(g.undoRollback(repo, { backupRef: hard.backupRef, expectedHead: hard.newHead, previousBranch: hard.previousBranch, mode: hard.mode, autoStash: true, autoStashRef: null }), 'AUTO_STASH_REF_REQUIRED');
+  const hardUndo = await g.undoRollback(repo, { backupRef: hard.backupRef, expectedHead: hard.newHead, previousBranch: hard.previousBranch, mode: hard.mode, autoStash: hard.autoStash, autoStashRef: hard.autoStashRef });
+  eq(hardUndo.restoredAutoStash, true);
   eq((await g.getRepoInfo(repo)).head.hash, oldHead);
+  const restoredHard = await g.getStatus(repo);
+  ok(restoredHard.files.some((f) => f.path === 'README.md' && f.unstaged), 'hard undo restores the original unstaged edit');
+  ok(restoredHard.files.some((f) => f.path === 'scratch-hard.txt' && f.untracked), 'hard undo restores the original untracked file');
   await expectReject(g.rollbackTo(repo, oldHead, 'mixed'), 'ALREADY_AT_TARGET');
+}
+{
+  const repo = await fresh('rollback-branch-guard');
+  const oldHead = (await g.getRepoInfo(repo)).head.hash;
+  const hist = await g.getHistory(repo, { limit: 30 });
+  const target = hist.commits.find((c) => c.subject === '完善设置面板的说明与无障碍体验').hash;
+  const receipt = await g.rollbackTo(repo, target, 'soft');
+  await g.gitOrThrow(repo, ['switch', '-c', 'investigation']);
+  const wrongBranch = await expectReject(g.undoRollback(repo, { backupRef: receipt.backupRef, expectedHead: receipt.newHead, previousBranch: receipt.previousBranch, mode: receipt.mode, indexTree: receipt.oldIndexTree }), 'BRANCH_CHANGED');
+  eq(wrongBranch.status, 409);
+  await g.switchBranch(repo, 'main');
+  await g.undoRollback(repo, { backupRef: receipt.backupRef, expectedHead: receipt.newHead, previousBranch: receipt.previousBranch, mode: receipt.mode, indexTree: receipt.oldIndexTree });
+  eq((await g.getRepoInfo(repo)).head.hash, oldHead);
 }
 
 console.log('4 · branches, conflicts, merge, rebase');
@@ -244,6 +339,20 @@ console.log('6 · sync, init, clone');
   eq((await g.getRepoInfo(repo)).ahead, 1);
   await g.syncRemote(repo, 'push');
   eq((await g.getRepoInfo(repo)).ahead, 0);
+}
+{
+  const repo = await fresh('sync-target');
+  const backup = path.join(SANDBOX, 'sync-target-backup.git');
+  await g.gitOrThrow(SANDBOX, ['init', '--bare', backup]);
+  await g.addRemote(repo, 'backup', backup.split(path.sep).join('/'));
+  const originBefore = (await g.gitOrThrow(repo, ['rev-parse', 'refs/remotes/origin/main'])).stdout.trim();
+  await write(repo, 'targeted-push.txt', 'push only to the chosen remote\n');
+  await g.stageFiles(repo, ['targeted-push.txt']);
+  const localCommit = await g.commitChanges(repo, { message: 'sync: targeted remote push' });
+  const pushed = await g.syncRemote(repo, 'push', 'backup');
+  eq(pushed.remote, 'backup');
+  eq((await g.gitOrThrow(backup, ['rev-parse', 'refs/heads/main'])).stdout.trim(), localCommit.hash);
+  eq((await g.gitOrThrow(repo, ['rev-parse', 'refs/remotes/origin/main'])).stdout.trim(), originBefore);
 }
 {
   const initPath = path.join(SANDBOX, 'brand-new-repo');

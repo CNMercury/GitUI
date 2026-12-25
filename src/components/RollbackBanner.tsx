@@ -11,8 +11,11 @@ export function RollbackBanner() {
     if (!receipt) return;
     setBusy(true);
     try {
-      await gitApi.undoRollback(repo.path, { backupRef: receipt.backupRef, expectedHead: receipt.newHead, mode: receipt.mode, indexTree: receipt.oldIndexTree });
-      toast('已撤销回退，分支已回到 ' + receipt.oldShort, 'success');
+      const result = await gitApi.undoRollback(repo.path, {
+        backupRef: receipt.backupRef, expectedHead: receipt.newHead, previousBranch: receipt.previousBranch,
+        mode: receipt.mode, indexTree: receipt.oldIndexTree, autoStash: receipt.autoStash, autoStashRef: receipt.autoStashRef ?? null,
+      });
+      toast(result.restoredAutoStash ? '已撤销回退，并恢复了回退前的未提交更改' : '已撤销回退，分支已回到 ' + receipt.oldShort, 'success');
       setRollbackReceipt(null);
       await refresh();
     } catch (error) {

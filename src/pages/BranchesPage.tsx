@@ -91,7 +91,7 @@ export function BranchesPage() {
         description="每条分叉都有来处。创建、切换、合并或变基，所有分支状态一目了然。"
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })}><Plus size={15} />新建分支</button>
+          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><Plus size={15} />新建分支</button>
         </>}
       />
       {loading && !data ? <BranchesSkeleton /> : error ? (

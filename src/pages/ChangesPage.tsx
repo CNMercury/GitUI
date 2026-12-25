@@ -22,11 +22,11 @@ function makeSelection(file: StatusFile, group: ChangeGroup): ChangeSelection {
 function FileRow({
   file, group, selected, onSelect, onAction, pending, actionLabel, actionIcon,
 }: {
-  file: StatusFile; group: ChangeGroup; selected: boolean; onSelect: () => void; onAction?: () => void; pending?: boolean; actionLabel?: string; actionIcon?: 'plus' | 'minus';
+  file: StatusFile; group: ChangeGroup; selected: boolean; onSelect: () => void; onAction?: () => void; pending?: boolean; actionLabel?: string; actionIcon?: 'plus' | 'minus' | 'check';
 }) {
   const code = fileStatusCode(file);
   const label = fileStatusLabel(file);
-  const ActionIcon = actionIcon === 'minus' ? Minus : Plus;
+  const ActionIcon = actionIcon === 'minus' ? Minus : actionIcon === 'check' ? CheckCircle2 : Plus;
   const secondary = file.origPath ? '来自 ' + file.origPath : (dirname(file.path) || '仓库根目录');
   return (
     <div className={cn('file-row-wrap', selected && 'is-selected')}>
@@ -179,6 +179,13 @@ export function ChangesPage() {
         description={descriptionText}
         actions={<button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>}
       />
+      {error && status ? (
+        <div className="inline-warning changes-stale-warning" role="alert">
+          <CircleAlert size={16} aria-hidden="true" />
+          <span>刷新工作区状态失败，下方显示的是上次读取的结果。{error}</span>
+          <button type="button" className="btn btn--secondary btn--tiny" onClick={() => setTick((value) => value + 1)} disabled={loading}>重新读取</button>
+        </div>
+      ) : null}
       {error && !status ? (
         <div className="state-block state-block--error"><CircleAlert size={26} /><strong>无法读取工作区状态</strong><span>{error}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setTick((value) => value + 1)}>重新加载</button></div>
       ) : !status && loading ? <ChangesSkeleton /> : status ? (
@@ -195,7 +202,7 @@ export function ChangesPage() {
                 {conflicts.length > 0 ? (
                   <div className="file-section">
                     <div className="file-section__head"><span className="file-section__title file-section__title--danger"><TriangleAlert size={13} />冲突<span>{conflicts.length}</span></span></div>
-                    {conflicts.map((file) => { const selectionItem = makeSelection(file, 'conflict'); return <FileRow key={selectionItem.key} file={file} group="conflict" selected={selection?.key === selectionItem.key} onSelect={() => setSelection(selectionItem)} />; })}
+                    {conflicts.map((file) => { const selectionItem = makeSelection(file, 'conflict'); return <FileRow key={selectionItem.key} file={file} group="conflict" selected={selection?.key === selectionItem.key} onSelect={() => setSelection(selectionItem)} onAction={() => { void stage([file.path], '已标记为已解决：' + basename(file.path)); }} pending={pending === 'stage:' + file.path} actionLabel="标记已解决" actionIcon="check" />; })}
                   </div>
                 ) : null}
                 <div className="file-section">
@@ -222,7 +229,7 @@ export function ChangesPage() {
                 </header>
                 {selection.group === 'conflict' ? (
                   <div className="conflict-banner">
-                    <div className="conflict-banner__copy"><TriangleAlert size={17} /><span><strong>需要解决冲突</strong> 文件里保留了冲突标记。采用一侧或手动编辑后，用 git add 暂存为已解决。</span></div>
+                    <div className="conflict-banner__copy"><TriangleAlert size={17} /><span><strong>需要解决冲突</strong> 文件里保留了冲突标记。采用一侧，或手动编辑并确认无误后，点击文件右侧的「标记已解决」。</span></div>
                     <div className="conflict-banner__actions">
                       <button type="button" className="btn btn--secondary btn--small" onClick={() => resolve('ours')} disabled={pending !== null}>采用当前分支版本 <small>ours</small></button>
                       <button type="button" className="btn btn--secondary btn--small" onClick={() => resolve('theirs')} disabled={pending !== null}>采用传入版本 <small>theirs</small></button>

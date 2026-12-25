@@ -43,6 +43,8 @@ export function TimelinePage() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const focusedHashRef = useRef<string | null>(null);
+  const focusLoadingRef = useRef(false);
+  const detailPreviousFocusRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -65,9 +67,14 @@ export function TimelinePage() {
         requestAnimationFrame(() => {
           document.querySelector<HTMLElement>('[data-commit="' + focusCommit + '"]')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
         });
-      } else if (!history.hasMore) {
+      } else if (history.hasMore) {
+        if (!focusLoadingRef.current) {
+          focusLoadingRef.current = true;
+          void loadMore().finally(() => { focusLoadingRef.current = false; });
+        }
+      } else {
         clearFocusCommit();
-        toast('没有在已加载的时间线中找到这个提交，它可能已被历史改写。', 'info');
+        toast('没有在完整历史中找到这个提交，它可能已被历史改写。', 'info');
       }
       return;
     }
@@ -75,6 +82,20 @@ export function TimelinePage() {
     const fallback = repo.head && history.commits.some((commit) => commit.hash === repo.head!.hash) ? repo.head.hash : history.commits[0]?.hash || null;
     setSelectedHash(fallback);
   }, [history, focusCommit]);
+  useEffect(() => {
+    if (!narrow || !detailOpen) return;
+    detailPreviousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const frame = requestAnimationFrame(() => document.querySelector<HTMLElement>('.detail-panel__close')?.focus());
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') { event.preventDefault(); setDetailOpen(false); }
+    }
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener('keydown', onKeyDown);
+      detailPreviousFocusRef.current?.focus?.();
+    };
+  }, [narrow, detailOpen]);
   const deferredQuery = useDeferredValue(query);
   const normalizedQuery = deferredQuery.trim().toLowerCase();
   const isFiltered = normalizedQuery.length > 0 || mergesOnly;
@@ -135,7 +156,7 @@ export function TimelinePage() {
         description={description}
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={() => { setReloadTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })}><Plus size={15} />新建分支</button>
+          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><Plus size={15} />新建分支</button>
         </>}
       />
       <div className="timeline-layout">

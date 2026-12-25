@@ -101,8 +101,8 @@
 }
 
 @media (max-width: 1024px) {
-  .sidebar { transform: translateX(-105%); transition: transform 0.22s ease; z-index: 90; box-shadow: 24px 0 70px rgba(0, 0, 0, 0.32); }
-  .sidebar.is-open { transform: translateX(0); }
+  .sidebar { transform: translateX(-105%); visibility: hidden; transition: transform 0.22s ease, visibility 0s linear 0.22s; z-index: 90; box-shadow: 24px 0 70px rgba(0, 0, 0, 0.32); }
+  .sidebar.is-open { transform: translateX(0); visibility: visible; transition: transform 0.22s ease; }
   .sidebar__close { display: inline-flex; }
   .sidebar-scrim { display: block; position: fixed; inset: 0; z-index: 80; background: rgba(4, 11, 8, 0.56); backdrop-filter: blur(2px); cursor: pointer; }
   .app-main { margin-left: 0; }

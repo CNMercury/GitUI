@@ -109,8 +109,8 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - **仓库接入**：输入路径自动识别仓库根目录、可从子目录打开；仓库切换器与最近仓库；初始化新仓库；克隆远程仓库；
 - **一键回退**：时间线选中任意提交 → “回退到此版本” → 选择模式 → 确认；成功后顶部出现“撤销回退”；
 - **安全恢复**：回退前创建内部引用 `refs/gitrail/backups/<timestamp>-<random>` 并保存原暂存区树；
-  撤销会同时恢复分支指针与原始暂存区；如果回退后又有了新的历史变动，自动撤销会被拒绝并说明原因；
-- **冲突流程**：合并 / 变基 / 拣选 / 还原发生冲突时，页面顶部显示操作横幅和冲突数量；可采用一侧解决并回到横幅继续或中止；
+  撤销会校验原分支、当前 HEAD 与工作区：彻底回退的撤销会恢复原始暂存区与回退前自动储藏的未提交更改；若回退后又有了新的历史变动或未提交改动，会自动拒绝覆盖并说明原因；回退回执按仓库保存在浏览器中，刷新后仍可撤销；
+- **冲突流程**：合并 / 变基 / 拣选 / 还原发生冲突时，页面顶部显示操作横幅和冲突数量；可采用一侧解决，手动编辑后也可用文件行的“标记已解决”按钮暂存；空提交可以显式跳过；
 - **提交级操作**：拣选（合并提交取第一父主线）、还原（生成反向提交）、分离 HEAD 检出；
 - **导入演示数据**：Aster Notes 演示仓库包含真实分支、合并、标签、远程、储藏与未提交改动。
 
@@ -133,11 +133,12 @@ submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force p
 
 ## 安全边界
 
-- 服务只监听 `127.0.0.1`，没有 Gitrail 账号系统、联网遥测或 Gitrail 云端存储；最近仓库写在 `.gitrail/state.json`（EXE 为 `%APPDATA%\Gitrail\state.json`），主题偏好写在浏览器 `localStorage`；
+- 服务只监听 `127.0.0.1`，并校验 Host、Origin 与 Sec-Fetch-Site，拒绝跨站和伪装域名的请求；没有 Gitrail 账号系统、联网遥测或 Gitrail 云端存储；最近仓库写在 `.gitrail/state.json`（EXE 为 `%APPDATA%\Gitrail\state.json`），主题偏好、回退回执写在浏览器 `localStorage`；
 - GitHub 协作是可选功能：只有打开 GitHub 页、连接账号、创建或查看 Pull Request / 版本发布，或确认推送、发布时，服务端才会请求 `api.github.com` 或 `github.com`；公开仓库可以匿名读取，要写入 GitHub 必须由用户提供凭据；
-- Gitrail 不会把 GitHub 令牌写入磁盘或日志：`GITHUB_TOKEN` / `GH_TOKEN` 来自环境，`gh` 凭据由 GitHub CLI 管理，弹窗中的令牌与 OAuth 设备码换取的访问令牌只驻留当前 Node 进程内存；仅 OAuth App 的 Client ID（公开信息）保存在本机状态。调用 REST API 时通过 `Authorization` 头发送，推送到 github.com 的 HTTPS 仓库时仅通过子进程环境临时传递 Basic 认证头，不写入 Git 配置、URL 或命令参数；
+- 普通 Node / SEA 模式下，Gitrail 不会把 GitHub 令牌写入磁盘或日志：`GITHUB_TOKEN` / `GH_TOKEN` 来自环境，`gh` 凭据由 GitHub CLI 管理，弹窗中的令牌与 OAuth 设备码换取的访问令牌只驻留当前 Node 进程内存；仅 OAuth App 的 Client ID（公开信息）保存在本机状态。调用 REST API 时通过 `Authorization` 头发送，推送到 github.com 的 HTTPS 仓库时仅通过子进程环境临时传递 Basic 认证头，不写入 Git 配置、URL 或命令参数；但可选的 Git 文件桥调试模式（`GITRAIL_GIT_BRIDGE_DIR`）会把临时子进程环境通过请求文件交给 worker（读取后删除），仅应在可信的受限宿主中使用；
 - OAuth 授权按 GitHub Device Flow 进行：在 GitHub 的授权页面确认用户码后，访问令牌只保存在当前服务进程内存中；断开连接不会在 GitHub 端撤销授权，可到 GitHub 设置 → Applications 中撤销；
 - Release 产物以原始二进制请求体上传到 GitHub 的 `uploads.github.com`，不经过第三方服务，单个文件上限 512 MB；
+- `/api/diff` 只读取当前变更列表中的文件，拒绝 `.git` 内部路径、符号链接与指向仓库外的实际路径；
 - 所有 Git 调用使用参数数组（`execFile`）或等价的 spawn 参数传递，不拼接 shell 字符串；
 - 写入型操作按仓库串行排队，减少多个按钮并发导致的索引锁冲突；
 - 危险动作（丢弃改动、删除未跟踪文件、删除分支/标签/远程、中止冲突操作）都要求确认；
@@ -218,16 +219,18 @@ dist/                   已构建前端（npm start 直接读取）
 ```bash
 npm test                    # 后端：读取、暂存/提交/丢弃、回退撤销、分支/合并冲突/变基、标签/储藏、远程/初始化/克隆 + GitHub 适配层（含 Releases / 产物上传 / 推送 / 发布 / OAuth 设备码）
 npm run test:ui             # 界面只读流程（42 项）：时间线、键盘导航、图、筛选、详情、总览、变更、分支、标签、储藏、远程、reflog、命令面板、主题
+npm run test:ui:history     # 长历史定位（6 项）：从标签定位第 100 条之后的提交，自动分页直到命中
 npm run test:ui:mutate      # 界面写入流程（19 项）：撤销回退、新建分支、逐文件暂存、提交（在 .ui-sandbox 副本中）
-npm run test:ui:conflict    # 界面冲突流程（12 项）：采用 ours、暂存冲突解决、继续合并
-npm run test:ui:landing     # 起始页（8 项）：三个标签页、无效路径错误、载入演示仓库
+npm run test:ui:conflict    # 界面冲突流程（13 项）：采用 ours、手工标记已解决入口、暂存冲突解决、继续合并
+npm run test:ui:landing     # 起始页（10 项）：三个标签页、方向键切换、无效路径错误、载入演示仓库
 npm run test:ui:readonly    # 只读仓库横幅（4 项，在不可写的外部仓库上）
 npm run test:ui:github      # GitHub 界面流程（121 项）：版本列表与产物、发布 Release/追加产物/上传错误、OAuth 账号授权、推送状态、凭据连接/错误提示、发布新仓库、新建草稿 PR、断开、无远程与错误重试
 node scripts/check-css.mjs  # PostCSS 解析全部样式文件
 ```
 
-当前会话中的结果：`npm test` 的 98 项 Git 后端检查与 406 项 GitHub 适配层检查通过；GitHub 界面流程 121 项通过，界面只读 42 项、写入 19 项、冲突 12 项、起始页 8 项通过；只读仓库流程在当前可写环境中自动跳过。TypeScript、CSS 解析与生产构建通过。
-另在真实 Chrome 中检查了 GitHub 页 1440px 浅 / 深色、606px 窄屏布局与“发布到 GitHub”弹窗：无横向溢出、无控制台错误。
+质量修复后的源码构建结果：`npm test` 的 143 项 Git 后端检查与 406 项 GitHub 适配层检查通过；GitHub 界面流程 121 项通过，界面只读 42 项、写入 19 项、冲突 13 项、起始页 10 项、长历史 6 项通过；只读仓库流程在当前可写环境中自动跳过。TypeScript、CSS 解析与生产构建通过。
+在隔离服务上验证了 Host / Origin 拒绝逻辑；真实 Chrome 在 1440 / 1180 / 1024 / 760 / 606 / 390 宽度下时间线均无横向溢出，隐藏侧栏不可聚焦，窄屏详情抽屉与命令面板的焦点进入、Escape 与回焦生效。
+**注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是质量修复前的构建，尚未重打包，不包含本轮源码修复。
 并已重建 `release/Gitrail.exe`（1.4.0，SHA-256 `f22fe6e3…802a`）：`--version`、健康接口（`bundled:true`）、内嵌资源、SPA 路由与 GitHub OAuth/Release 新接口的冒烟检查通过；`release/SHA256SUMS.txt` 与便携 ZIP（`Gitrail-v1.4.0-win-x64.zip`）已同步更新。另在真实 Chrome 中检查了 Release 弹窗（浅/深色、606px 窄屏）、OAuth 授权界面与产物列表：无横向溢出、无页面异常。
 `test:ui*` 需要 `http://127.0.0.1:4173`（可用 `UI_TEST_BASE` 覆盖）已启动；GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 

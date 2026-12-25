@@ -98,6 +98,8 @@
 .commit-footnote { display: flex; align-items: flex-start; gap: 6px; padding-top: 10px; border-top: 1px solid var(--border); color: var(--muted); font-size: 10.5px; line-height: 1.5; }
 .commit-footnote svg { flex: 0 0 auto; margin-top: 1px; color: var(--moss); }
 .commit-panel .inline-warning { font-size: 11px; padding: 8px 9px; }
+.changes-stale-warning { align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.changes-stale-warning > span { flex: 1 1 320px; color: var(--text-2); }
 
 @media (max-width: 1380px) {
   .changes-layout { grid-template-columns: 235px minmax(0, 1fr) 286px; gap: 12px; }
