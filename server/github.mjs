@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { APP_VERSION } from './version.mjs';
 import { GitrailError, listRemotes, getRepoInfo, addRemote, pushBranchToRemote } from './git.mjs';
@@ -6,9 +7,13 @@ import { parseGitHubRemoteUrl } from './github-url.mjs';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_API_BASE = 'https://api.github.com';
+const DEFAULT_UPLOAD_BASE = 'https://uploads.github.com';
+const DEFAULT_OAUTH_BASE = 'https://github.com';
+const DEFAULT_OAUTH_SCOPE = 'repo read:user';
 const ACCEPT_HEADER = 'application/vnd.github+json';
 const API_VERSION = '2022-11-28';
 const REQUEST_TIMEOUT_MS = 15000;
+export const RELEASE_ASSET_MAX_BYTES = 512 * 1024 * 1024;
 
 function emptyAuth() {
   return { authenticated: false, login: null, name: null, avatarUrl: null, htmlUrl: null, source: null, invalid: false };
@@ -158,6 +163,49 @@ function mapRepositoryValidation(payload) {
   return null;
 }
 
+function validateReleaseTag(value) {
+  const tag = String(value || '').trim();
+  if (!tag) throw new GitrailError('请填写版本标签，例如 v1.4.0。', { code: 'GITHUB_INVALID_RELEASE' });
+  if (tag.length > 250 || tag.startsWith('-') || tag === '@' || tag.includes('..') || tag.includes('@{') || tag.endsWith('.') || tag.endsWith('/') || tag.startsWith('/') || tag.includes('//') || /[\s~^:?*\\\[\]\x00-\x1f\x7f]/.test(tag)) {
+    throw new GitrailError('版本标签不是有效的 Git 标签名，请使用例如 v1.4.0 的名称。', { code: 'GITHUB_INVALID_RELEASE' });
+  }
+  return tag;
+}
+
+function validateReleaseAssetName(value) {
+  const name = String(value || '').trim();
+  if (!name || name.length > 255 || name === '.' || name === '..' || /[\\/\x00-\x1f\x7f]/.test(name)) {
+    throw new GitrailError('产物文件名无效，不能为空、超过 255 个字符或包含路径分隔符。', { code: 'GITHUB_INVALID_RELEASE_ASSET' });
+  }
+  return name;
+}
+
+function normalizeAssetContentType(value) {
+  const raw = String(value || '').split(';')[0].trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,127}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}$/.test(raw) ? raw : 'application/octet-stream';
+}
+
+function mapReleaseValidation(payload) {
+  const text = [payload?.message, ...flattenedValidation(payload)].filter(Boolean).join(' ').toLowerCase();
+  if (text.includes('already_exists') || text.includes('already exists')) return '这个标签已经有一个 GitHub Release。请更换版本标签，或到 GitHub 上编辑已有的 Release。';
+  if (text.includes('tag_name') && (text.includes('invalid') || text.includes('not a valid'))) return '版本标签不是有效的 Git 标签名，请使用例如 v1.4.0 的名称。';
+  if (text.includes('reference does not exist') || text.includes('target_commitish')) return '目标分支或提交在 GitHub 上不存在。请先把目标分支推送到 GitHub，再发布版本。';
+  return null;
+}
+
+function mapReleaseAssetValidation(payload) {
+  const text = [payload?.message, ...flattenedValidation(payload)].filter(Boolean).join(' ').toLowerCase();
+  if (text.includes('already_exists') || text.includes('already exists')) return '这个 Release 已经有一个同名附件。请修改产物文件名后重试，或先到 GitHub 上删除旧附件。';
+  if (text.includes('too large') || text.includes('too_large')) return '产物文件超过 GitHub 对单个 Release 附件的大小限制（2 GB）。';
+  if (text.includes('unsupported') || text.includes('content type')) return 'GitHub 不接受这个产物的类型或格式，请检查文件后重试。';
+  return null;
+}
+
+function normalizeOAuthClientId(value) {
+  const id = typeof value === 'string' ? value.trim() : '';
+  return /^[A-Za-z0-9._-]{6,100}$/.test(id) ? id : null;
+}
+
 function validateBranchName(value, label) {
   const name = String(value || '').trim();
   if (!name) throw new GitrailError('请选择 Pull Request 的' + label + '。', { code: 'GITHUB_INVALID_PR' });
@@ -221,6 +269,7 @@ function toRelease(data, remote) {
   const tagName = stringOrNull(data.tag_name) || stringOrNull(data.tagName);
   if (!Number.isFinite(id) || id <= 0 || !tagName) return null;
   const fallbackUrl = remote.webUrl + '/releases/tag/' + encodeURIComponent(tagName);
+  const assets = Array.isArray(data.assets) ? data.assets.map((asset) => toReleaseAsset(asset)).filter(Boolean) : [];
   return {
     id,
     tagName,
@@ -232,6 +281,26 @@ function toRelease(data, remote) {
     createdAt: stringOrNull(data.created_at),
     publishedAt: stringOrNull(data.published_at),
     assetsCount: Array.isArray(data.assets) ? data.assets.length : numberOr(data.assets_count),
+    assets,
+    body: typeof data.body === 'string' ? data.body : null,
+  };
+}
+
+function toReleaseAsset(data) {
+  if (!data || typeof data !== 'object') return null;
+  const id = numberOr(data.id, NaN);
+  const name = stringOrNull(data.name);
+  if (!Number.isFinite(id) || id <= 0 || !name) return null;
+  return {
+    id,
+    name,
+    size: numberOr(data.size, 0),
+    contentType: stringOrNull(data.content_type),
+    downloadUrl: safeHttpsUrl(data.browser_download_url),
+    downloadCount: numberOr(data.download_count),
+    state: stringOrNull(data.state),
+    createdAt: stringOrNull(data.created_at),
+    updatedAt: stringOrNull(data.updated_at),
   };
 }
 
@@ -304,9 +373,15 @@ export function createGitHubService(options = {}) {
   const env = options.env || process.env;
   const ghTokenProvider = options.ghTokenProvider || defaultGhToken;
   const apiBase = String(options.apiBase || DEFAULT_API_BASE).replace(/\/+$/, '');
+  const uploadBase = String(options.uploadBase || DEFAULT_UPLOAD_BASE).replace(/\/+$/, '');
+  const oauthBase = String(options.oauthBase || DEFAULT_OAUTH_BASE).replace(/\/+$/, '');
+  const oauthScope = stringOrNull(options.oauthScope) || stringOrNull(env.GITHUB_OAUTH_SCOPE) || DEFAULT_OAUTH_SCOPE;
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : REQUEST_TIMEOUT_MS;
   const pushBranchImpl = typeof options.pushBranchImpl === 'function' ? options.pushBranchImpl : pushBranchToRemote;
+  let oauthClientId = normalizeOAuthClientId(options.oauthClientId ?? env.GITHUB_OAUTH_CLIENT_ID);
+  let deviceFlow = null;
   let sessionToken = null;
+  let sessionTokenSource = null;
 
   async function apiRequest(token, apiPath, requestOptions = {}) {
     const url = apiBase + apiPath;
@@ -355,7 +430,7 @@ export function createGitHubService(options = {}) {
   }
 
   async function candidateToken() {
-    if (sessionToken) return { token: sessionToken, source: 'session' };
+    if (sessionToken) return { token: sessionToken, source: sessionTokenSource || 'session' };
     const envToken = (typeof env.GITHUB_TOKEN === 'string' && env.GITHUB_TOKEN.trim()) || (typeof env.GH_TOKEN === 'string' && env.GH_TOKEN.trim()) || '';
     if (envToken) return { token: envToken, source: 'environment' };
     let ghToken = '';
@@ -391,6 +466,7 @@ export function createGitHubService(options = {}) {
       issues: [],
       releases: [],
       rateLimit: null,
+      oauth: oauthInfo(),
       error: null,
       fetchedAt: new Date().toISOString(),
     };
@@ -465,14 +541,185 @@ export function createGitHubService(options = {}) {
     }
     const result = await apiRequest(token, '/user');
     sessionToken = token;
+    sessionTokenSource = 'session';
     return { auth: sourceIdentity('session', result.data), rateLimit: result.rateLimit };
   }
 
   async function disconnect() {
     const hadSession = sessionToken !== null;
     sessionToken = null;
+    sessionTokenSource = null;
+    if (deviceFlow && deviceFlow.status === 'pending') deviceFlow.status = 'cancelled';
     const context = await resolveAuth();
     return { auth: context.auth, rateLimit: context.rateLimit, clearedSession: hadSession };
+  }
+
+  function oauthInfo() {
+    return { enabled: Boolean(oauthClientId), scope: oauthScope };
+  }
+
+  function configureOAuth(input = {}) {
+    const candidate = typeof input?.clientId === 'string' ? input.clientId.trim() : '';
+    if (!candidate) throw new GitrailError('请填写 GitHub OAuth App 的 Client ID。', { status: 400, code: 'GITHUB_INVALID_OAUTH_CLIENT_ID' });
+    if (!normalizeOAuthClientId(candidate)) {
+      throw new GitrailError('GitHub OAuth App 的 Client ID 格式不正确，请从 OAuth App 设置页复制完整的 Client ID。', { status: 400, code: 'GITHUB_INVALID_OAUTH_CLIENT_ID' });
+    }
+    oauthClientId = candidate;
+    return oauthInfo();
+  }
+
+  async function oauthPost(pathname, payload) {
+    let response;
+    try {
+      response = await fetchImpl(oauthBase + pathname, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'Gitrail/' + APP_VERSION },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw new GitrailError('GitHub 授权请求超时，请检查网络后重试。', { status: 504, code: 'GITHUB_TIMEOUT' });
+      }
+      throw new GitrailError('无法连接 GitHub 授权服务，请检查网络后重试。', { status: 502, code: 'GITHUB_UNREACHABLE' });
+    }
+    let data = null;
+    try {
+      const text = await response.text();
+      if (text) data = JSON.parse(text);
+    } catch { data = null; }
+    if (!response.ok) {
+      const reason = stringOrNull(data?.error_description) || stringOrNull(data?.message) || ('HTTP ' + response.status);
+      throw new GitrailError('GitHub 账号授权失败：' + reason + '。请确认 Client ID 正确，并在 OAuth App 设置中启用了 Device Flow。', { status: 502, code: 'GITHUB_OAUTH_ERROR', detail: stringOrNull(data?.error) || null });
+    }
+    if (!data || typeof data !== 'object') {
+      throw new GitrailError('GitHub 账号授权服务返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    return data;
+  }
+
+  function deviceFlowSnapshot(flow) {
+    return {
+      status: flow.status,
+      interval: Math.ceil(flow.intervalMs / 1000),
+      expiresAt: new Date(flow.expiresAt).toISOString(),
+      retryAfterMs: flow.status === 'pending' ? Math.max(0, flow.nextPollAt - Date.now()) : 0,
+      auth: flow.status === 'complete' ? flow.auth : null,
+      rateLimit: flow.rateLimit || null,
+      error: flow.error,
+      code: flow.code,
+    };
+  }
+
+  async function startDeviceAuthorization(input = {}) {
+    let candidateClientId = oauthClientId;
+    if (input && typeof input.clientId === 'string' && input.clientId.trim()) {
+      candidateClientId = normalizeOAuthClientId(input.clientId);
+      if (!candidateClientId) {
+        throw new GitrailError('GitHub OAuth App 的 Client ID 格式不正确，请从 OAuth App 设置页复制完整的 Client ID。', { status: 400, code: 'GITHUB_INVALID_OAUTH_CLIENT_ID' });
+      }
+    }
+    if (!candidateClientId) {
+      throw new GitrailError('还没有配置 GitHub OAuth App 的 Client ID。请在“连接 GitHub”弹窗中填写 Client ID，或设置环境变量 GITHUB_OAUTH_CLIENT_ID 后重启 Gitrail。', { status: 400, code: 'GITHUB_OAUTH_NOT_CONFIGURED' });
+    }
+    const data = await oauthPost('/login/device/code', { client_id: candidateClientId, scope: oauthScope });
+    const deviceCode = stringOrNull(data.device_code);
+    const userCode = stringOrNull(data.user_code);
+    const verificationUri = safeHttpsUrl(data.verification_uri) || safeHttpsUrl(data.verification_uri_complete);
+    const verificationUriComplete = safeHttpsUrl(data.verification_uri_complete) || null;
+    const expiresIn = Number(data.expires_in) > 0 ? Math.floor(Number(data.expires_in)) : 900;
+    const intervalSec = Number(data.interval) > 0 ? Math.max(5, Math.floor(Number(data.interval))) : 5;
+    if (!deviceCode || !userCode || !verificationUri) {
+      throw new GitrailError('GitHub 返回了无法识别的设备授权响应，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    oauthClientId = candidateClientId;
+    deviceFlow = {
+      id: randomUUID(), clientId: candidateClientId, deviceCode, userCode, verificationUri, verificationUriComplete,
+      intervalMs: intervalSec * 1000, expiresAt: Date.now() + expiresIn * 1000,
+      nextPollAt: Date.now() + intervalSec * 1000, status: 'pending',
+      auth: null, error: null, code: null, rateLimit: null,
+    };
+    return {
+      flowId: deviceFlow.id, userCode, verificationUri, verificationUriComplete,
+      expiresIn, interval: intervalSec, expiresAt: new Date(deviceFlow.expiresAt).toISOString(),
+    };
+  }
+
+  async function pollDeviceAuthorization(flowId) {
+    const id = typeof flowId === 'string' ? flowId : '';
+    if (!deviceFlow || deviceFlow.id !== id) {
+      return { status: 'unknown', interval: null, expiresAt: null, retryAfterMs: 0, auth: null, rateLimit: null, error: null, code: null };
+    }
+    const flow = deviceFlow;
+    if (flow.status !== 'pending') return deviceFlowSnapshot(flow);
+    const now = Date.now();
+    if (now >= flow.expiresAt) {
+      flow.status = 'expired'; flow.error = '授权码已过期，请重新获取。'; flow.code = 'expired_token';
+      return deviceFlowSnapshot(flow);
+    }
+    if (now < flow.nextPollAt) return deviceFlowSnapshot(flow);
+    let data;
+    try {
+      data = await oauthPost('/login/oauth/access_token', {
+        client_id: flow.clientId || oauthClientId,
+        device_code: flow.deviceCode,
+        grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+      });
+    } catch (error) {
+      if (flow.status !== 'pending') return deviceFlowSnapshot(flow);
+      flow.status = 'error';
+      flow.error = error?.message || 'GitHub 账号授权失败，请重试。';
+      flow.code = error?.code || 'GITHUB_OAUTH_ERROR';
+      return deviceFlowSnapshot(flow);
+    }
+    if (flow.status !== 'pending') return deviceFlowSnapshot(flow);
+    if (typeof data.access_token === 'string' && data.access_token) {
+      try {
+        const result = await apiRequest(data.access_token, '/user');
+        sessionToken = data.access_token;
+        sessionTokenSource = 'oauth';
+        flow.status = 'complete';
+        flow.auth = sourceIdentity('oauth', result.data);
+        flow.rateLimit = result.rateLimit || null;
+        flow.error = null;
+        flow.code = null;
+      } catch (error) {
+        flow.status = 'error';
+        flow.error = error instanceof GitrailError ? error.message : '无法验证 GitHub 账号授权，请重试。';
+        flow.code = error?.code || 'GITHUB_OAUTH_ERROR';
+      }
+      return deviceFlowSnapshot(flow);
+    }
+    const errorCode = stringOrNull(data.error) || 'unknown_error';
+    if (errorCode === 'authorization_pending') {
+      flow.nextPollAt = Date.now() + flow.intervalMs;
+      return deviceFlowSnapshot(flow);
+    }
+    if (errorCode === 'slow_down') {
+      flow.intervalMs += 5000;
+      flow.nextPollAt = Date.now() + flow.intervalMs;
+      return deviceFlowSnapshot(flow);
+    }
+    if (errorCode === 'expired_token') {
+      flow.status = 'expired'; flow.error = '授权码已过期，请重新获取。'; flow.code = errorCode;
+      return deviceFlowSnapshot(flow);
+    }
+    if (errorCode === 'access_denied') {
+      flow.status = 'denied'; flow.error = '你在 GitHub 上拒绝了这次授权。'; flow.code = errorCode;
+      return deviceFlowSnapshot(flow);
+    }
+    flow.status = 'error';
+    flow.error = 'GitHub 账号授权失败：' + (stringOrNull(data.error_description) || errorCode) + '。';
+    flow.code = errorCode;
+    return deviceFlowSnapshot(flow);
+  }
+
+  function cancelDeviceAuthorization(flowId) {
+    if (deviceFlow && deviceFlow.id === flowId) {
+      if (deviceFlow.status === 'pending') deviceFlow.status = 'cancelled';
+      return { status: deviceFlow.status };
+    }
+    return { status: 'unknown' };
   }
 
   async function createPullRequest(repo, input = {}) {
@@ -601,5 +848,102 @@ export function createGitHubService(options = {}) {
     };
   }
 
-  return { overview, connect, disconnect, createPullRequest, pushCurrentBranch, publishRepository };
+  async function createRelease(repo, input = {}) {
+    const remote = await detectGitHubRemote(repo);
+    if (!remote) {
+      throw new GitrailError('这个仓库还没有关联 GitHub 远程仓库。请先添加 GitHub 远程，或通过“发布到 GitHub”创建仓库。', { code: 'GITHUB_REMOTE_NOT_FOUND' });
+    }
+    const tagName = validateReleaseTag(input.tagName);
+    const name = typeof input.name === 'string' ? input.name.trim() : '';
+    if (name.length > 256) throw new GitrailError('Release 标题不能超过 256 个字符。', { code: 'GITHUB_INVALID_RELEASE' });
+    const body = typeof input.body === 'string' ? input.body : '';
+    if (body.length > 125000) throw new GitrailError('发布说明过长，请精简到 125000 个字符以内。', { code: 'GITHUB_INVALID_RELEASE' });
+    const draft = Boolean(input.draft);
+    const prerelease = Boolean(input.prerelease);
+    const context = await resolveAuth();
+    if (!context.token || !context.auth.authenticated) {
+      throw new GitrailError(context.auth.invalid ? 'GitHub 凭据无效或已过期，请重新连接后再发布版本。' : '连接 GitHub 账号后才能发布版本。', { status: 401, code: 'GITHUB_AUTH_REQUIRED' });
+    }
+    let targetCommitish = typeof input.targetCommitish === 'string' ? input.targetCommitish.trim() : '';
+    if (!targetCommitish) {
+      const info = await getRepoInfo(repo);
+      targetCommitish = info.branch || '';
+    }
+    const payload = { tag_name: tagName, name: name || tagName, body, draft, prerelease };
+    if (targetCommitish) payload.target_commitish = targetCommitish;
+    const result = await apiRequest(context.token, repoApiPath(remote) + '/releases', {
+      method: 'POST',
+      body: payload,
+      mapValidationMessage: mapReleaseValidation,
+      forbiddenMessage: '当前 GitHub 凭据没有发布 Release 的权限。需要目标仓库的 Contents 写入权限（fine-grained）或 repo 范围（classic）。',
+      notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
+    });
+    const release = toRelease(result.data, remote);
+    if (!release) throw new GitrailError('GitHub 返回了无法识别的 Release 数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { release, rateLimit: mergeRateLimit(context.rateLimit, result.rateLimit) };
+  }
+
+  async function uploadReleaseAsset(repo, releaseId, asset = {}) {
+    const remote = await detectGitHubRemote(repo);
+    if (!remote) {
+      throw new GitrailError('这个仓库还没有关联 GitHub 远程仓库。请先添加 GitHub 远程，或通过“发布到 GitHub”创建仓库。', { code: 'GITHUB_REMOTE_NOT_FOUND' });
+    }
+    const id = Number(releaseId);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new GitrailError('Release 编号无效，请刷新页面后重试。', { code: 'GITHUB_INVALID_RELEASE' });
+    const name = validateReleaseAssetName(asset.name);
+    const bytes = asset.data instanceof Uint8Array ? asset.data : null;
+    if (!bytes || bytes.length === 0) throw new GitrailError('产物文件为空，GitHub 不接受 0 字节的 Release 附件。', { code: 'GITHUB_INVALID_RELEASE_ASSET' });
+    if (bytes.length > RELEASE_ASSET_MAX_BYTES) throw new GitrailError('产物文件超过 512 MB 的上限，请压缩或拆分后再上传。', { status: 413, code: 'RELEASE_ASSET_TOO_LARGE' });
+    const contentType = normalizeAssetContentType(asset.contentType);
+    const context = await resolveAuth();
+    if (!context.token || !context.auth.authenticated) {
+      throw new GitrailError(context.auth.invalid ? 'GitHub 凭据无效或已过期，请重新连接后再上传产物。' : '连接 GitHub 账号后才能上传 Release 产物。', { status: 401, code: 'GITHUB_AUTH_REQUIRED' });
+    }
+    const url = uploadBase + repoApiPath(remote) + '/releases/' + id + '/assets?name=' + encodeURIComponent(name);
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          Accept: ACCEPT_HEADER,
+          'X-GitHub-Api-Version': API_VERSION,
+          'User-Agent': 'Gitrail/' + APP_VERSION,
+          Authorization: 'Bearer ' + context.token,
+          'Content-Type': contentType,
+        },
+        body: bytes,
+        signal: AbortSignal.timeout(Math.max(timeoutMs, 120000)),
+      });
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw new GitrailError('上传产物超时，请检查网络后重试。', { status: 504, code: 'GITHUB_TIMEOUT' });
+      }
+      throw new GitrailError('无法连接 GitHub 上传服务，请检查网络后重试。', { status: 502, code: 'GITHUB_UNREACHABLE' });
+    }
+    const rateLimit = rateFromHeaders(response.headers);
+    let payload = null;
+    try {
+      const text = await response.text();
+      if (text) payload = JSON.parse(text);
+    } catch {
+      if (response.ok) throw new GitrailError('GitHub 返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    if (!response.ok) {
+      throw createApiError(response.status, payload, {
+        rateLimit,
+        mapValidationMessage: mapReleaseAssetValidation,
+        forbiddenMessage: '当前 GitHub 凭据没有上传 Release 附件的权限。需要目标仓库的 Contents 写入权限（fine-grained）或 repo 范围（classic）。',
+        notFoundMessage: '找不到要上传产物的 Release（可能已被删除）。请刷新页面后重试。',
+      });
+    }
+    const parsed = toReleaseAsset(payload);
+    if (!parsed) throw new GitrailError('GitHub 返回了无法识别的 Release 附件数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { asset: parsed, releaseId: id, rateLimit: mergeRateLimit(context.rateLimit, rateLimit) };
+  }
+
+  return {
+    overview, connect, disconnect, createPullRequest, pushCurrentBranch, publishRepository,
+    createRelease, uploadReleaseAsset,
+    oauthInfo, configureOAuth, startDeviceAuthorization, pollDeviceAuthorization, cancelDeviceAuthorization,
+  };
 }

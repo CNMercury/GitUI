@@ -3,6 +3,8 @@ import type {
   BranchesResponse, TagInfo, RemoteInfo, StashInfo, StashDiff, ReflogEntry, RollbackReceipt,
   GitHubOverview, GitHubConnectResponse, GitHubDisconnectResponse, GitHubCreatePullRequestInput,
   GitHubCreatePullRequestResponse, GitHubPublishInput, GitHubPublishResponse, GitHubPushResponse,
+  GitHubOAuthStartResponse, GitHubOAuthPollResponse, GitHubCreateReleaseInput, GitHubCreateReleaseResponse,
+  GitHubReleaseAssetResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -54,6 +56,20 @@ function post<T>(endpoint: string, body: Record<string, unknown>) {
   return request<T>('/api' + endpoint, { method: 'POST', body: JSON.stringify(body) });
 }
 
+async function requestRaw<T>(url: string, body: Blob, contentType: string): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(url, { method: 'POST', headers: { 'Content-Type': contentType }, body });
+  } catch {
+    throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new ApiError(data.error || '上传产物失败，请稍后重试。', response.status, data.code || 'UNKNOWN', data.detail || null);
+  }
+  return data as T;
+}
+
 export const gitApi = {
   bootstrap: () => get<Bootstrap>('/bootstrap'),
   openRepo: (path: string) => post<{ repo: RepoInfo }>('/repos/open', { path }),
@@ -101,6 +117,14 @@ export const gitApi = {
   createGitHubPullRequest: (path: string, payload: GitHubCreatePullRequestInput) => post<GitHubCreatePullRequestResponse>('/github/pulls', { path, ...payload }),
   pushGitHubBranch: (path: string) => post<GitHubPushResponse>('/github/push', { path }),
   publishGitHubRepository: (path: string, payload: GitHubPublishInput) => post<GitHubPublishResponse>('/github/publish', { path, ...payload }),
+  startGitHubOAuth: (clientId?: string) => post<GitHubOAuthStartResponse>('/github/oauth/start', clientId ? { clientId } : {}),
+  pollGitHubOAuth: (flowId: string) => post<GitHubOAuthPollResponse>('/github/oauth/poll', { flowId }),
+  cancelGitHubOAuth: (flowId: string) => post<{ ok: true; status: string }>('/github/oauth/cancel', { flowId }),
+  createGitHubRelease: (path: string, payload: GitHubCreateReleaseInput) => post<GitHubCreateReleaseResponse>('/github/releases', { path, ...payload }),
+  uploadGitHubReleaseAsset: (path: string, releaseId: number, file: File) => {
+    const query = new URLSearchParams({ path, releaseId: String(releaseId), name: file.name });
+    return requestRaw<GitHubReleaseAssetResponse>('/api/github/releases/assets?' + query.toString(), file, file.type || 'application/octet-stream');
+  },
   createStash: (path: string, payload: { message: string; includeUntracked: boolean }) => post<ActionResponse>('/stashes/create', { path, ...payload }),
   stashAction: (path: string, ref: string, action: 'pop' | 'apply' | 'drop') => post<ActionResponse>('/stashes/action', { path, ref, action }),
   forgetRepo: (path: string) => post<{ ok: true; recents: unknown[] }>('/repos/forget', { path }),

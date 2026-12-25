@@ -93,7 +93,7 @@ export default function App() {
         }
       } catch (caught) {
         if (!alive) return;
-        setBootstrapInfo({ version: '1.3.0', recents: [], defaultRepo: null, demoPresent: false });
+        setBootstrapInfo({ version: '1.4.0', recents: [], defaultRepo: null, demoPresent: false });
         setLandingNotice('无法连接本地 Gitrail 服务：' + (caught instanceof Error ? caught.message : '请确认服务已启动。'));
       } finally { if (alive) setBooting(false); }
     })();
@@ -186,7 +186,7 @@ export default function App() {
     return <div className="splash" role="status" aria-label="正在启动 Gitrail"><div className="splash__mark"><LogoMark size={48} /></div><span className="splash__word"><Wordmark /></span><p>正在展开版本航线…</p><span className="splash__bar"><i /></span></div>;
   }
   if (!repo) {
-    const boot = bootstrapInfo ?? { version: '1.3.0', recents: [], defaultRepo: null, demoPresent: false };
+    const boot = bootstrapInfo ?? { version: '1.4.0', recents: [], defaultRepo: null, demoPresent: false };
     return <><LandingPage bootstrap={boot} theme={themeState} setTheme={changeTheme} onOpened={handleOpened} initialNotice={landingNotice} /><ToastStack toasts={toasts} onDismiss={handleToastDismiss} /></>;
   }
   const value = {

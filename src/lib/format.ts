@@ -104,3 +104,14 @@ export function commitBodyPreview(body: string, max = 240): string {
   if (cleaned.length <= max) return cleaned;
   return cleaned.slice(0, max) + '…';
 }
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes < 1024) return Math.round(bytes) + ' B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let index = 0;
+  while (value >= 1024 && index < units.length - 1) { value /= 1024; index += 1; }
+  const digits = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return value.toFixed(digits).replace(/\.0+$|(\.\d*?)0+$/, '$1') + ' ' + units[index];
+}

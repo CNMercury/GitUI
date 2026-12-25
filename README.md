@@ -2,14 +2,14 @@
 
 > 把版本历史，变成一条看得见的航线。
 
-Gitrail 1.3.0 是一套本地运行的 Git 可视化管理工具：用时间线整理提交历史，用可点击的节点回退版本，
+Gitrail 1.4.0 是一套本地运行的 Git 可视化管理工具：用时间线整理提交历史，用可点击的节点回退版本，
 用分支卡片管理分叉，用三栏工作区完成暂存、差异审阅与提交。界面完整中文化，仓库数据与本地历史留在本机，
 由真实 Git CLI 驱动；本地功能不要求账号，GitHub 协作是可选连接。
 
 ## 直接运行（Windows EXE，无需 Node.js）
 
 **[release/Gitrail.exe](release/Gitrail.exe)** 是自包含的 Windows x64 可执行程序，已内嵌 Node 运行时、Express API、
-全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.3.0-win-x64.zip`。
+全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.4.0-win-x64.zip`。
 
 1. 双击 **release/Gitrail.exe**（首次启动约需 1–2 秒）；
 2. 程序只在 `127.0.0.1` 启动本地服务，并自动打开默认浏览器，地址为 `http://127.0.0.1:4173`；
@@ -46,6 +46,14 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 源码开发模式（Vite HMR + API 热重启，仅普通终端）：`npm run dev` → `http://127.0.0.1:5173`。
 `start-gitrail.cmd` 仍可用于源码版一键启动；如果它之前用普通权限启动过旧版服务，请先关闭旧窗口再体验新 EXE。
+
+## 1.4.0 GitHub Releases 产物与账号授权
+
+- **发布 Release 及产物**：在 GitHub 页的“版本发布”卡片点击“发布版本”，填写版本标签、标题、发布说明（支持 Markdown），可选择目标分支、预发布与草稿，并一次选择多个本地文件（单个最大 512 MB）作为 Release 附件上传。创建成功后逐个上传产物并显示进度与已上传结果；上传失败时会保留已创建的 Release，可直接重试剩余产物。
+- **向已有 Release 追加产物**：连接账号后可点击任意 Release 的“添加产物”，只上传附件，不会重复创建版本。Release 列表直接展示每个产物的名称、大小与下载链接。
+- **账号授权连接（OAuth Device Flow）**：在“连接 GitHub”弹窗切换到“账号授权”，获取一次性用户码并在 GitHub 授权页面确认，即可完成连接，无需粘贴个人访问令牌。访问令牌只保存在当前 Gitrail 服务进程的内存中，断开连接或重启即清除。
+- **OAuth App 配置**：GitHub 的 Device Flow 需要一个 OAuth App 的 Client ID（不是密钥，可以公开）。可在弹窗里直接填写（保存在本机 Gitrail 状态的 `githubOAuthClientId`），或设置环境变量 `GITHUB_OAUTH_CLIENT_ID`；OAuth App 设置里需勾选 **Enable Device Flow**。默认申请 `repo read:user` 范围，可用 `GITHUB_OAUTH_SCOPE` 覆盖。
+- **权限**：发布 Release 与上传产物需要目标仓库的 `Contents: Read and write`（fine-grained）或 `repo` 范围（classic）；OAuth App 的 `repo` 范围同样适用。个人访问令牌连接方式继续保留。
 
 ## 1.3.0 GitHub 推送与版本发布
 
@@ -91,7 +99,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | **标签** | 附注与轻量标签卡片、版本说明、查看目标提交、从此标签新建分支、删除标签 |
 | **储藏** | 储藏当前更改（可包含未跟踪文件），查看逐行差异、应用、恢复并移除、删除；冲突会引导到变更页，储藏仍保留 |
 | **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
-| **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases 与 API 配额；连接账号，推送当前分支、发布新仓库、创建草稿或正式 Pull Request，并在 GitHub 打开详情 |
+| **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request，并在 GitHub 打开详情 |
 | **引用日志** | HEAD 的提交、切换、重置等移动记录；可把任意旧状态设为当前版本（同样有备份与撤销） |
 | **命令面板** | `Ctrl + K` 打开，搜索页面、操作和提交（含提交说明 / 作者 / 短哈希），方向键选择、Enter 执行、Esc 关闭 |
 | **外观** | 浅色 / 深色主题切换并记住偏好；窄屏下侧栏变抽屉，提交详情变右侧抽屉；支持 `prefers-reduced-motion` |
@@ -127,7 +135,9 @@ submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force p
 
 - 服务只监听 `127.0.0.1`，没有 Gitrail 账号系统、联网遥测或 Gitrail 云端存储；最近仓库写在 `.gitrail/state.json`（EXE 为 `%APPDATA%\Gitrail\state.json`），主题偏好写在浏览器 `localStorage`；
 - GitHub 协作是可选功能：只有打开 GitHub 页、连接账号、创建或查看 Pull Request / 版本发布，或确认推送、发布时，服务端才会请求 `api.github.com` 或 `github.com`；公开仓库可以匿名读取，要写入 GitHub 必须由用户提供凭据；
-- Gitrail 不会把 GitHub 令牌写入磁盘或日志：`GITHUB_TOKEN` / `GH_TOKEN` 来自环境，`gh` 凭据由 GitHub CLI 管理，弹窗中的令牌只驻留当前 Node 进程内存；调用 REST API 时通过 `Authorization` 头发送，推送到 github.com 的 HTTPS 仓库时仅通过子进程环境临时传递 Basic 认证头，不写入 Git 配置、URL 或命令参数；
+- Gitrail 不会把 GitHub 令牌写入磁盘或日志：`GITHUB_TOKEN` / `GH_TOKEN` 来自环境，`gh` 凭据由 GitHub CLI 管理，弹窗中的令牌与 OAuth 设备码换取的访问令牌只驻留当前 Node 进程内存；仅 OAuth App 的 Client ID（公开信息）保存在本机状态。调用 REST API 时通过 `Authorization` 头发送，推送到 github.com 的 HTTPS 仓库时仅通过子进程环境临时传递 Basic 认证头，不写入 Git 配置、URL 或命令参数；
+- OAuth 授权按 GitHub Device Flow 进行：在 GitHub 的授权页面确认用户码后，访问令牌只保存在当前服务进程内存中；断开连接不会在 GitHub 端撤销授权，可到 GitHub 设置 → Applications 中撤销；
+- Release 产物以原始二进制请求体上传到 GitHub 的 `uploads.github.com`，不经过第三方服务，单个文件上限 512 MB；
 - 所有 Git 调用使用参数数组（`execFile`）或等价的 spawn 参数传递，不拼接 shell 字符串；
 - 写入型操作按仓库串行排队，减少多个按钮并发导致的索引锁冲突；
 - 危险动作（丢弃改动、删除未跟踪文件、删除分支/标签/远程、中止冲突操作）都要求确认；
@@ -150,9 +160,9 @@ submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force p
 
 Gitrail.exe 使用 Node.js 24 的 **Single Executable Application（SEA）** 机制构建：
 
-- 约 88.9 MB 的单文件，内含 Node 24 运行时、Rollup 打包后的 Express 服务（约 1.12 MB）以及 16 个前端资源（JS/CSS/字体/favicon/index.html）；
-- 生产前端约 406 KB JS（压缩后）+ 146 KB CSS，字体全部本地内嵌；只有使用 GitHub 功能时才请求 GitHub API；
-- 应用图标与版本资源：`assets/gitrail.ico`、ProductName `Gitrail`、FileVersion `1.3.0.0`；
+- 约 88.9 MB 的单文件，内含 Node 24 运行时、Rollup 打包后的 Express 服务（约 1.14 MB）以及 16 个前端资源（JS/CSS/字体/favicon/index.html）；
+- 生产前端约 426 KB JS（压缩后）+ 152 KB CSS，字体全部本地内嵌；只有使用 GitHub 功能时才请求 GitHub API；
+- 应用图标与版本资源：`assets/gitrail.ico`、ProductName `Gitrail`、FileVersion `1.4.0.0`；
 - 源码模式数据目录：`<仓库目录>/.gitrail/`；EXE 模式：`%APPDATA%\Gitrail\`；也可用 `GITRAIL_DATA_DIR` 覆盖；
 - 演示仓库：源码模式在项目根目录；EXE 模式在 `%APPDATA%\Gitrail\demo\`。
 
@@ -167,10 +177,10 @@ src/                    React 19 + TypeScript 前端
   styles/               设计令牌与分模块原生 CSS（浅/深两套主题）
 server/                 Express 5 + 原生 ESM
   git.mjs               全部 Git CLI 能力 + 可写性探针 + 错误翻译
-  github.mjs            GitHub 凭据发现、REST 适配、Releases、PR 创建、推送/发布与错误映射
+  github.mjs            GitHub 凭据发现、REST 适配、OAuth 设备码、Releases 与产物上传、PR 创建、推送/发布与错误映射
   github-url.mjs        GitHub 远程 URL 解析（HTTPS / SSH / SCP 形式）
   repos.mjs             初始化 / 克隆仓库
-  state.mjs             最近仓库状态持久化
+  state.mjs             最近仓库状态与 OAuth Client ID 持久化
   index.mjs             本地 REST API、嵌入式静态资源、端口回退、启动器
   paths.mjs / version.mjs  源码与 SEA 模式路径适配 / 版本号
 scripts/
@@ -199,26 +209,26 @@ dist/                   已构建前端（npm start 直接读取）
 - 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
-- GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、仓库、Pull Request、Issue、`releases`、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）。
+- GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）。
 
 `GET /api/repo` 的返回包含 `writable`（在 `.git` 中创建并删除一个探针文件的真实可写检测）。
 
 ## 验证
 
 ```bash
-npm test                    # 后端：读取、暂存/提交/丢弃、回退撤销、分支/合并冲突/变基、标签/储藏、远程/初始化/克隆 + GitHub 适配层（含 Releases / 推送 / 发布）
+npm test                    # 后端：读取、暂存/提交/丢弃、回退撤销、分支/合并冲突/变基、标签/储藏、远程/初始化/克隆 + GitHub 适配层（含 Releases / 产物上传 / 推送 / 发布 / OAuth 设备码）
 npm run test:ui             # 界面只读流程（42 项）：时间线、键盘导航、图、筛选、详情、总览、变更、分支、标签、储藏、远程、reflog、命令面板、主题
 npm run test:ui:mutate      # 界面写入流程（19 项）：撤销回退、新建分支、逐文件暂存、提交（在 .ui-sandbox 副本中）
 npm run test:ui:conflict    # 界面冲突流程（12 项）：采用 ours、暂存冲突解决、继续合并
 npm run test:ui:landing     # 起始页（8 项）：三个标签页、无效路径错误、载入演示仓库
 npm run test:ui:readonly    # 只读仓库横幅（4 项，在不可写的外部仓库上）
-npm run test:ui:github      # GitHub 界面流程（78 项）：版本列表、推送状态、凭据连接/错误提示、发布新仓库、新建草稿 PR、断开、无远程与错误重试
+npm run test:ui:github      # GitHub 界面流程（121 项）：版本列表与产物、发布 Release/追加产物/上传错误、OAuth 账号授权、推送状态、凭据连接/错误提示、发布新仓库、新建草稿 PR、断开、无远程与错误重试
 node scripts/check-css.mjs  # PostCSS 解析全部样式文件
 ```
 
-当前会话中的结果：`npm test` 的 98 项 Git 后端检查与 267 项 GitHub 适配层检查通过；GitHub 界面流程 78 项通过，界面只读 42 项、写入 19 项、冲突 12 项、起始页 8 项通过；只读仓库流程在当前可写环境中自动跳过。TypeScript、CSS 解析与生产构建通过。
+当前会话中的结果：`npm test` 的 98 项 Git 后端检查与 406 项 GitHub 适配层检查通过；GitHub 界面流程 121 项通过，界面只读 42 项、写入 19 项、冲突 12 项、起始页 8 项通过；只读仓库流程在当前可写环境中自动跳过。TypeScript、CSS 解析与生产构建通过。
 另在真实 Chrome 中检查了 GitHub 页 1440px 浅 / 深色、606px 窄屏布局与“发布到 GitHub”弹窗：无横向溢出、无控制台错误。
-并已重建 `release/Gitrail.exe`（1.3.0）：`--version`、健康接口（`bundled:true`）、内嵌资源、SPA 路由与 GitHub 新接口的冒烟检查通过；`release/SHA256SUMS.txt` 与便携 ZIP 已同步更新。
+并已重建 `release/Gitrail.exe`（1.4.0，SHA-256 `f22fe6e3…802a`）：`--version`、健康接口（`bundled:true`）、内嵌资源、SPA 路由与 GitHub OAuth/Release 新接口的冒烟检查通过；`release/SHA256SUMS.txt` 与便携 ZIP（`Gitrail-v1.4.0-win-x64.zip`）已同步更新。另在真实 Chrome 中检查了 Release 弹窗（浅/深色、606px 窄屏）、OAuth 授权界面与产物列表：无横向溢出、无页面异常。
 `test:ui*` 需要 `http://127.0.0.1:4173`（可用 `UI_TEST_BASE` 覆盖）已启动；GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 
 ### 在受限宿主中运行（可选）

@@ -203,3 +203,68 @@
   .github-auth-divider::before, .github-auth-divider::after { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .github-row { transition: none; } }
+
+/* 1.4.0 · Release 产物与账号授权 */
+.github-releases-head__actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 12px; margin-left: auto; }
+.github-releases-head__publish { white-space: nowrap; }
+.github-release-empty-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 5px; }
+.github-release__upload { display: inline-flex; align-items: center; gap: 3px; min-height: 24px; margin: -2px 0 -2px -6px; padding: 2px 6px; border: 0; border-radius: 6px; background: none; color: var(--link); font: inherit; font-size: 11px; cursor: pointer; }
+.github-release__upload:hover { background: var(--surface); text-decoration: underline; text-underline-offset: 2px; }
+.github-release__upload svg { flex: 0 0 auto; }
+.github-release__assets { display: flex; flex-direction: column; gap: 3px; margin: 6px 0 0; padding: 0; list-style: none; }
+.github-release__asset { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; max-width: 100%; padding: 2px 8px; border-radius: 6px; background: var(--surface-2); color: var(--text-2); font-size: 10.5px; }
+a.github-release__asset:hover { color: var(--link); text-decoration: none; }
+.github-release__asset svg { flex: 0 0 auto; color: var(--muted); }
+.github-release__asset-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.github-release__asset-size { color: var(--muted); font-family: var(--font-mono); font-size: 9.5px; white-space: nowrap; }
+
+.github-auth-tabs { display: flex; gap: 4px; margin-bottom: 14px; padding: 3px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-2); }
+.github-auth-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 1 1 0; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text-2); font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
+.github-auth-tab:hover { color: var(--text); }
+.github-auth-tab.is-active { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.github-auth-tab em { padding: 1px 5px; border-radius: 99px; background: var(--moss-soft); color: var(--moss); font-size: 9px; font-style: normal; font-weight: 650; }
+.github-oauth-panel { display: flex; flex-direction: column; gap: 12px; }
+.github-oauth-steps { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 19px; color: var(--text-2); font-size: 11.5px; line-height: 1.7; }
+.github-oauth-steps code { padding: 1px 4px; border-radius: 4px; background: var(--surface-2); font-size: 10.5px; }
+.github-oauth-code-panel { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); text-align: center; }
+.github-oauth-code { display: block; padding: 10px 18px; border: 1px dashed var(--border-strong); border-radius: 10px; background: var(--surface); color: var(--text); font-family: var(--font-mono); font-size: 27px; font-weight: 700; letter-spacing: 0.14em; user-select: all; }
+.github-oauth-code-panel p { margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.github-oauth-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.github-oauth-status { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 20px; color: var(--muted); font-size: 11.5px; }
+.github-oauth-status.is-pending { color: var(--text-2); }
+.github-oauth-status.is-error { color: var(--danger); }
+.github-oauth-code-panel > small { color: var(--muted); font-size: 10.5px; line-height: 1.55; overflow-wrap: anywhere; }
+
+.github-release-form textarea { min-height: 110px; }
+.github-release-flags { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.github-release-hint { margin: 0; color: var(--muted); font-size: 10.5px; line-height: 1.6; }
+.github-release-summary strong { color: var(--text); }
+.github-release-summary code { padding: 1px 4px; border-radius: 4px; background: var(--surface); font-size: 10.5px; }
+.github-release-picker { position: relative; display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px dashed var(--border-strong); border-radius: 10px; background: var(--surface-2); color: var(--muted); }
+.github-release-picker.is-dragging { border-color: var(--moss); background: var(--moss-soft); }
+.github-release-picker > svg { flex: 0 0 auto; color: var(--moss); }
+.github-release-picker > div { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.github-release-picker strong { color: var(--text); font-size: 12px; font-weight: 650; }
+.github-release-picker small { color: var(--muted); font-size: 10.5px; line-height: 1.5; }
+.github-release-picker input[type='file'] { flex: 0 1 230px; max-width: 230px; font-size: 11px; color: var(--text-2); }
+.github-release-file-note { color: var(--warning); font-size: 10.5px; }
+.github-release-files { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.github-release-file { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 11.5px; }
+.github-release-file > svg { flex: 0 0 auto; color: var(--muted); }
+.github-release-file__name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.github-release-file__size { flex: 0 0 auto; color: var(--muted); font-family: var(--font-mono); font-size: 10px; }
+.github-release-file__state { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; color: var(--text-2); font-size: 10.5px; }
+.github-release-file__remove { flex: 0 0 auto; width: 28px; height: 28px; }
+.github-release-uploaded { margin: 0; color: var(--moss); font-size: 10.5px; }
+
+@media (max-width: 760px) {
+  .github-releases-head__actions { width: 100%; justify-content: flex-start; margin-left: 0; }
+  .github-release-flags { grid-template-columns: minmax(0, 1fr); }
+  .github-release-picker { flex-wrap: wrap; }
+  .github-release-picker input[type='file'] { flex-basis: 100%; max-width: 100%; }
+  .github-oauth-code { font-size: 23px; }
+}
+@media (max-width: 480px) {
+  .github-auth-tab { font-size: 11px; padding: 7px 6px; }
+  .github-auth-tab em { display: none; }
+}

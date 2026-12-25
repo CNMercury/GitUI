@@ -53,10 +53,13 @@ function createFetch(handler) {
   const calls = [];
   async function fetchImpl(url, init = {}) {
     const parsed = new URL(url);
+    let body = null;
+    if (typeof init.body === 'string') body = JSON.parse(init.body);
+    else if (init.body instanceof Uint8Array) body = Buffer.from(init.body);
+    else if (init.body !== undefined) body = init.body;
     const call = {
-      url: String(url), path: parsed.pathname, query: Object.fromEntries(parsed.searchParams),
-      method: init.method || 'GET', headers: init.headers || {},
-      body: init.body ? JSON.parse(init.body) : null,
+      url: String(url), host: parsed.hostname, path: parsed.pathname, query: Object.fromEntries(parsed.searchParams),
+      method: init.method || 'GET', headers: init.headers || {}, body,
     };
     calls.push(call);
     return handler(call, calls.length - 1);
@@ -531,6 +534,234 @@ console.log('8 · GitHub push and publish orchestration');
   ok((await listRemotes(pushFailProject)).some((r) => r.name === 'origin' && r.github), 'partial failure keeps the new remote so push can be retried');
 }
 
+
+console.log('9 · release creation and artifact upload');
+{
+  const token = 'release-token-1234567890';
+  const repo = await makeCommittedRepo('release-create', { origin: 'https://github.com/octo/demo.git' });
+  let releaseMode = 'ok';
+  let assetMode = 'ok';
+  const releaseBodies = [];
+  const assetUploads = [];
+  const fetchState = createFetch((call) => {
+    if (call.path === '/user') return authHeader(call) === 'Bearer ' + token ? json(user('release-user')) : json({ message: 'Bad credentials' }, 401);
+    if (call.path === '/repos/octo/demo/releases' && call.method === 'POST') {
+      releaseBodies.push(call.body);
+      if (releaseMode === 'duplicate') return json({ message: 'Validation Failed', errors: [{ resource: 'Release', code: 'already_exists', field: 'tag_name' }] }, 422);
+      if (releaseMode === 'badtag') return json({ message: 'Validation Failed', errors: [{ resource: 'Release', field: 'tag_name', code: 'invalid', message: 'tag_name is not a valid tag name' }] }, 422);
+      if (releaseMode === 'noref') return json({ message: 'Validation Failed', errors: [{ resource: 'Release', field: 'target_commitish', code: 'invalid', message: 'Reference does not exist' }] }, 422);
+      return json(releaseData({
+        id: 7701, tag_name: call.body.tag_name, name: call.body.name, body: call.body.body, draft: call.body.draft, prerelease: call.body.prerelease, published_at: null,
+        assets: [{ id: 9001, name: 'demo-asset.txt', size: 2048, content_type: 'text/plain', browser_download_url: 'https://github.com/octo/demo/releases/download/' + call.body.tag_name + '/demo-asset.txt', download_count: 3, state: 'uploaded', created_at: '2026-12-24T01:00:00Z', updated_at: '2026-12-24T01:00:00Z' }],
+      }), 201, rateHeaders(4400));
+    }
+    if (call.path === '/repos/octo/demo/releases/7701/assets' && call.method === 'POST') {
+      assetUploads.push(call);
+      if (assetMode === 'duplicate') return json({ message: 'Validation Failed', errors: [{ resource: 'ReleaseAsset', code: 'already_exists', field: 'name' }] }, 422);
+      if (assetMode === 'forbidden') return json({ message: 'Resource not accessible by personal access token' }, 403);
+      if (assetMode === 'missing') return json({ message: 'Not Found' }, 404);
+      return json({ id: 9101, name: call.query.name, size: call.body.length, content_type: call.headers['Content-Type'], browser_download_url: 'https://github.com/octo/demo/releases/download/v1.4.0/' + encodeURIComponent(call.query.name), download_count: 0, state: 'uploaded', created_at: '2026-12-24T01:01:00Z', updated_at: '2026-12-24T01:01:00Z' }, 201, rateHeaders(4390));
+    }
+    return json({ message: 'Not Found' }, 404);
+  });
+  const service = makeService(fetchState.fetchImpl, { env: { GITHUB_TOKEN: token } });
+
+  await expectReject(makeService(fetchState.fetchImpl).createRelease(repo, { tagName: 'v1.4.0' }), 'GITHUB_AUTH_REQUIRED');
+  await expectReject(service.createRelease(await makeCommittedRepo('release-no-remote'), { tagName: 'v1.4.0' }), 'GITHUB_REMOTE_NOT_FOUND');
+  eq(releaseBodies.length, 0, 'invalid or anonymous release requests never POST');
+
+  await expectReject(service.createRelease(repo, { tagName: '   ' }), 'GITHUB_INVALID_RELEASE');
+  await expectReject(service.createRelease(repo, { tagName: 'bad tag' }), 'GITHUB_INVALID_RELEASE');
+  await expectReject(service.createRelease(repo, { tagName: 'a..b' }), 'GITHUB_INVALID_RELEASE');
+  await expectReject(service.createRelease(repo, { tagName: '-v1.0.0' }), 'GITHUB_INVALID_RELEASE');
+  await expectReject(service.createRelease(repo, { tagName: 'v1.4.0', name: 'x'.repeat(257) }), 'GITHUB_INVALID_RELEASE');
+  await expectReject(service.createRelease(repo, { tagName: 'v1.4.0', body: 'x'.repeat(125001) }), 'GITHUB_INVALID_RELEASE');
+  eq(releaseBodies.length, 0, 'invalid release input is rejected locally');
+
+  const created = await service.createRelease(repo, {
+    tagName: '  v1.4.0  ', name: '  Gitrail 1.4.0  ', body: '## 新功能\n- Release 产物', prerelease: true, draft: false,
+  });
+  eq(releaseBodies.length, 1);
+  eq(releaseBodies[0].tag_name, 'v1.4.0'); eq(releaseBodies[0].name, 'Gitrail 1.4.0'); eq(releaseBodies[0].body, '## 新功能\n- Release 产物');
+  eq(releaseBodies[0].prerelease, true); eq(releaseBodies[0].draft, false);
+  eq(releaseBodies[0].target_commitish, 'main', 'new tag target defaults to the current branch');
+  eq(created.release.id, 7701); eq(created.release.tagName, 'v1.4.0'); eq(created.release.name, 'Gitrail 1.4.0');
+  eq(created.release.assets.length, 1, 'asset detail is parsed'); eq(created.release.assets[0].name, 'demo-asset.txt');
+  eq(created.release.assets[0].size, 2048); eq(created.release.assets[0].downloadUrl, 'https://github.com/octo/demo/releases/download/v1.4.0/demo-asset.txt');
+  eq(created.release.assets[0].downloadCount, 3);
+  eq(created.release.assetsCount, 1);
+  ok(!JSON.stringify(created).includes(token), 'release response never leaks the token');
+
+  const explicit = await service.createRelease(repo, { tagName: 'v1.5.0', targetCommitish: 'release/1.5', draft: true, prerelease: false, name: '' });
+  eq(releaseBodies.at(-1).target_commitish, 'release/1.5', 'explicit target commitish is forwarded');
+  eq(releaseBodies.at(-1).draft, true); eq(releaseBodies.at(-1).prerelease, false);
+  eq(releaseBodies.at(-1).name, 'v1.5.0', 'title defaults to the tag');
+  ok(explicit.release, 'draft release returned');
+
+  releaseMode = 'duplicate';
+  const duplicate = await expectReject(service.createRelease(repo, { tagName: 'v1.4.0' }), 'GITHUB_VALIDATION');
+  ok(duplicate.message.includes('已经有一个 GitHub Release'), 'duplicate tag is explained');
+  releaseMode = 'badtag';
+  const badTag = await expectReject(service.createRelease(repo, { tagName: 'v-bad' }), 'GITHUB_VALIDATION');
+  ok(badTag.message.includes('版本标签'), 'invalid tag_name validation is translated');
+  releaseMode = 'noref';
+  const noRef = await expectReject(service.createRelease(repo, { tagName: 'v9.0.0' }), 'GITHUB_VALIDATION');
+  ok(noRef.message.includes('目标分支'), 'missing target commitish is explained');
+  releaseMode = 'ok';
+
+  const bytes = Buffer.from('fake-binary-release-artifact');
+  const uploaded = await service.uploadReleaseAsset(repo, 7701, { name: 'gitrail.exe', data: bytes, contentType: 'application/octet-stream' });
+  eq(assetUploads.length, 1);
+  const upload = assetUploads[0];
+  eq(upload.host, 'uploads.github.com', 'asset upload goes to the uploads host');
+  eq(upload.path, '/repos/octo/demo/releases/7701/assets');
+  eq(upload.query.name, 'gitrail.exe');
+  eq(authHeader(upload), 'Bearer ' + token);
+  eq(upload.headers['Content-Type'], 'application/octet-stream');
+  eq(upload.headers['X-GitHub-Api-Version'], '2022-11-28');
+  ok(Buffer.isBuffer(upload.body) && upload.body.equals(bytes), 'raw binary body is forwarded unchanged');
+  eq(uploaded.asset.name, 'gitrail.exe'); eq(uploaded.asset.size, bytes.length); eq(uploaded.asset.contentType, 'application/octet-stream');
+  eq(uploaded.asset.downloadCount, 0); eq(uploaded.asset.state, 'uploaded');
+  ok(!JSON.stringify(uploaded).includes(token), 'upload response never leaks the token');
+
+  const secondUpload = await service.uploadReleaseAsset(repo, 7701, { name: 'SHA256SUMS.txt', data: Buffer.from('abc  gitrail.exe\n'), contentType: 'text/plain; charset=utf-8' });
+  eq(assetUploads[1].query.name, 'SHA256SUMS.txt');
+  eq(assetUploads[1].headers['Content-Type'], 'text/plain', 'content type parameters are stripped');
+  eq(secondUpload.asset.name, 'SHA256SUMS.txt');
+
+  await expectReject(service.uploadReleaseAsset(repo, 7701, { name: 'empty.bin', data: Buffer.alloc(0) }), 'GITHUB_INVALID_RELEASE_ASSET');
+  await expectReject(service.uploadReleaseAsset(repo, 7701, { name: 'bad/name.bin', data: bytes }), 'GITHUB_INVALID_RELEASE_ASSET');
+  await expectReject(service.uploadReleaseAsset(repo, 0, { name: 'x.bin', data: bytes }), 'GITHUB_INVALID_RELEASE');
+  eq(assetUploads.length, 2, 'invalid uploads are rejected before any request');
+  await expectReject(makeService(fetchState.fetchImpl).uploadReleaseAsset(repo, 7701, { name: 'x.bin', data: bytes }), 'GITHUB_AUTH_REQUIRED');
+
+  assetMode = 'duplicate';
+  const assetDuplicate = await expectReject(service.uploadReleaseAsset(repo, 7701, { name: 'gitrail.exe', data: bytes }), 'GITHUB_VALIDATION');
+  ok(assetDuplicate.message.includes('同名附件'), 'duplicate asset name is translated');
+  assetMode = 'forbidden';
+  const assetForbidden = await expectReject(service.uploadReleaseAsset(repo, 7701, { name: 'gitrail.exe', data: bytes }), 'GITHUB_FORBIDDEN');
+  ok(assetForbidden.message.includes('Contents 写入权限'), 'upload permission guidance is shown');
+  assetMode = 'missing';
+  const assetMissing = await expectReject(service.uploadReleaseAsset(repo, 7701, { name: 'gitrail.exe', data: bytes }), 'GITHUB_REPO_NOT_FOUND');
+  ok(assetMissing.message.includes('Release'), 'missing release is explained');
+  assetMode = 'ok';
+}
+
+console.log('10 · OAuth device-flow authorization');
+{
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    const token = 'oauth-access-token-1234567890';
+    let tokenMode = 'pending';
+    const deviceCalls = [];
+    const tokenCalls = [];
+    const fetchState = createFetch((call) => {
+      if (call.path === '/login/device/code' && call.method === 'POST') {
+        deviceCalls.push(call);
+        return json({ device_code: 'device-code-abc', user_code: 'ABCD-1234', verification_uri: 'https://github.com/login/device', verification_uri_complete: 'https://github.com/login/device?user_code=ABCD-1234', expires_in: 900, interval: 5 });
+      }
+      if (call.path === '/login/oauth/access_token' && call.method === 'POST') {
+        tokenCalls.push(call);
+        if (tokenMode === 'pending') return json({ error: 'authorization_pending', error_description: 'Authorization pending' });
+        if (tokenMode === 'slow_down') return json({ error: 'slow_down' });
+        if (tokenMode === 'denied') return json({ error: 'access_denied', error_description: 'The user denied your request' });
+        if (tokenMode === 'expired') return json({ error: 'expired_token' });
+        if (tokenMode === 'error') return json({ error: 'unsupported_grant_type', error_description: 'Bad grant' });
+        return json({ access_token: token, token_type: 'bearer', scope: 'repo,read:user' });
+      }
+      if (call.path === '/user') return authHeader(call) === 'Bearer ' + token ? json(user('oauth-user')) : json({ message: 'Bad credentials' }, 401);
+      if (call.path === '/repos/octo/demo') return json(repoData());
+      if (call.path === '/repos/octo/demo/pulls' || call.path === '/repos/octo/demo/issues' || call.path === '/repos/octo/demo/releases') return json([]);
+      return json({ message: 'Not Found' }, 404);
+    });
+
+    const unconfigured = makeService(fetchState.fetchImpl, { env: {} });
+    eq(unconfigured.oauthInfo().enabled, false);
+    await expectReject(unconfigured.startDeviceAuthorization(), 'GITHUB_OAUTH_NOT_CONFIGURED');
+    await expectReject(Promise.resolve().then(() => unconfigured.configureOAuth({ clientId: 'bad id' })), 'GITHUB_INVALID_OAUTH_CLIENT_ID');
+    eq(deviceCalls.length, 0, 'device code endpoint is not called without a client id');
+
+    const service = makeService(fetchState.fetchImpl, { env: {}, oauthClientId: 'Ov23liTestClientId01' });
+    eq(service.oauthInfo().enabled, true);
+    eq(service.oauthInfo().scope, 'repo read:user');
+
+    const repo = await makeCommittedRepo('oauth-repo', { origin: 'https://github.com/octo/demo.git' });
+    const flow = await service.startDeviceAuthorization();
+    ok(flow.flowId && flow.userCode === 'ABCD-1234', 'device flow returns a stable user code');
+    eq(flow.verificationUri, 'https://github.com/login/device');
+    eq(flow.verificationUriComplete, 'https://github.com/login/device?user_code=ABCD-1234');
+    eq(flow.interval, 5); eq(flow.expiresIn, 900);
+    eq(deviceCalls.length, 1);
+    eq(deviceCalls[0].body.client_id, 'Ov23liTestClientId01');
+    eq(deviceCalls[0].body.scope, 'repo read:user');
+    eq(deviceCalls[0].host, 'github.com');
+    ok(!JSON.stringify(service.oauthInfo()).includes('Ov23liTestClientId01'), 'oauth info does not expose the configured id');
+    ok(!JSON.stringify(flow).includes('device-code-abc'), 'device code is never returned to the UI');
+
+    let poll = await service.pollDeviceAuthorization(flow.flowId);
+    eq(poll.status, 'pending'); eq(poll.auth, null);
+    eq(tokenCalls.length, 0, 'poll before the interval sends nothing');
+    now += 5000;
+    tokenMode = 'pending';
+    poll = await service.pollDeviceAuthorization(flow.flowId);
+    eq(poll.status, 'pending'); eq(tokenCalls.length, 1);
+    eq(tokenCalls[0].body.client_id, 'Ov23liTestClientId01'); eq(tokenCalls[0].body.device_code, 'device-code-abc');
+    eq(tokenCalls[0].body.grant_type, 'urn:ietf:params:oauth:grant-type:device_code');
+    now += 5000;
+    tokenMode = 'slow_down';
+    poll = await service.pollDeviceAuthorization(flow.flowId);
+    eq(poll.status, 'pending'); eq(poll.interval, 10, 'slow_down increases the polling interval');
+    eq(tokenCalls.length, 2);
+    now += 5000;
+    poll = await service.pollDeviceAuthorization(flow.flowId);
+    eq(tokenCalls.length, 2, 'slow_down interval is respected');
+    now += 5000;
+    tokenMode = 'ok';
+    poll = await service.pollDeviceAuthorization(flow.flowId);
+    eq(poll.status, 'complete'); eq(poll.auth.login, 'oauth-user'); eq(poll.auth.source, 'oauth'); eq(poll.auth.authenticated, true);
+    ok(!JSON.stringify(poll).includes(token), 'oauth token never appears in the poll snapshot');
+    const overview = await service.overview(repo);
+    eq(overview.auth.source, 'oauth', 'overview reports the oauth credential source'); eq(overview.auth.login, 'oauth-user');
+    ok(overview.oauth.enabled, 'overview advertises oauth availability');
+
+    const disconnected = await service.disconnect();
+    eq(disconnected.clearedSession, true); eq(disconnected.auth.authenticated, false);
+    eq((await service.pollDeviceAuthorization(flow.flowId)).status, 'complete', 'completed flow stays idempotent after disconnect');
+
+    const deniedFlow = await service.startDeviceAuthorization();
+    now += 5000;
+    tokenMode = 'denied';
+    poll = await service.pollDeviceAuthorization(deniedFlow.flowId);
+    eq(poll.status, 'denied'); ok(poll.error.includes('拒绝'));
+
+    const expiredFlow = await service.startDeviceAuthorization();
+    now += 901000;
+    poll = await service.pollDeviceAuthorization(expiredFlow.flowId);
+    eq(poll.status, 'expired');
+
+    const errorFlow = await service.startDeviceAuthorization();
+    now += 5000;
+    tokenMode = 'error';
+    poll = await service.pollDeviceAuthorization(errorFlow.flowId);
+    eq(poll.status, 'error'); ok(poll.error.includes('Bad grant'));
+
+    const cancelFlow = await service.startDeviceAuthorization();
+    const cancelled = service.cancelDeviceAuthorization(cancelFlow.flowId);
+    eq(cancelled.status, 'cancelled');
+    eq((await service.pollDeviceAuthorization(cancelFlow.flowId)).status, 'cancelled');
+    eq((await service.pollDeviceAuthorization('missing-flow-id')).status, 'unknown');
+
+    const userFlow = await service.startDeviceAuthorization({ clientId: 'Iv1.userSuppliedClient42' });
+    ok(userFlow.flowId, 'user supplied client id starts a flow');
+    eq(deviceCalls.at(-1).body.client_id, 'Iv1.userSuppliedClient42');
+    eq(service.oauthInfo().enabled, true);
+    await expectReject(service.startDeviceAuthorization({ clientId: 'not valid id' }), 'GITHUB_INVALID_OAUTH_CLIENT_ID');
+  } finally {
+    Date.now = realNow;
+  }
+}
 
 console.log('GITHUB CHECKS PASSED: ' + checks);
 console.log('Sandbox preserved at ' + SANDBOX);

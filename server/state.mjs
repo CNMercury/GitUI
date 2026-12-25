@@ -2,12 +2,17 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DATA_DIR, STATE_FILE } from './paths.mjs';
 
-const EMPTY = { recents: [] };
+const EMPTY = { recents: [], githubOAuthClientId: null };
 let writeQueue = Promise.resolve();
 
 function normalizeState(raw) {
   const recents = Array.isArray(raw?.recents) ? raw.recents.filter((r) => r && typeof r.path === 'string') : [];
-  return { recents: recents.slice(0, 12).map((r) => ({ path: r.path, name: typeof r.name === 'string' ? r.name : path.basename(r.path), lastOpened: r.lastOpened || null })) };
+  const oauthCandidate = typeof raw?.githubOAuthClientId === 'string' ? raw.githubOAuthClientId.trim() : '';
+  const githubOAuthClientId = /^[A-Za-z0-9._-]{6,100}$/.test(oauthCandidate) ? oauthCandidate : null;
+  return {
+    recents: recents.slice(0, 12).map((r) => ({ path: r.path, name: typeof r.name === 'string' ? r.name : path.basename(r.path), lastOpened: r.lastOpened || null })),
+    githubOAuthClientId,
+  };
 }
 
 export async function loadState() {
@@ -42,4 +47,11 @@ export async function forgetRepo(repoPath) {
   const next = state.recents.filter((r) => r.path !== repoPath);
   await saveState({ ...state, recents: next });
   return next;
+}
+
+export async function rememberOAuthClientId(clientId) {
+  const state = await loadState();
+  const value = String(clientId || '').trim();
+  await saveState({ ...state, githubOAuthClientId: value });
+  return value;
 }

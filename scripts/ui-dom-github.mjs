@@ -47,25 +47,37 @@ const issues = [
   { number: 7, title: '记录 GitHub 使用流程', htmlUrl: 'https://github.com/octo/demo/issues/7', author: 'bob', labels: ['docs', 'enhancement'], comments: 2, state: 'open', createdAt: '2026-12-19T08:00:00Z', updatedAt: '2026-12-20T09:00:00Z' },
   { number: 8, title: '改进权限提示', htmlUrl: 'https://github.com/octo/demo/issues/8', author: 'dave', labels: ['ux'], comments: 1, state: 'open', createdAt: '2026-12-18T08:00:00Z', updatedAt: '2026-12-19T09:00:00Z' },
 ];
+const releaseAssets = [
+  { id: 5011, name: 'Gitrail-1.2.0-win-x64.zip', size: 34760053, contentType: 'application/zip', downloadUrl: 'https://github.com/octo/demo/releases/download/v1.2.0/Gitrail-1.2.0-win-x64.zip', downloadCount: 12, state: 'uploaded', createdAt: '2026-12-19T08:00:00Z', updatedAt: '2026-12-19T08:00:00Z' },
+  { id: 5012, name: 'SHA256SUMS.txt', size: 104, contentType: 'text/plain', downloadUrl: 'https://github.com/octo/demo/releases/download/v1.2.0/SHA256SUMS.txt', downloadCount: 5, state: 'uploaded', createdAt: '2026-12-19T08:00:00Z', updatedAt: '2026-12-19T08:00:00Z' },
+];
 const releases = [
-  { id: 501, tagName: 'v1.2.0', name: 'Gitrail 1.2.0', htmlUrl: 'https://github.com/octo/demo/releases/tag/v1.2.0', author: 'alice', draft: false, prerelease: false, createdAt: '2026-12-18T08:00:00Z', publishedAt: '2026-12-19T08:00:00Z', assetsCount: 2 },
-  { id: 502, tagName: 'v1.3.0-rc.1', name: null, htmlUrl: 'https://github.com/octo/demo/releases/tag/v1.3.0-rc.1', author: 'bob', draft: false, prerelease: true, createdAt: '2026-12-22T08:00:00Z', publishedAt: '2026-12-22T09:00:00Z', assetsCount: 0 },
-  { id: 503, tagName: 'draft-v2', name: '下一版本', htmlUrl: 'https://github.com/octo/demo/releases/tag/draft-v2', author: 'carol', draft: true, prerelease: false, createdAt: '2026-12-23T08:00:00Z', publishedAt: null, assetsCount: 0 },
+  { id: 501, tagName: 'v1.2.0', name: 'Gitrail 1.2.0', htmlUrl: 'https://github.com/octo/demo/releases/tag/v1.2.0', author: 'alice', draft: false, prerelease: false, createdAt: '2026-12-18T08:00:00Z', publishedAt: '2026-12-19T08:00:00Z', assetsCount: 2, assets: releaseAssets, body: '1.2.0 版本说明' },
+  { id: 502, tagName: 'v1.3.0-rc.1', name: null, htmlUrl: 'https://github.com/octo/demo/releases/tag/v1.3.0-rc.1', author: 'bob', draft: false, prerelease: true, createdAt: '2026-12-22T08:00:00Z', publishedAt: '2026-12-22T09:00:00Z', assetsCount: 0, assets: [], body: null },
+  { id: 503, tagName: 'draft-v2', name: '下一版本', htmlUrl: 'https://github.com/octo/demo/releases/tag/draft-v2', author: 'carol', draft: true, prerelease: false, createdAt: '2026-12-23T08:00:00Z', publishedAt: null, assetsCount: 0, assets: [], body: null },
 ];
 let phase = 'anonymous';
-const calls = { overview: 0, session: [], pulls: [], disconnect: 0, push: [], publish: [] };
+const oauthAuth = { authenticated: true, login: 'octo-oauth', name: 'OAuth User', avatarUrl: null, htmlUrl: 'https://github.com/octo-oauth', source: 'oauth', invalid: false };
+const calls = { overview: 0, session: [], pulls: [], disconnect: 0, push: [], publish: [], oauthStart: [], oauthPoll: 0, oauthCancel: [], releases: [], assets: [] };
 const latestPulls = [...pulls];
 let pushMode = 'ok';
 let includeReleases = true;
+let oauthEnabled = false;
+let oauthConnected = false;
+let oauthPendingPolls = 1;
+let assetUploadMode = 'ok';
+let latestCreatedRelease = null;
+let nextAssetId = 9201;
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 }
 function overviewPayload() {
-  if (phase === 'noRemote') return { remote: null, auth: anonAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: null, error: null, fetchedAt: '2026-12-24T03:00:00Z' };
-  if (phase === 'noRemoteSession') return { remote: null, auth: sessionAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: { remaining: 4990, limit: 5000, resetAt: null }, error: null, fetchedAt: '2026-12-24T03:00:00Z' };
-  if (phase === 'error') return { remote, auth: anonAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: null, error: { message: '找不到 GitHub 仓库 octo/demo。它可能是私有仓库，或当前凭据没有访问权限。', code: 'GITHUB_REPO_NOT_FOUND', status: 404 }, fetchedAt: '2026-12-24T03:00:00Z' };
-  const auth = phase === 'session' || phase === 'afterPublish' ? sessionAuth : anonAuth;
-  return { remote, auth, repository, pullRequests: latestPulls, issues, releases: includeReleases ? releases : [], rateLimit: { remaining: auth.authenticated ? 4990 : 58, limit: auth.authenticated ? 5000 : 60, resetAt: '2026-12-24T04:00:00Z' }, error: null, fetchedAt: '2026-12-24T03:00:00Z' };
+  const oauth = { enabled: oauthEnabled, scope: 'repo read:user' };
+  if (phase === 'noRemote') return { remote: null, auth: anonAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: null, oauth, error: null, fetchedAt: '2026-12-24T03:00:00Z' };
+  if (phase === 'noRemoteSession') return { remote: null, auth: sessionAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: { remaining: 4990, limit: 5000, resetAt: null }, oauth, error: null, fetchedAt: '2026-12-24T03:00:00Z' };
+  if (phase === 'error') return { remote, auth: anonAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: null, oauth, error: { message: '找不到 GitHub 仓库 octo/demo。它可能是私有仓库，或当前凭据没有访问权限。', code: 'GITHUB_REPO_NOT_FOUND', status: 404 }, fetchedAt: '2026-12-24T03:00:00Z' };
+  const auth = oauthConnected ? oauthAuth : (phase === 'session' || phase === 'afterPublish' ? sessionAuth : anonAuth);
+  return { remote, auth, repository, pullRequests: latestPulls, issues, releases: includeReleases ? releases : [], rateLimit: { remaining: auth.authenticated ? 4990 : 58, limit: auth.authenticated ? 5000 : 60, resetAt: '2026-12-24T04:00:00Z' }, oauth, error: null, fetchedAt: '2026-12-24T03:00:00Z' };
 }
 async function mockGitHub(url, init = {}) {
   const method = (init.method || 'GET').toUpperCase();
@@ -76,7 +88,7 @@ async function mockGitHub(url, init = {}) {
     if (token === 'github_pat_ui_valid_token') { phase = 'session'; return jsonResponse({ ok: true, auth: sessionAuth, rateLimit: { remaining: 4999, limit: 5000, resetAt: null } }); }
     return jsonResponse({ error: 'GitHub 凭据无效或已过期，请重新连接 GitHub。', code: 'GITHUB_AUTH_INVALID', detail: null }, 401);
   }
-  if (method === 'POST' && url.pathname === '/api/github/disconnect') { calls.disconnect += 1; phase = 'anonymous'; return jsonResponse({ ok: true, auth: anonAuth, rateLimit: null, clearedSession: true }); }
+  if (method === 'POST' && url.pathname === '/api/github/disconnect') { calls.disconnect += 1; phase = 'anonymous'; oauthConnected = false; return jsonResponse({ ok: true, auth: anonAuth, rateLimit: null, clearedSession: true }); }
   if (method === 'POST' && url.pathname === '/api/github/pulls') {
     const body = JSON.parse(init.body || '{}'); calls.pulls.push(body);
     const pullRequest = { number: 31, title: body.title, htmlUrl: 'https://github.com/octo/demo/pull/31', author: 'octo-user', headBranch: body.head, baseBranch: body.base, draft: Boolean(body.draft), state: 'open', createdAt: '2026-12-24T03:00:00Z', updatedAt: '2026-12-24T03:00:00Z', comments: 0 };
@@ -97,6 +109,48 @@ async function mockGitHub(url, init = {}) {
     mockRepo = { ...mockRepo, remoteCount: mockRepo.remoteCount + 1 };
     phase = 'afterPublish';
     return jsonResponse({ ok: true, repository, remoteName: 'origin', remoteUrl: remote.pushUrl, branch: 'main', upstream: 'origin/main' }, 201);
+  }
+  if (method === 'POST' && url.pathname === '/api/github/oauth/start') {
+    const body = JSON.parse(init.body || '{}');
+    calls.oauthStart.push(body);
+    if (!oauthEnabled && !body.clientId) return jsonResponse({ error: '还没有配置 GitHub OAuth App 的 Client ID。', code: 'GITHUB_OAUTH_NOT_CONFIGURED', detail: null }, 400);
+    if (body.clientId) oauthEnabled = true;
+    oauthPendingPolls = 1;
+    return jsonResponse({ ok: true, flowId: 'flow-ui-oauth-1', userCode: 'WXYZ-9876', verificationUri: 'https://github.com/login/device', verificationUriComplete: 'https://github.com/login/device?user_code=WXYZ-9876', expiresIn: 900, interval: 1, expiresAt: new Date(Date.now() + 900000).toISOString() });
+  }
+  if (method === 'POST' && url.pathname === '/api/github/oauth/poll') {
+    calls.oauthPoll += 1;
+    if (oauthPendingPolls > 0) {
+      oauthPendingPolls -= 1;
+      return jsonResponse({ ok: true, status: 'pending', interval: 1, expiresAt: new Date(Date.now() + 900000).toISOString(), retryAfterMs: 600, auth: null, rateLimit: null, error: null, code: null });
+    }
+    oauthConnected = true;
+    return jsonResponse({ ok: true, status: 'complete', interval: 1, expiresAt: null, retryAfterMs: 0, auth: oauthAuth, rateLimit: { remaining: 4997, limit: 5000, resetAt: null }, error: null, code: null });
+  }
+  if (method === 'POST' && url.pathname === '/api/github/oauth/cancel') {
+    calls.oauthCancel.push(JSON.parse(init.body || '{}'));
+    return jsonResponse({ ok: true, status: 'cancelled' });
+  }
+  if (method === 'POST' && url.pathname === '/api/github/releases') {
+    const body = JSON.parse(init.body || '{}');
+    calls.releases.push(body);
+    const now = new Date().toISOString();
+    latestCreatedRelease = { id: 8801, tagName: body.tagName, name: body.name || body.tagName, htmlUrl: 'https://github.com/' + repository.fullName + '/releases/tag/' + body.tagName, author: oauthConnected ? 'octo-oauth' : 'octo-user', draft: Boolean(body.draft), prerelease: Boolean(body.prerelease), createdAt: now, publishedAt: body.draft ? null : now, assetsCount: 0, assets: [], body: body.body || null };
+    releases.unshift(latestCreatedRelease);
+    return jsonResponse({ ok: true, release: latestCreatedRelease, rateLimit: { remaining: 4988, limit: 5000, resetAt: null } }, 201);
+  }
+  if (method === 'POST' && url.pathname === '/api/github/releases/assets') {
+    const releaseId = Number(url.searchParams.get('releaseId'));
+    const name = url.searchParams.get('name');
+    const file = init.body;
+    calls.assets.push({ path: url.searchParams.get('path'), releaseId, name, size: file && typeof file.size === 'number' ? file.size : null, type: file && file.type ? file.type : null });
+    if (assetUploadMode === 'error') return jsonResponse({ error: '这个 Release 已经有一个同名附件。请修改产物文件名后重试，或先到 GitHub 上删除旧附件。', code: 'GITHUB_VALIDATION', detail: null }, 422);
+    const release = releases.find((item) => item.id === releaseId);
+    if (!release) return jsonResponse({ error: '找不到要上传产物的 Release（可能已被删除）。请刷新页面后重试。', code: 'GITHUB_REPO_NOT_FOUND', detail: null }, 404);
+    const asset = { id: nextAssetId++, name, size: file && typeof file.size === 'number' ? file.size : 0, contentType: file && file.type ? file.type : 'application/octet-stream', downloadUrl: 'https://github.com/' + repository.fullName + '/releases/download/' + release.tagName + '/' + encodeURIComponent(name), downloadCount: 0, state: 'uploaded', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    release.assets.push(asset);
+    release.assetsCount = release.assets.length;
+    return jsonResponse({ ok: true, asset, releaseId, rateLimit: { remaining: 4987, limit: 5000, resetAt: null } }, 201);
   }
   return jsonResponse({ error: '接口不存在。', code: 'NOT_FOUND', detail: null }, 404);
 }
@@ -300,12 +354,137 @@ try {
   console.log('Publish-to-GitHub flow passed');
 
 
+  // ---- Release 创建与产物上传 ----
+  const publishReleaseTrigger = document.querySelector('.github-releases-head__publish');
+  ok(publishReleaseTrigger && publishReleaseTrigger.textContent.includes('发布版本'), 'authenticated users can publish a GitHub Release');
+  ok(document.querySelector('.github-releases-card').textContent.includes('Gitrail-1.2.0-win-x64.zip'), 'existing release assets are listed');
+  ok(document.querySelector('.github-releases-card .github-release__asset').getAttribute('href').startsWith('https://github.com/'), 'release asset links to GitHub download');
+  publishReleaseTrigger.click();
+  await waitFor(() => Boolean(document.querySelector('dialog[open] #github-release-tag')), 4000, 'release modal opens');
+  let releaseDialog = document.querySelector('dialog[open]');
+  ok(releaseDialog.textContent.includes('发布 GitHub Release'), 'release modal title shown');
+  ok(releaseDialog.querySelector('button[type="submit"]').disabled, 'release modal requires a tag');
+  setInputValue(document.querySelector('#github-release-tag'), 'v1.4.0');
+  await waitFor(() => !releaseDialog.querySelector('button[type="submit"]').disabled, 2000, 'valid tag enables publishing');
+  setInputValue(document.querySelector('#github-release-title'), 'Gitrail 1.4.0');
+  setInputValue(document.querySelector('#github-release-notes'), '发布 Release 产物并支持账号授权。');
+  setInputValue(document.querySelector('#github-release-target'), 'main');
+  document.querySelector('#github-release-prerelease').click();
+  await waitFor(() => document.querySelector('#github-release-prerelease').checked, 2000, 'prerelease toggle works');
+  const releaseFileInput = document.querySelector('#github-release-files');
+  const zipFile = new window.File(['zip-bytes'], 'Gitrail-1.4.0-win-x64.zip', { type: 'application/zip' });
+  const sumsFile = new window.File(['checksum-bytes'], 'SHA256SUMS.txt', { type: 'text/plain' });
+  Object.defineProperty(releaseFileInput, 'files', { value: [zipFile, sumsFile], configurable: true });
+  releaseFileInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await waitFor(() => document.querySelectorAll('.github-release-file').length === 2, 3000, 'selected release files listed');
+  ok(document.querySelector('.github-release-files').textContent.includes('Gitrail-1.4.0-win-x64.zip'), 'selected file name is shown');
+  ok(document.querySelector('.github-release-files').textContent.includes('B'), 'selected file size is formatted');
+  releaseDialog.querySelector('button[type="submit"]').click();
+  await waitFor(() => calls.releases.length === 1, 8000, 'release creation requested');
+  await waitFor(() => calls.assets.length === 2, 8000, 'both release assets uploaded');
+  await waitFor(() => !document.querySelector('dialog[open]'), 10000, 'release modal closes after upload');
+  await waitFor(() => Array.from(document.querySelectorAll('.github-row--release')).some((row) => row.textContent.includes('Gitrail 1.4.0')), 12000, 'new release rendered');
+  equal(calls.releases[0].tagName, 'v1.4.0', 'release tag is sent');
+  equal(calls.releases[0].name, 'Gitrail 1.4.0', 'release title is sent');
+  equal(calls.releases[0].body, '发布 Release 产物并支持账号授权。', 'release notes are sent');
+  equal(calls.releases[0].prerelease, true, 'prerelease flag is sent');
+  equal(calls.releases[0].draft, false, 'draft flag defaults to false');
+  equal(calls.releases[0].targetCommitish, 'main', 'target commitish is sent');
+  ok(calls.releases[0].path, 'release request includes repo path');
+  equal(calls.assets[0].releaseId, 8801, 'asset upload targets the created release');
+  equal(calls.assets[0].name, 'Gitrail-1.4.0-win-x64.zip', 'first asset name is sent');
+  equal(calls.assets[1].name, 'SHA256SUMS.txt', 'second asset name is sent');
+  ok(calls.assets[0].path, 'asset upload includes repo path');
+  ok(document.body.textContent.includes('已上传 2 个 Release 产物到 Gitrail 1.4.0'), 'release upload success toast shown');
+  const newReleaseRow = Array.from(document.querySelectorAll('.github-row--release')).find((row) => row.textContent.includes('Gitrail 1.4.0'));
+  ok(newReleaseRow && newReleaseRow.querySelectorAll('.github-release__asset').length === 2, 'new release shows asset links');
+  ok(newReleaseRow.textContent.includes('SHA256SUMS.txt'), 'new release lists asset names');
+  console.log('Release creation with artifacts flow passed');
+
+  // 向已有 Release 追加产物
+  const uploadTrigger = newReleaseRow.querySelector('.github-release__upload');
+  ok(uploadTrigger, 'existing release offers add-assets action');
+  uploadTrigger.click();
+  await waitFor(() => Boolean(document.querySelector('dialog[open] .github-release-form')) && !document.querySelector('#github-release-tag'), 4000, 'add-assets modal opens');
+  releaseDialog = document.querySelector('dialog[open]');
+  ok(releaseDialog.textContent.includes('向 Release 添加产物'), 'add-assets modal title shown');
+  ok(releaseDialog.textContent.includes('Gitrail 1.4.0'), 'add-assets modal names the release');
+  const extraInput = document.querySelector('#github-release-files');
+  const extraFile = new window.File(['extra'], 'RELEASE-NOTES.txt', { type: 'text/plain' });
+  Object.defineProperty(extraInput, 'files', { value: [extraFile], configurable: true });
+  extraInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await waitFor(() => document.querySelectorAll('.github-release-file').length === 1, 2000, 'extra asset listed');
+  releaseDialog.querySelector('button[type="submit"]').click();
+  await waitFor(() => calls.assets.length === 3, 8000, 'extra asset uploaded to existing release');
+  await waitFor(() => !document.querySelector('dialog[open]'), 10000, 'add-assets modal closes');
+  await waitFor(() => {
+    const row = Array.from(document.querySelectorAll('.github-row--release')).find((item) => item.textContent.includes('Gitrail 1.4.0'));
+    return Boolean(row && row.querySelectorAll('.github-release__asset').length === 3);
+  }, 12000, 'extra asset appears after reload');
+  equal(calls.assets[2].releaseId, 8801, 'add-assets reuses existing release id');
+  equal(calls.assets[2].name, 'RELEASE-NOTES.txt');
+  equal(calls.releases.length, 1, 'adding assets does not create another release');
+  console.log('Add assets to existing release flow passed');
+
+  // 上传失败提示与重试
+  assetUploadMode = 'error';
+  const failingRow = Array.from(document.querySelectorAll('.github-row--release')).find((row) => row.textContent.includes('Gitrail 1.4.0'));
+  failingRow.querySelector('.github-release__upload').click();
+  await waitFor(() => Boolean(document.querySelector('dialog[open] .github-release-form')), 4000, 'add-assets modal reopens');
+  releaseDialog = document.querySelector('dialog[open]');
+  const failInput = document.querySelector('#github-release-files');
+  const failFile = new window.File(['dup'], 'Gitrail-1.4.0-win-x64.zip', { type: 'application/zip' });
+  Object.defineProperty(failInput, 'files', { value: [failFile], configurable: true });
+  failInput.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await waitFor(() => document.querySelectorAll('.github-release-file').length === 1, 2000, 'duplicate asset listed');
+  releaseDialog.querySelector('button[type="submit"]').click();
+  await waitFor(() => Boolean(document.querySelector('dialog[open] .form-error')), 8000, 'asset upload error shown');
+  ok(document.querySelector('dialog[open] .form-error').textContent.includes('同名附件'), 'duplicate asset error is shown in the modal');
+  ok(!document.querySelector('dialog[open] button[type="submit"]').disabled, 'retry upload stays available');
+  assetUploadMode = 'ok';
+  byText('dialog[open] .modal__actions button', '取消').click();
+  await waitFor(() => !document.querySelector('dialog[open]'), 3000, 'failed upload modal closes');
+  console.log('Release asset error handling passed');
+
   includeReleases = false;
   byText('.page-header__actions button', '刷新').click();
   await waitFor(() => Boolean(document.querySelector('.github-releases-card .github-list-empty')), 10000, 'empty release state shown');
   ok(document.querySelector('.github-releases-card .github-list-empty').textContent.includes('还没有 GitHub 版本发布'), 'release empty state explains what will appear');
   ok(document.querySelector('.github-releases-card .github-list-empty a')?.getAttribute('href')?.endsWith('/releases/new'), 'release empty state links to GitHub release creation');
   console.log('Empty GitHub release state passed');
+
+  // ---- GitHub 账号授权（OAuth Device Flow） ----
+  byText('.github-account__actions button', '切换账号').click();
+  await waitFor(() => Boolean(document.querySelector('dialog[open] .github-auth-tabs')), 4000, 'auth modal with tabs opens');
+  ok(document.querySelector('dialog[open] #github-token'), 'token tab remains available by default when OAuth is not configured');
+  const oauthTab = byText('dialog[open] .github-auth-tab', '账号授权');
+  ok(oauthTab, 'account authorization tab shown');
+  oauthTab.click();
+  await waitFor(() => Boolean(document.querySelector('dialog[open] #github-oauth-client-id')), 3000, 'OAuth setup panel shown');
+  ok(document.querySelector('dialog[open]').textContent.includes('Enable Device Flow'), 'device flow setup instructions shown');
+  ok(document.querySelector('dialog[open] .github-oauth-start').disabled, 'start is disabled without a client id');
+  setInputValue(document.querySelector('#github-oauth-client-id'), 'Ov23liUiTestClientId01');
+  await waitFor(() => !document.querySelector('dialog[open] .github-oauth-start').disabled, 2000, 'valid client id enables authorization');
+  document.querySelector('dialog[open] .github-oauth-start').click();
+  await waitFor(() => Boolean(document.querySelector('dialog[open] .github-oauth-code')), 5000, 'device user code shown');
+  equal(document.querySelector('dialog[open] .github-oauth-code').textContent, 'WXYZ-9876', 'user code is displayed');
+  equal(calls.oauthStart.length, 1, 'one device code request sent');
+  equal(calls.oauthStart[0].clientId, 'Ov23liUiTestClientId01', 'client id is sent to the server');
+  const oauthLink = document.querySelector('dialog[open] .github-oauth-actions a');
+  ok(oauthLink.getAttribute('href').includes('login/device'), 'verification link is shown');
+  ok(oauthLink.getAttribute('href').includes('WXYZ-9876'), 'complete verification link carries the user code');
+  ok(document.querySelector('dialog[open] .github-oauth-status').textContent.includes('等待'), 'pending status shown');
+  await waitFor(() => !document.querySelector('dialog[open]'), 20000, 'OAuth modal closes after authorization');
+  await waitFor(() => document.querySelector('.github-account__name')?.textContent.includes('@octo-oauth'), 12000, 'oauth account shown');
+  ok(document.querySelector('.github-account').textContent.includes('账号授权'), 'oauth credential source shown');
+  ok(calls.oauthPoll >= 2, 'device flow polled until complete');
+  ok(document.body.textContent.includes('已通过 GitHub 账号授权连接：@octo-oauth'), 'oauth success toast shown');
+  console.log('GitHub account OAuth device flow passed');
+
+  byText('.github-account__actions button', '断开连接').click();
+  await waitFor(() => document.querySelector('.github-account__name')?.textContent.includes('未连接 GitHub 账号'), 10000, 'oauth disconnect returns to anonymous');
+  ok(calls.disconnect >= 2, 'oauth disconnect request sent');
+  console.log('OAuth disconnect flow passed');
 
 
   equal(errors.length, 0, 'no captured page errors: ' + errors.join(' | '));

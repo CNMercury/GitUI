@@ -2,15 +2,15 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import {
   ArrowDown, ArrowRight, ArrowUp, CircleAlert, CircleDot, Clock3, CloudUpload, ExternalLink, Eye, GitBranch, GitFork,
   GitPullRequest, Github, Globe2, KeyRound, LoaderCircle, Lock, LogOut, MessageSquare, PackageOpen, Plus, RefreshCw,
-  Rocket, ShieldCheck, Star, Tag,
+  Rocket, ShieldCheck, Star, Tag, Check, Copy, FileUp, PackagePlus, X,
 } from 'lucide-react';
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type {
-  BranchesResponse, GitHubAuthState, GitHubIssue, GitHubOverview, GitHubPublishResponse, GitHubPullRequest,
-  GitHubRelease, GitHubRemote, GitHubRepository, PageId, RepoInfo,
+  BranchesResponse, GitHubAuthState, GitHubIssue, GitHubOAuthInfo, GitHubOAuthStartResponse, GitHubOverview,
+  GitHubPublishResponse, GitHubPullRequest, GitHubRelease, GitHubRemote, GitHubRepository, PageId, RepoInfo,
 } from '../types';
-import { absoluteTime, cn, relativeTime, timeOnly } from '../lib/format';
+import { absoluteTime, cn, formatBytes, relativeTime, timeOnly } from '../lib/format';
 import { Avatar } from '../components/Avatar';
 import { ModalShell } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
@@ -23,6 +23,7 @@ function formatCount(value: number): string {
 
 function sourceLabel(source: GitHubAuthState['source']): string | null {
   if (source === 'session') return '本次会话';
+  if (source === 'oauth') return '账号授权';
   if (source === 'environment') return '环境变量';
   if (source === 'gh') return 'GitHub CLI';
   return null;
@@ -31,11 +32,12 @@ function sourceLabel(source: GitHubAuthState['source']): string | null {
 function authDescription(auth: GitHubAuthState): string {
   if (auth.authenticated) {
     if (auth.source === 'session') return '使用本次会话中的个人访问令牌。令牌只保存在内存里，关闭 Gitrail 后会自动清除。';
+    if (auth.source === 'oauth') return '已通过 GitHub 账号授权（OAuth 设备码）登录。访问令牌只保存在本次 Gitrail 进程的内存中，关闭服务后自动清除。';
     if (auth.source === 'environment') return '凭据来自环境变量 GITHUB_TOKEN 或 GH_TOKEN，不保存在 Gitrail 的配置中。';
     return '已复用 GitHub CLI 的登录状态，无需在 Gitrail 中重复填写令牌。';
   }
-  if (auth.invalid) return '检测到的 GitHub 凭据无效或已过期。当前以匿名方式读取公开仓库；私有仓库、创建 Pull Request 和发布新仓库需要重新连接。';
-  return '当前为匿名访问。公开仓库可以直接浏览；私有仓库、创建 Pull Request、发布新仓库和更高的 API 配额需要连接 GitHub。推送仍可使用本机 Git 凭据。';
+  if (auth.invalid) return '检测到的 GitHub 凭据无效或已过期。当前以匿名方式读取公开仓库；私有仓库、创建 Pull Request 和发布 Release 产物需要重新连接。';
+  return '当前为匿名访问。公开仓库可以直接浏览；私有仓库、创建 Pull Request、发布 Release 产物和更高的 API 配额需要连接 GitHub。推送仍可使用本机 Git 凭据。';
 }
 
 function ExternalAnchor({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
@@ -49,7 +51,7 @@ function GitHubAccountCard({
 }) {
   const { auth } = data;
   const source = sourceLabel(auth.source);
-  const sessionSource = auth.source === 'session';
+  const sessionSource = auth.source === 'session' || auth.source === 'oauth';
   const profileName = auth.authenticated && auth.name && auth.name !== auth.login ? auth.name : null;
   return (
     <section className={cn('paper-panel github-account', auth.invalid && 'is-invalid', !auth.authenticated && 'is-anonymous')} aria-label="GitHub 账号连接">
@@ -75,7 +77,7 @@ function GitHubAccountCard({
           </button>
         ) : null}
         {auth.authenticated ? (
-          <button type="button" className="btn btn--secondary btn--small" onClick={onConnect}><KeyRound size={14} />{sessionSource ? '切换账号' : '使用会话令牌'}</button>
+          <button type="button" className="btn btn--secondary btn--small" onClick={onConnect}><KeyRound size={14} />{sessionSource ? '切换账号' : '使用账号授权或令牌'}</button>
         ) : (
           <button type="button" className={cn('btn', 'btn--small', 'btn--primary')} onClick={onConnect}><Github size={14} />{auth.invalid ? '重新连接' : '连接 GitHub'}</button>
         )}
@@ -222,7 +224,15 @@ function GitHubMediaError({ message, code, onRetry }: { message: string; code?: 
   );
 }
 
-function GitHubReleaseList({ releases, repository }: { releases: GitHubRelease[]; repository: GitHubRepository }) {
+function GitHubReleaseList({
+  releases, repository, authenticated, onPublish, onAddAssets,
+}: {
+  releases: GitHubRelease[];
+  repository: GitHubRepository;
+  authenticated: boolean;
+  onPublish: () => void;
+  onAddAssets: (release: GitHubRelease) => void;
+}) {
   const releasesUrl = repository.htmlUrl + '/releases';
   return (
     <section className="paper-panel github-list-card github-releases-card" aria-labelledby="github-releases-heading">
@@ -231,20 +241,30 @@ function GitHubReleaseList({ releases, repository }: { releases: GitHubRelease[]
           <span className="section-label">RELEASES</span>
           <h2 id="github-releases-heading">版本发布 <span className="github-count">{releases.length}</span></h2>
         </div>
-        <ExternalAnchor className="text-link github-releases-head__link" href={releasesUrl}><ExternalLink size={13} aria-hidden="true" />在 GitHub 查看全部</ExternalAnchor>
+        <div className="github-releases-head__actions">
+          {authenticated ? (
+            <button type="button" className="btn btn--primary btn--small github-releases-head__publish" onClick={onPublish}>
+              <PackagePlus size={14} aria-hidden="true" />发布版本
+            </button>
+          ) : null}
+          <ExternalAnchor className="text-link github-releases-head__link" href={releasesUrl}><ExternalLink size={13} aria-hidden="true" />在 GitHub 查看全部</ExternalAnchor>
+        </div>
       </header>
       {releases.length === 0 ? (
         <div className="github-list-empty">
           <span className="github-list-empty__icon"><Tag size={21} aria-hidden="true" /></span>
           <strong>还没有 GitHub 版本发布</strong>
-          <span>在 GitHub 上创建 Release 后，版本号、附件和发布时间会显示在这里。</span>
-          <ExternalAnchor className="text-link" href={releasesUrl + '/new'}><ExternalLink size={13} aria-hidden="true" />在 GitHub 创建版本</ExternalAnchor>
+          <span>{authenticated ? '直接在这里填写版本信息、上传产物文件，发布到 GitHub Release。' : '连接 GitHub 账号后，可以在这里创建 Release 并上传产物。'}</span>
+          <div className="github-release-empty-actions">
+            <ExternalAnchor className="text-link" href={releasesUrl + '/new'}><ExternalLink size={13} aria-hidden="true" />在 GitHub 创建版本</ExternalAnchor>
+          </div>
         </div>
       ) : (
         <div className="github-rows">
           {releases.map((release) => {
             const date = release.publishedAt || release.createdAt;
             const dateLabel = date ? (release.publishedAt ? '发布于 ' : '创建于 ') + absoluteTime(date) : undefined;
+            const assets = release.assets ?? [];
             return (
               <article className="github-row github-row--release" key={release.id}>
                 <span className="github-row__icon"><Tag size={17} aria-hidden="true" /></span>
@@ -258,7 +278,32 @@ function GitHubReleaseList({ releases, repository }: { releases: GitHubRelease[]
                     <code className="github-release__tag"><Tag size={10} aria-hidden="true" />{release.tagName}</code>
                     <span>{release.author}</span>
                     {release.assetsCount > 0 ? <span><PackageOpen size={11} aria-hidden="true" />{release.assetsCount} 个附件</span> : null}
+                    {authenticated ? (
+                      <button type="button" className="github-release__upload" onClick={() => onAddAssets(release)}>
+                        <FileUp size={11} aria-hidden="true" />添加产物
+                      </button>
+                    ) : null}
                   </div>
+                  {assets.length > 0 ? (
+                    <ul className="github-release__assets" aria-label="Release 产物">
+                      {assets.map((asset) => {
+                        const body = (
+                          <>
+                            <FileUp size={11} aria-hidden="true" />
+                            <span className="github-release__asset-name">{asset.name}</span>
+                            <span className="github-release__asset-size">{formatBytes(asset.size)}</span>
+                          </>
+                        );
+                        return (
+                          <li key={asset.id}>
+                            {asset.downloadUrl
+                              ? <ExternalAnchor className="github-release__asset" href={asset.downloadUrl}>{body}</ExternalAnchor>
+                              : <span className="github-release__asset">{body}</span>}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : null}
                 </div>
                 <time className="github-row__time" dateTime={date || undefined} title={dateLabel}>{date ? relativeTime(date) : '—'}</time>
               </article>
@@ -353,12 +398,104 @@ function sanitizeRepositoryName(input: string): string {
 }
 
 
-function GitHubAuthModal({ onClose, onConnected }: { onClose: () => void; onConnected: (auth: GitHubAuthState) => void }) {
+type GitHubAuthMethod = 'oauth' | 'token';
+
+function GitHubAuthModal({ oauth, onClose, onConnected }: { oauth: GitHubOAuthInfo; onClose: () => void; onConnected: (auth: GitHubAuthState) => void }) {
   const { toast } = useApp();
+  const [method, setMethod] = useState<GitHubAuthMethod>(oauth.enabled ? 'oauth' : 'token');
+  const [oauthEnabled, setOAuthEnabled] = useState(oauth.enabled);
+  const [clientId, setClientId] = useState('');
+  const [flow, setFlow] = useState<GitHubOAuthStartResponse | null>(null);
+  const [flowStatus, setFlowStatus] = useState<'idle' | 'pending' | 'expired' | 'denied' | 'cancelled' | 'error'>('idle');
+  const [oauthError, setOAuthError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [token, setToken] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  async function submit(event: FormEvent) {
+  const trimmedClientId = clientId.trim();
+  const clientIdValid = /^[A-Za-z0-9._-]{6,100}$/.test(trimmedClientId);
+
+  useEffect(() => {
+    if (!flow || flowStatus !== 'pending') return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function poll() {
+      if (cancelled || !flow) return;
+      try {
+        const result = await gitApi.pollGitHubOAuth(flow.flowId);
+        if (cancelled) return;
+        if (result.status === 'complete' && result.auth) {
+          toast(result.auth.login ? '已通过 GitHub 账号授权连接：@' + result.auth.login : '已通过 GitHub 账号授权连接', 'success');
+          onConnected(result.auth);
+          return;
+        }
+        if (result.status === 'pending') {
+          const wait = result.retryAfterMs > 0 ? result.retryAfterMs : Math.max(1000, (result.interval ?? flow.interval) * 1000);
+          timer = setTimeout(() => { void poll(); }, Math.min(Math.max(wait + 250, 1000), 30000));
+          return;
+        }
+        if (result.status === 'expired') { setFlowStatus('expired'); setOAuthError(result.error || '授权码已过期，请重新获取。'); return; }
+        if (result.status === 'denied') { setFlowStatus('denied'); setOAuthError(result.error || '你在 GitHub 上拒绝了这次授权。'); return; }
+        if (result.status === 'cancelled') { setFlowStatus('cancelled'); return; }
+        setFlowStatus('error');
+        setOAuthError(result.status === 'unknown' ? '授权会话已失效，请重新获取授权码。' : (result.error || 'GitHub 账号授权失败，请重试。'));
+      } catch (caught) {
+        if (cancelled) return;
+        setFlowStatus('error');
+        setOAuthError(caught instanceof Error ? caught.message : '读取 GitHub 授权状态失败，请重试。');
+      }
+    }
+    timer = setTimeout(() => { void poll(); }, Math.max(1000, flow.interval * 1000));
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [flow, flowStatus]);
+
+  useEffect(() => {
+    if (!flow || flowStatus !== 'pending') return;
+    setNowTick(Date.now());
+    const id = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [flow, flowStatus]);
+
+  const secondsLeft = flow ? Math.max(0, Math.floor((new Date(flow.expiresAt).getTime() - nowTick) / 1000)) : 0;
+  const countdown = Math.floor(secondsLeft / 60) + ':' + String(secondsLeft % 60).padStart(2, '0');
+
+  function closeAuth() {
+    if (busy || starting) return;
+    if (flow && flowStatus === 'pending') void gitApi.cancelGitHubOAuth(flow.flowId).catch(() => {});
+    onClose();
+  }
+
+  function selectMethod(next: GitHubAuthMethod) {
+    if (next === method) return;
+    if (flow && flowStatus === 'pending') void gitApi.cancelGitHubOAuth(flow.flowId).catch(() => {});
+    setFlow(null); setFlowStatus('idle'); setOAuthError(null); setCopied(false);
+    setMethod(next);
+  }
+
+  async function startOAuth() {
+    if (starting) return;
+    if (!oauthEnabled && !clientIdValid) { setOAuthError('请填写有效的 GitHub OAuth App Client ID。'); return; }
+    setStarting(true); setOAuthError(null); setCopied(false);
+    try {
+      const result = await gitApi.startGitHubOAuth(oauthEnabled ? undefined : trimmedClientId);
+      if (!oauthEnabled) setOAuthEnabled(true);
+      setFlow(result); setFlowStatus('pending'); setNowTick(Date.now());
+    } catch (caught) {
+      setOAuthError(caught instanceof Error ? caught.message : '获取 GitHub 授权码失败，请稍后重试。');
+    } finally { setStarting(false); }
+  }
+
+  async function copyUserCode() {
+    if (!flow) return;
+    try { await navigator.clipboard.writeText(flow.userCode); setCopied(true); setTimeout(() => setCopied(false), 2000); }
+    catch { setCopied(false); }
+  }
+
+  function resetOAuth() { setFlow(null); setFlowStatus('idle'); setOAuthError(null); setCopied(false); }
+
+  async function submitToken(event: FormEvent) {
     event.preventDefault();
     if (!token.trim()) { setError('请输入 GitHub 个人访问令牌。'); return; }
     setBusy(true); setError(null);
@@ -370,39 +507,113 @@ function GitHubAuthModal({ onClose, onConnected }: { onClose: () => void; onConn
     } catch (caught) { setError(caught instanceof Error ? caught.message : '连接 GitHub 失败，请稍后重试。'); }
     finally { setBusy(false); }
   }
+
   return (
     <ModalShell
       title="连接 GitHub"
-      description="连接后可以读取私有仓库、查看协作动态、创建 Pull Request，并使用当前账号推送分支或发布新仓库。"
+      description="使用 GitHub 账号授权（推荐）或个人访问令牌连接。连接后可以读取私有仓库、发布 Release 及其产物、创建 Pull Request 与推送分支。"
       icon={<Github size={19} aria-hidden="true" />}
-      onClose={() => { if (!busy) onClose(); }}
+      onClose={closeAuth}
       size="md"
     >
-      <form className="modal-form github-auth-form" onSubmit={(event) => { void submit(event); }}>
-        <div className="github-auth-cli">
-          <span className="github-auth-cli__icon"><ShieldCheck size={19} aria-hidden="true" /></span>
-          <div><strong>已经用 GitHub CLI 登录？</strong><span>在终端运行 <code>gh auth login</code>，回到本页点击“刷新”即可自动复用登录状态。</span></div>
-        </div>
-        <div className="github-auth-divider"><span>或者使用个人访问令牌</span></div>
-        <div className="field">
-          <label htmlFor="github-token">个人访问令牌 <span>不会写入磁盘</span></label>
-          <input id="github-token" type="password" autoFocus value={token} onChange={(event) => { setToken(event.target.value); setError(null); }} placeholder="github_pat_… 或 ghp_…" autoComplete="off" spellCheck={false} disabled={busy} />
-          <small>令牌只保存在本次 Gitrail 进程的内存中；关闭服务后自动清除，也不会写入仓库或最近项目。</small>
-        </div>
-        <details className="github-auth-permissions">
-          <summary>需要给令牌哪些权限？</summary>
-          <ul>
-            <li><strong>Fine-grained token：</strong>读取已有仓库需要 <code>Contents: Read</code>，创建 Pull Request 需要 <code>Pull requests: Read and write</code>，推送分支需要 <code>Contents: Read and write</code>；创建新仓库还需要 <code>Administration</code> 或 <code>Repository creation</code> 的写入权限。</li>
-            <li><strong>Classic token：</strong>勾选 <code>repo</code>；仅公开仓库可使用 <code>public_repo</code>，推送和创建 Pull Request 仍需要写入权限。</li>
-          </ul>
-          <ExternalAnchor className="text-link" href="https://github.com/settings/personal-access-tokens/new">打开 GitHub Token 设置 <ExternalLink size={13} /></ExternalAnchor>
-        </details>
-        {error ? <div className="form-error" role="alert"><CircleAlert size={17} /><div className="form-error__copy"><strong>{error}</strong></div></div> : null}
-        <div className="modal__actions">
-          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button>
-          <button type="submit" className="btn btn--primary" disabled={busy || !token.trim()}>{busy ? <LoaderCircle size={15} className="spin" /> : <KeyRound size={15} />}{busy ? '正在验证…' : '连接 GitHub'}</button>
-        </div>
-      </form>
+      <div className="github-auth-tabs" role="tablist" aria-label="GitHub 连接方式">
+        <button type="button" role="tab" id="github-auth-tab-oauth" aria-selected={method === 'oauth'} aria-controls="github-auth-panel-oauth" className={cn('github-auth-tab', method === 'oauth' && 'is-active')} onClick={() => selectMethod('oauth')} disabled={starting}>
+          <ShieldCheck size={15} aria-hidden="true" />账号授权<em>推荐</em>
+        </button>
+        <button type="button" role="tab" id="github-auth-tab-token" aria-selected={method === 'token'} aria-controls="github-auth-panel-token" className={cn('github-auth-tab', method === 'token' && 'is-active')} onClick={() => selectMethod('token')} disabled={starting}>
+          <KeyRound size={15} aria-hidden="true" />个人访问令牌
+        </button>
+      </div>
+
+      {method === 'oauth' ? (
+        <section id="github-auth-panel-oauth" role="tabpanel" aria-labelledby="github-auth-tab-oauth" className="github-oauth-panel">
+          {!flow ? (
+            <>
+              {oauthEnabled ? (
+                <div className="github-auth-cli">
+                  <span className="github-auth-cli__icon"><ShieldCheck size={19} aria-hidden="true" /></span>
+                  <div><strong>使用 GitHub 账号授权（OAuth 设备码）</strong><span>点击“获取授权码”，在 GitHub 的授权页面输入一次性用户码并确认。Gitrail 只保存本次会话的访问令牌，不需要粘贴个人访问令牌。</span></div>
+                </div>
+              ) : (
+                <>
+                  <div className="github-auth-cli">
+                    <span className="github-auth-cli__icon"><ShieldCheck size={19} aria-hidden="true" /></span>
+                    <div><strong>先配置 GitHub OAuth App</strong><span>Gitrail 使用 GitHub 官方的 Device Flow 完成账号授权，需要一个 OAuth App 的 <code>Client ID</code>（不是密钥，可以公开）。</span></div>
+                  </div>
+                  <ol className="github-oauth-steps">
+                    <li>打开 <ExternalAnchor className="text-link" href="https://github.com/settings/developers">GitHub 开发者设置 <ExternalLink size={12} aria-hidden="true" /></ExternalAnchor>，在 OAuth Apps 中新建一个应用（Homepage URL 可填 <code>http://127.0.0.1:4173</code>）。</li>
+                    <li>在 OAuth App 设置里勾选 <strong>Enable Device Flow</strong>。</li>
+                    <li>把应用页上的 <strong>Client ID</strong> 填到下面，然后获取授权码。</li>
+                  </ol>
+                  <div className="field">
+                    <label htmlFor="github-oauth-client-id">OAuth App Client ID <span>只保存在本机 Gitrail 状态中</span></label>
+                    <input id="github-oauth-client-id" value={clientId} onChange={(event) => { setClientId(event.target.value); setOAuthError(null); }} placeholder="Ov23li… 或 Iv1.…" autoComplete="off" spellCheck={false} disabled={starting} />
+                    <small>也可以设置环境变量 <code>GITHUB_OAUTH_CLIENT_ID</code> 后重启 Gitrail。Client ID 不是密钥。</small>
+                  </div>
+                </>
+              )}
+              {oauthError ? <div className="form-error" role="alert"><CircleAlert size={17} /><div className="form-error__copy"><strong>{oauthError}</strong></div></div> : null}
+              <div className="modal__actions">
+                <button type="button" className="btn btn--ghost" onClick={closeAuth} disabled={starting}>取消</button>
+                <button type="button" className="btn btn--primary github-oauth-start" onClick={() => { void startOAuth(); }} disabled={starting || (!oauthEnabled && !clientIdValid)}>
+                  {starting ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <ShieldCheck size={15} aria-hidden="true" />}{starting ? '正在获取授权码…' : '获取授权码'}
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="github-oauth-code-panel">
+                <span className="section-label">ONE-TIME CODE</span>
+                <code className="github-oauth-code" aria-label="GitHub 设备授权码">{flow.userCode}</code>
+                <p>打开 GitHub 授权页面，输入上面的用户码并确认授权。</p>
+                <div className="github-oauth-actions">
+                  <a className="btn btn--primary" href={flow.verificationUriComplete || flow.verificationUri} target="_blank" rel="noopener noreferrer"><ExternalLink size={15} aria-hidden="true" />打开 GitHub 授权页面</a>
+                  <button type="button" className="btn btn--secondary" onClick={() => { void copyUserCode(); }}>{copied ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}{copied ? '已复制' : '复制用户码'}</button>
+                </div>
+                <div className={cn('github-oauth-status', flowStatus === 'pending' && 'is-pending', flowStatus !== 'pending' && 'is-error')} role="status" aria-live="polite">
+                  {flowStatus === 'pending' ? <><LoaderCircle size={14} className="spin" aria-hidden="true" />等待你在 GitHub 上确认授权…（有效期剩余 {countdown}）</> : null}
+                  {flowStatus === 'expired' ? <><CircleAlert size={14} aria-hidden="true" />授权码已过期，请重新获取。</> : null}
+                  {flowStatus === 'denied' ? <><CircleAlert size={14} aria-hidden="true" />你在 GitHub 上拒绝了这次授权。</> : null}
+                  {flowStatus === 'cancelled' ? <><CircleAlert size={14} aria-hidden="true" />授权已取消。</> : null}
+                  {flowStatus === 'error' ? <><CircleAlert size={14} aria-hidden="true" />授权失败，请重新获取授权码。</> : null}
+                </div>
+                <small>授权完成后会自动连接并关闭此窗口。浏览器没有打开时，也可以手动访问 {flow.verificationUri}。</small>
+              </div>
+              {oauthError ? <div className="form-error" role="alert"><CircleAlert size={17} /><div className="form-error__copy"><strong>{oauthError}</strong></div></div> : null}
+              <div className="modal__actions">
+                <button type="button" className="btn btn--ghost" onClick={closeAuth}>取消授权</button>
+                {flowStatus !== 'pending' ? <button type="button" className="btn btn--primary" onClick={resetOAuth}><RefreshCw size={15} aria-hidden="true" />重新获取授权码</button> : null}
+              </div>
+            </>
+          )}
+        </section>
+      ) : (
+        <form className="modal-form github-auth-form" id="github-auth-panel-token" role="tabpanel" aria-labelledby="github-auth-tab-token" onSubmit={(event) => { void submitToken(event); }}>
+          <div className="github-auth-cli">
+            <span className="github-auth-cli__icon"><ShieldCheck size={19} aria-hidden="true" /></span>
+            <div><strong>已经用 GitHub CLI 登录？</strong><span>在终端运行 <code>gh auth login</code>，回到本页点击“刷新”即可自动复用登录状态。</span></div>
+          </div>
+          <div className="github-auth-divider"><span>使用个人访问令牌</span></div>
+          <div className="field">
+            <label htmlFor="github-token">个人访问令牌 <span>不会写入磁盘</span></label>
+            <input id="github-token" type="password" autoFocus value={token} onChange={(event) => { setToken(event.target.value); setError(null); }} placeholder="github_pat_… 或 ghp_…" autoComplete="off" spellCheck={false} disabled={busy} />
+            <small>令牌只保存在本次 Gitrail 进程的内存中；关闭服务后自动清除，也不会写入仓库或最近项目。</small>
+          </div>
+          <details className="github-auth-permissions">
+            <summary>需要给令牌哪些权限？</summary>
+            <ul>
+              <li><strong>Fine-grained token：</strong>读取已有仓库需要 <code>Contents: Read</code>，创建 Pull Request 需要 <code>Pull requests: Read and write</code>，发布 Release 及上传产物需要 <code>Contents: Read and write</code>；创建新仓库还需要 <code>Administration</code> 或 <code>Repository creation</code> 的写入权限。</li>
+              <li><strong>Classic token：</strong>勾选 <code>repo</code>；仅公开仓库可使用 <code>public_repo</code>，推送和创建 Pull Request 仍需要写入权限。</li>
+            </ul>
+            <ExternalAnchor className="text-link" href="https://github.com/settings/personal-access-tokens/new">打开 GitHub Token 设置 <ExternalLink size={13} /></ExternalAnchor>
+          </details>
+          {error ? <div className="form-error" role="alert"><CircleAlert size={17} /><div className="form-error__copy"><strong>{error}</strong></div></div> : null}
+          <div className="modal__actions">
+            <button type="button" className="btn btn--ghost" onClick={closeAuth} disabled={busy}>取消</button>
+            <button type="submit" className="btn btn--primary" disabled={busy || !token.trim()}>{busy ? <LoaderCircle size={15} className="spin" /> : <KeyRound size={15} />}{busy ? '正在验证…' : '连接 GitHub'}</button>
+          </div>
+        </form>
+      )}
     </ModalShell>
   );
 }
@@ -493,6 +704,225 @@ function PublishRepositoryModal({
   );
 }
 
+
+const MAX_RELEASE_ASSET_BYTES = 512 * 1024 * 1024;
+
+function releaseFileKey(file: File): string {
+  return file.name + '|' + file.size;
+}
+
+function PublishReleaseModal({
+  repoPath, branch, defaultBranch, repository, existingRelease, onClose, onDone, onReleaseCreated,
+}: {
+  repoPath: string;
+  branch: string | null;
+  defaultBranch: string;
+  repository: GitHubRepository;
+  existingRelease?: GitHubRelease | null;
+  onClose: () => void;
+  onDone: () => void;
+  onReleaseCreated?: () => void;
+}) {
+  const { toast } = useApp();
+  const addingToExisting = Boolean(existingRelease);
+  const [localTags, setLocalTags] = useState<string[]>([]);
+  const [tagName, setTagName] = useState('');
+  const [title, setTitle] = useState('');
+  const [notes, setNotes] = useState('');
+  const [target, setTarget] = useState(defaultBranch);
+  const [draft, setDraft] = useState(false);
+  const [prerelease, setPrerelease] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
+  const [fileNote, setFileNote] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [createdRelease, setCreatedRelease] = useState<GitHubRelease | null>(null);
+  const [uploadedNames, setUploadedNames] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [uploadingName, setUploadingName] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    gitApi.tags(repoPath).then((result) => { if (alive) setLocalTags(result.tags.map((tag) => tag.name)); }).catch(() => {});
+    return () => { alive = false; };
+  }, [repoPath]);
+
+  const release = createdRelease || existingRelease || null;
+  const trimmedTag = tagName.trim();
+  const tagValid = trimmedTag.length > 0 && trimmedTag.length <= 250 && !/\s/.test(trimmedTag);
+  const canSubmit = !busy && (release ? files.length > 0 : tagValid);
+  const totalFiles = files.length;
+
+  function addFiles(incoming: File[]) {
+    if (incoming.length === 0) return;
+    const next = [...files];
+    const seen = new Set(files.map(releaseFileKey));
+    const skipped: string[] = [];
+    for (const file of incoming) {
+      if (file.size === 0) { skipped.push(file.name + ' 是空文件'); continue; }
+      if (file.size > MAX_RELEASE_ASSET_BYTES) { skipped.push(file.name + ' 超过 512 MB 上限'); continue; }
+      const key = releaseFileKey(file);
+      if (seen.has(key)) { skipped.push('已跳过重复的 ' + file.name); continue; }
+      seen.add(key); next.push(file);
+    }
+    setFiles(next);
+    setFileNote(skipped.length > 0 ? '未添加：' + skipped.join('；') + '。' : null);
+    setError(null);
+  }
+
+  function removeFile(file: File) {
+    setFiles((current) => current.filter((item) => releaseFileKey(item) !== releaseFileKey(file)));
+    setFileNote(null);
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    if (!release && !tagValid) { setError('请填写有效的版本标签，例如 v1.4.0。'); return; }
+    setBusy(true); setError(null);
+    let targetRelease = release;
+    let createdNow = false;
+    const pending = [...files];
+    try {
+      if (!targetRelease) {
+        const created = await gitApi.createGitHubRelease(repoPath, {
+          tagName: trimmedTag,
+          name: title.trim(),
+          body: notes,
+          prerelease,
+          draft,
+          targetCommitish: target.trim() || undefined,
+        });
+        targetRelease = created.release;
+        createdNow = true;
+        setCreatedRelease(created.release);
+        onReleaseCreated?.();
+        toast('已创建 GitHub Release：' + (created.release.name || created.release.tagName), 'success');
+      }
+      if (pending.length === 0) { onDone(); return; }
+      for (const file of pending) {
+        setUploadingName(file.name);
+        await gitApi.uploadGitHubReleaseAsset(repoPath, targetRelease.id, file);
+        setUploadedNames((names) => names.includes(file.name) ? names : [...names, file.name]);
+        setFiles((current) => current.filter((item) => releaseFileKey(item) !== releaseFileKey(file)));
+      }
+      toast('已上传 ' + pending.length + ' 个 Release 产物到 ' + (targetRelease.name || targetRelease.tagName), 'success');
+      onDone();
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : '发布版本失败，请稍后重试。';
+      setError(createdNow || createdRelease
+        ? 'Release 已创建，但产物上传失败：' + message + ' 可以点击下方按钮重试上传。'
+        : message);
+    } finally {
+      setBusy(false);
+      setUploadingName(null);
+    }
+  }
+
+  return (
+    <ModalShell
+      title={addingToExisting ? '向 Release 添加产物' : '发布 GitHub Release'}
+      description={addingToExisting
+        ? '把本地文件作为 Release 附件上传到 ' + repository.fullName + '，不会创建新的版本。'
+        : release
+          ? '版本已创建。继续把选中的产物上传到 ' + repository.fullName + '，上传失败可以直接重试。'
+          : '创建一个 GitHub Release 并上传随附产物。标签不存在时会基于目标分支创建。'}
+      icon={<PackagePlus size={19} aria-hidden="true" />}
+      onClose={() => { if (!busy) onClose(); }}
+      size="lg"
+    >
+      <form className="modal-form github-release-form" onSubmit={(event) => { void submit(event); }}>
+        {release ? (
+          <div className="modal-info github-release-summary">
+            <Tag size={17} aria-hidden="true" />
+            {addingToExisting && existingRelease ? (
+              <span>将把产物添加到 <strong>{existingRelease.name || existingRelease.tagName}</strong>（<code>{existingRelease.tagName}</code>）。这个 Release 当前有 {existingRelease.assetsCount || (existingRelease.assets?.length ?? 0)} 个附件。</span>
+            ) : (
+              <span>Release <strong>{release.name || release.tagName}</strong>（<code>{release.tagName}</code>）已创建。继续把选中的产物上传到这个 Release。</span>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="github-pr-target">
+              <div className="field">
+                <label htmlFor="github-release-tag">版本标签 <span>必填 · 例如 v1.4.0</span></label>
+                <input id="github-release-tag" list="github-release-tag-options" value={tagName} onChange={(event) => { setTagName(event.target.value); setError(null); }} placeholder="v1.4.0" maxLength={250} autoFocus autoComplete="off" spellCheck={false} disabled={busy} />
+                <datalist id="github-release-tag-options">{localTags.map((name) => <option key={name} value={name} />)}</datalist>
+              </div>
+              <span className="github-pr-target__arrow" aria-hidden="true"><Tag size={16} /></span>
+              <div className="field">
+                <label htmlFor="github-release-target">目标分支或提交 <span>仅新建标签时使用</span></label>
+                <input id="github-release-target" list="github-release-target-options" value={target} onChange={(event) => setTarget(event.target.value)} placeholder={defaultBranch || 'main'} autoComplete="off" spellCheck={false} disabled={busy} />
+                <datalist id="github-release-target-options">
+                  {defaultBranch ? <option value={defaultBranch} /> : null}
+                  {branch && branch !== defaultBranch ? <option value={branch} /> : null}
+                </datalist>
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="github-release-title">发布标题 <span>可选 · 默认使用标签</span></label>
+              <input id="github-release-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="例如 Gitrail 1.4.0" maxLength={256} autoComplete="off" disabled={busy} />
+            </div>
+            <div className="field">
+              <label htmlFor="github-release-notes">发布说明 <span>支持 Markdown · {notes.length}/125000</span></label>
+              <textarea id="github-release-notes" value={notes} onChange={(event) => setNotes(event.target.value)} rows={5} maxLength={125000} placeholder="说明本次版本的新功能、修复与升级注意事项。" disabled={busy} />
+            </div>
+            <div className="github-release-flags">
+              <label className="github-check">
+                <input id="github-release-prerelease" type="checkbox" checked={prerelease} onChange={(event) => setPrerelease(event.target.checked)} disabled={busy} />
+                <span><strong>标记为预发布</strong><small>预发布版本不会被当作稳定版推荐给用户。</small></span>
+              </label>
+              <label className="github-check">
+                <input id="github-release-draft" type="checkbox" checked={draft} onChange={(event) => setDraft(event.target.checked)} disabled={busy} />
+                <span><strong>保存为草稿</strong><small>草稿发布不会立即公开，可稍后在 GitHub 上发布。</small></span>
+              </label>
+            </div>
+            {branch ? <p className="github-release-hint">发布前请确认目标分支已推送到 GitHub；标签尚不存在时会以目标分支的最新提交创建。</p> : null}
+          </>
+        )}
+        <div className="field github-release-upload">
+          <label htmlFor="github-release-files">{addingToExisting ? '选择产物文件' : 'Release 产物'} <span>可选 · 可多选 · 单个文件最大 512 MB</span></label>
+          <div
+            className={cn('github-release-picker', dragActive && 'is-dragging')}
+            onDragOver={(event) => { event.preventDefault(); setDragActive(true); }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(event) => { event.preventDefault(); setDragActive(false); addFiles(Array.from(event.dataTransfer?.files ?? [])); }}
+          >
+            <FileUp size={20} aria-hidden="true" />
+            <div>
+              <strong>选择或拖拽产物文件到这里</strong>
+              <small>例如编译产物、便携压缩包、安装包或校验和文件。文件名不能重复。</small>
+            </div>
+            <input id="github-release-files" type="file" multiple onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); }} disabled={busy} />
+          </div>
+          {fileNote ? <small className="github-release-file-note" role="status">{fileNote}</small> : null}
+          {files.length > 0 ? (
+            <ul className="github-release-files" aria-label="待上传产物">
+              {files.map((file) => (
+                <li className="github-release-file" key={releaseFileKey(file)}>
+                  <FileUp size={14} aria-hidden="true" />
+                  <span className="github-release-file__name">{file.name}</span>
+                  <span className="github-release-file__size">{formatBytes(file.size)}</span>
+                  {uploadingName === file.name ? <span className="github-release-file__state"><LoaderCircle size={13} className="spin" aria-hidden="true" />上传中…</span> : null}
+                  <button type="button" className="icon-btn github-release-file__remove" aria-label={'移除 ' + file.name} onClick={() => removeFile(file)} disabled={busy}><X size={14} aria-hidden="true" /></button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {uploadedNames.length > 0 ? <p className="github-release-uploaded" role="status">已上传：{uploadedNames.join('、')}</p> : null}
+        </div>
+        {error ? <div className="form-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><div className="form-error__copy"><strong>{error}</strong></div></div> : null}
+        <div className="modal__actions">
+          <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button>
+          <button type="submit" className="btn btn--primary" disabled={!canSubmit}>
+            {busy ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <PackagePlus size={15} aria-hidden="true" />}
+            {busy ? (uploadingName ? '正在上传 ' + uploadingName + '…' : '正在发布…') : release ? (totalFiles > 1 ? '上传 ' + totalFiles + ' 个产物' : '上传产物') : (totalFiles > 0 ? '发布版本并上传 ' + totalFiles + ' 个产物' : '发布版本')}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
 
 function CreatePullRequestModal({
   repoPath, currentBranch, defaultBranch, remoteName, repository, onClose, onCreated,
@@ -612,6 +1042,7 @@ export function GitHubPage() {
   const [pushing, setPushing] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [releaseModal, setReleaseModal] = useState<{ mode: 'new' } | { mode: 'assets'; release: GitHubRelease } | null>(null);
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -658,7 +1089,7 @@ export function GitHubPage() {
       <PageHeader
         eyebrow="GITHUB / 协作"
         title="GitHub 协作"
-        description="查看 GitHub 仓库、版本发布与协作动态，把当前分支或整个新项目发布到 GitHub，并从当前分支发起 Pull Request。"
+        description="查看 GitHub 仓库、版本发布与协作动态，发布 Release 及其产物，把当前分支或整个新项目发布到 GitHub，并从当前分支发起 Pull Request。"
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={reload} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
           {canCreate ? <button type="button" className="btn btn--primary btn--small" onClick={() => setPrOpen(true)}><Plus size={15} />新建 Pull Request</button> : null}
@@ -706,7 +1137,13 @@ export function GitHubPage() {
                 />
               ) : null}
               {dataError ? <div className="github-inline-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{dataError.message}</span><button type="button" className="text-link" onClick={reload}>重新获取</button></div> : null}
-              <GitHubReleaseList releases={data.releases ?? []} repository={data.repository} />
+              <GitHubReleaseList
+                releases={data.releases ?? []}
+                repository={data.repository}
+                authenticated={data.auth.authenticated}
+                onPublish={() => setReleaseModal({ mode: 'new' })}
+                onAddAssets={(release) => setReleaseModal({ mode: 'assets', release })}
+              />
               <div className="github-grid">
                 <PullRequestList pullRequests={data.pullRequests} repository={data.repository} />
                 <IssueList issues={data.issues} repository={data.repository} />
@@ -719,7 +1156,7 @@ export function GitHubPage() {
               </footer>
             </>
           )}
-          {authOpen ? <GitHubAuthModal onClose={() => setAuthOpen(false)} onConnected={() => { setAuthOpen(false); reload(); }} /> : null}
+          {authOpen ? <GitHubAuthModal oauth={data.oauth ?? { enabled: false, scope: '' }} onClose={() => setAuthOpen(false)} onConnected={() => { setAuthOpen(false); reload(); }} /> : null}
           {prOpen && data.repository && data.auth.authenticated ? (
             <CreatePullRequestModal
               repoPath={repo.path}
@@ -742,6 +1179,18 @@ export function GitHubPage() {
           onClose={() => setPublishOpen(false)}
           onPublished={() => { setPublishOpen(false); void refresh(); }}
           onMaybeRemoteAdded={() => { void refresh(); }}
+        />
+      ) : null}
+      {releaseModal && data?.repository && data.auth.authenticated ? (
+        <PublishReleaseModal
+          repoPath={repo.path}
+          branch={repo.branch}
+          defaultBranch={data.repository.defaultBranch}
+          repository={data.repository}
+          existingRelease={releaseModal.mode === 'assets' ? releaseModal.release : null}
+          onClose={() => setReleaseModal(null)}
+          onDone={() => { setReleaseModal(null); reload(); }}
+          onReleaseCreated={() => { reload(); }}
         />
       ) : null}
     </div>

@@ -174,7 +174,7 @@ export interface TagInfo {
 export interface RemoteGitHubInfo { owner: string; repo: string; fullName: string; webUrl: string; }
 export interface RemoteInfo { name: string; fetchUrl: string; pushUrl: string; github: RemoteGitHubInfo | null; }
 
-export type GitHubAuthSource = 'session' | 'environment' | 'gh';
+export type GitHubAuthSource = 'session' | 'oauth' | 'environment' | 'gh';
 export interface GitHubAuthState {
   authenticated: boolean;
   login: string | null;
@@ -229,6 +229,18 @@ export interface GitHubPullRequest {
   comments: number;
 }
 
+export interface GitHubReleaseAsset {
+  id: number;
+  name: string;
+  size: number;
+  contentType: string | null;
+  downloadUrl: string | null;
+  downloadCount: number;
+  state: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
 export interface GitHubRelease {
   id: number;
   tagName: string;
@@ -240,6 +252,8 @@ export interface GitHubRelease {
   createdAt: string | null;
   publishedAt: string | null;
   assetsCount: number;
+  assets: GitHubReleaseAsset[];
+  body: string | null;
 }
 
 export interface GitHubIssue {
@@ -256,6 +270,7 @@ export interface GitHubIssue {
 
 export interface GitHubRateLimit { remaining: number; limit: number; resetAt: string | null; }
 export interface GitHubOverviewError { message: string; code: string; status: number | null; }
+export interface GitHubOAuthInfo { enabled: boolean; scope: string; }
 
 export interface GitHubOverview {
   remote: GitHubRemote | null;
@@ -265,6 +280,7 @@ export interface GitHubOverview {
   issues: GitHubIssue[];
   releases: GitHubRelease[];
   rateLimit: GitHubRateLimit | null;
+  oauth: GitHubOAuthInfo;
   error: GitHubOverviewError | null;
   fetchedAt: string;
 }
@@ -276,6 +292,39 @@ export interface GitHubCreatePullRequestResponse { ok: true; pullRequest: GitHub
 export interface GitHubPushResponse { ok: true; branch: string; remoteName: string; upstream: string; ahead: number; behind: number; output: string; }
 export interface GitHubPublishInput { name: string; description: string; private: boolean; }
 export interface GitHubPublishResponse { ok: true; repository: GitHubRepository; remoteName: string; remoteUrl: string; branch: string; upstream: string; }
+
+export interface GitHubOAuthStartResponse {
+  ok: true;
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete?: string | null;
+  expiresIn: number;
+  interval: number;
+  expiresAt: string;
+}
+export type GitHubOAuthPollStatus = 'pending' | 'complete' | 'denied' | 'expired' | 'cancelled' | 'error' | 'unknown';
+export interface GitHubOAuthPollResponse {
+  ok: true;
+  status: GitHubOAuthPollStatus;
+  interval: number | null;
+  expiresAt: string | null;
+  retryAfterMs: number;
+  auth: GitHubAuthState | null;
+  rateLimit: GitHubRateLimit | null;
+  error: string | null;
+  code: string | null;
+}
+export interface GitHubCreateReleaseInput {
+  tagName: string;
+  name: string;
+  body: string;
+  prerelease: boolean;
+  draft: boolean;
+  targetCommitish?: string;
+}
+export interface GitHubCreateReleaseResponse { ok: true; release: GitHubRelease; rateLimit: GitHubRateLimit | null; }
+export interface GitHubReleaseAssetResponse { ok: true; asset: GitHubReleaseAsset; releaseId: number; rateLimit: GitHubRateLimit | null; }
 
 export interface StashInfo { ref: string; hash: string; message: string; date: string; author: string; }
 

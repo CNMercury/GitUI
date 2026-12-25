@@ -5,9 +5,9 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { APP_ROOT, DATA_DIR, DEMO_REPO, IS_SEA, seaModule } from './paths.mjs';
 import { APP_VERSION } from './version.mjs';
-import { loadState, rememberRepo, forgetRepo } from './state.mjs';
+import { loadState, rememberRepo, forgetRepo, rememberOAuthClientId } from './state.mjs';
 import { initRepository, cloneRepository } from './repos.mjs';
-import { createGitHubService } from './github.mjs';
+import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from './github.mjs';
 import {
   GitrailError, findRepoRoot, getRepoInfo, getHistory, getCommitDetail, getStatus, getDiff,
   stageFiles, unstageFiles, discardFile, resolveConflict, commitChanges, rollbackTo, undoRollback,
@@ -18,6 +18,14 @@ import {
 } from './git.mjs';
 
 const github = createGitHubService();
+const oauthStateReady = (async () => {
+  try {
+    const state = await loadState();
+    if (state.githubOAuthClientId && !process.env.GITHUB_OAUTH_CLIENT_ID) {
+      github.configureOAuth({ clientId: state.githubOAuthClientId });
+    }
+  } catch { /* 可选配置读取失败不影响 GitHub 功能 */ }
+})();
 
 const argv = process.argv.slice(IS_SEA ? 1 : 2);
 let port = Number(process.env.PORT) || 4173;
@@ -35,13 +43,12 @@ for (let i = 0; i < argv.length; i++) {
 }
 if (showVersion) { console.log(APP_VERSION); process.exit(0); }
 if (showHelp) {
-  console.log('Gitrail ' + APP_VERSION + ' — 本地 Git 可视化工作台\n\n用法：\n  Gitrail.exe [选项]\n  node server/index.mjs [选项]\n\n选项：\n  --port <number>   指定本地端口（默认 4173；被占用时自动尝试下一个可用端口）\n  --repo <path>     启动后自动打开指定仓库\n  --no-open         启动后不自动打开浏览器（EXE 默认打开）\n  --version         显示版本号\n  --help            显示这段帮助\n\n数据目录：' + DATA_DIR + '\n服务只监听 127.0.0.1，不会暴露到局域网。');
+  console.log('Gitrail ' + APP_VERSION + ' — 本地 Git 可视化工作台\n\n用法：\n  Gitrail.exe [选项]\n  node server/index.mjs [选项]\n\n选项：\n  --port <number>   指定本地端口（默认 4173；被占用时自动尝试下一个可用端口）\n  --repo <path>     启动后自动打开指定仓库\n  --no-open         启动后不自动打开浏览器（EXE 默认打开）\n  --version         显示版本号\n  --help            显示这段帮助\n\n数据目录：' + DATA_DIR + '\nGitHub 账号授权：设置 GITHUB_OAUTH_CLIENT_ID（OAuth App Client ID，需启用 Device Flow），或在“连接 GitHub”弹窗中填写。\n服务只监听 127.0.0.1，不会暴露到局域网。');
   process.exit(0);
 }
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '3mb' }));
 
 const wrap = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 const locks = new Map();
@@ -53,6 +60,23 @@ function withLock(key, task) {
   run.finally(() => { if (locks.get(key) === stored) locks.delete(key); }).catch(() => {});
   return run;
 }
+
+// Release 产物以原始二进制上传，必须在 express.json 之前注册，避免 3 MB JSON 限制。
+app.post('/api/github/releases/assets', express.raw({ type: () => true, limit: RELEASE_ASSET_MAX_BYTES }), wrap(async (req, res) => {
+  const value = req.query.path;
+  if (typeof value !== 'string' || !value.trim()) throw new GitrailError('缺少仓库路径。', { code: 'PATH_REQUIRED' });
+  const root = await findRepoRoot(value);
+  const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : '';
+  const result = await withLock(root, () => github.uploadReleaseAsset(root, Number(req.query.releaseId), {
+    name: String(req.query.name || ''),
+    data: body,
+    contentType,
+  }));
+  res.json({ ok: true, ...result });
+}));
+
+app.use(express.json({ limit: '3mb' }));
 
 function repoPath(req) {
   const value = req.method === 'GET' ? req.query.path : req.body?.path;
@@ -284,6 +308,7 @@ app.post('/api/sync', wrap(async (req, res) => {
 }));
 
 app.get('/api/github/overview', wrap(async (req, res) => {
+  await oauthStateReady;
   const root = await rootOf(req);
   res.json(await github.overview(root));
 }));
@@ -321,6 +346,37 @@ app.post('/api/github/publish', wrap(async (req, res) => {
     description: req.body?.description,
     private: Boolean(req.body?.private),
   }));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/releases', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.createRelease(root, {
+    tagName: req.body?.tagName,
+    name: req.body?.name,
+    body: req.body?.body,
+    prerelease: Boolean(req.body?.prerelease),
+    draft: Boolean(req.body?.draft),
+    targetCommitish: req.body?.targetCommitish,
+  });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/oauth/start', wrap(async (req, res) => {
+  await oauthStateReady;
+  const clientId = typeof req.body?.clientId === 'string' ? req.body.clientId.trim() : '';
+  const flow = await github.startDeviceAuthorization(clientId ? { clientId } : {});
+  if (clientId) await rememberOAuthClientId(clientId).catch(() => {});
+  res.json({ ok: true, ...flow });
+}));
+
+app.post('/api/github/oauth/poll', wrap(async (req, res) => {
+  const result = await github.pollDeviceAuthorization(String(req.body?.flowId || ''));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/oauth/cancel', wrap(async (req, res) => {
+  const result = await github.cancelDeviceAuthorization(String(req.body?.flowId || ''));
   res.json({ ok: true, ...result });
 }));
 
@@ -399,6 +455,14 @@ app.use((err, req, res, next) => {
     return res.status(err.status || 400).json({ error: err.message, code: err.code || 'GIT_ERROR', detail: err.detail || null });
   }
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: '请求内容不是有效的 JSON。', code: 'BAD_JSON' });
+  if (err?.type === 'entity.too.large') {
+    const isAsset = req.path === '/api/github/releases/assets';
+    return res.status(413).json({
+      error: isAsset ? '产物文件超过 512 MB 的上限，请压缩或拆分后再上传。' : '请求内容过大。',
+      code: isAsset ? 'RELEASE_ASSET_TOO_LARGE' : 'PAYLOAD_TOO_LARGE',
+      detail: null,
+    });
+  }
   if (err?.code === 'ENOENT') return res.status(404).json({ error: '路径不存在。', code: 'PATH_NOT_FOUND' });
   console.error('[gitrail] unexpected error', err);
   return res.status(500).json({ error: '服务器内部错误：' + (err?.message || '未知错误'), code: 'INTERNAL_ERROR' });
