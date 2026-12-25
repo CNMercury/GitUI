@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Gitrail — 本地 Git 可视化工作台",
+  "license": "PolyForm-Noncommercial-1.0.0",
   "scripts": {
     "dev": "concurrently -k -n api,web -c green,cyan \"node --watch server/index.mjs\" \"vite\"",
     "build": "tsc --noEmit && node scripts/build-ui.mjs",

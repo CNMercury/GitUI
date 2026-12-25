@@ -280,3 +280,13 @@ icacls C:\path\to\repo /grant "$env:USERNAME:(OI)(CI)F" /T /C
 - 服务没有暴露到网络，也没有 CORS 放开；请不要将端口反向代理到公网；
 - EXE 未做商业代码签名；如组织内分发，可使用自己的代码签名证书对 `release/Gitrail.exe` 二次签名；
 - 详细构建过程见 `scripts/build-exe.mjs`；哈希见 `release/SHA256SUMS.txt`。
+
+## 许可证
+
+Gitrail 采用 [PolyForm Noncommercial License 1.0.0](LICENSE)（SPDX：`PolyForm-Noncommercial-1.0.0`）。
+
+- 允许按许可证条款用于非商业目的，并进行修改和分发；
+- **禁止任何商业用途**；如需商业使用，须另行取得版权人的许可；
+- 这是源码可用的非商业许可证，不是 OSI 批准的开源许可证。完整条款与定义以 [LICENSE](LICENSE) 为准。
+
+分发本项目或其修改版时，请遵守 [LICENSE](LICENSE) 的 Notices 条款：让接收者获得许可证条款或官方链接，并保留许可证要求的 `Required Notice` 声明。第三方依赖、字体和内嵌的 Node 运行时仍适用各自的许可证。
