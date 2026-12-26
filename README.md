@@ -111,12 +111,14 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - **安全恢复**：回退前创建内部引用 `refs/gitrail/backups/<timestamp>-<random>` 并保存原暂存区树；
   撤销会校验原分支、当前 HEAD 与工作区：彻底回退的撤销会恢复原始暂存区与回退前自动储藏的未提交更改；若回退后又有了新的历史变动或未提交改动，会自动拒绝覆盖并说明原因；回退回执按仓库保存在浏览器中，刷新后仍可撤销；
 - **冲突流程**：合并 / 变基 / 拣选 / 还原发生冲突时，页面顶部显示操作横幅和冲突数量；可采用一侧解决，或在工作台对照 BASE / OURS / THEIRS 三方预览逐块选择；有残留标记或未选冲突块时文件行的“标记已解决”不会静默暂存；空提交可以显式跳过；
+- **交互式变基与提交历史编辑**：从时间线“交互式变基”按钮或提交详情菜单进入，选择最早要改写的提交，在待办列表中为每个提交设置 `pick` / `reword` / `squash` / `fixup` / `drop`，用上移 / 下移按钮重排，并可编辑改词与压缩后的提交信息。点击“预览变更”先查看将生成的提交历史与统计（不改动仓库），确认后才执行。运行前会把原 HEAD 备份到 `refs/gitrail/rebase-backups/…`；冲突时顶部横幅显示“第 x/y 步”与当前动作，可继续、跳过或中止（中止恢复原 HEAD）；跳过 squash/fixup 组的组长会被拒绝，避免把后续提交并入更早提交；无冲突直达完成或经冲突继续/跳过完成后，都可从完成面板恢复变基前状态。仅支持线性历史（不含合并提交）且要求工作区没有未提交的改动，一次最多 120 个提交；
+
 - **提交级操作**：拣选（合并提交取第一父主线）、还原（生成反向提交）、分离 HEAD 检出；
 - **导入演示数据**：Aster Notes 演示仓库包含真实分支、合并、标签、远程、储藏与未提交改动。
 
 ### 尚未支持的 Git 能力（路线图）
 
-当前明确未提供：交互式变基（`rebase -i`）待办编辑；
+当前明确未提供：
 submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
 多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成。
 
@@ -150,6 +152,7 @@ submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force p
 - 拉取固定 `--ff-only`，不会在背后制造合并提交；推送在落后于远程时被禁用；不提供强推，GitHub 页拒绝非快进更新；
 - “发布到 GitHub”只在用户打开弹窗并确认后创建仓库，默认私有；创建成功但推送失败时会保留已添加的远程，便于修复凭据后重试；
 - 回退 `hard` 前自动把未提交更改（包括未跟踪文件）存入一条新储藏；发生冲突会留下可恢复现场；
+ - 交互式变基前创建 `refs/gitrail/rebase-backups/…` 备份；只允许干净工作区与线性历史，冲突时可继续 / 跳过 / 中止，中止会恢复原 HEAD；恢复变基前状态前会校验当前 HEAD 并拒绝覆盖未提交的改动；
 - 打开不可写仓库时显示只读横幅；权限失败返回 `REPO_PERMISSION_DENIED` 和处理指引。
 
 ## 快捷键
@@ -198,6 +201,7 @@ scripts/
   build-exe.mjs         一键：UI → server bundle → SEA blob → 图标/版本 → postject → SHA256
   make-icon.py          Pillow 生成 256px 图标与多尺寸 .ico
   test-backend.mjs      后端 Git 行为测试（在 .test-sandbox 副本中运行）
+  test-rebase.mjs       交互式变基专项后端测试（Todo / 预览 / 冲突继续跳过中止 / 备份恢复）
   test-github.mjs       GitHub 适配层测试（模拟 REST 响应，不触网）
   test-security.mjs     W1 安全边界：令牌/流式上传/hooks/fsmonitor/OAuth 并发/state 并发/bridge/脱敏/Vite 代理
   ui-dom-*.mjs          以 happy-dom 驱动真实构建产物的界面交互测试
@@ -220,6 +224,8 @@ dist/                   已构建前端（npm start 直接读取）
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
 - 全历史搜索与文件追溯：`GET /api/search`（`q`、`scope=all|current`、`limit`、`skip`，返回提交、分支、标签、作者、路径命中与分页信息）、`GET /api/file-history`（`file`、`rev` 或 `all=1`、`follow`、`limit`、`skip`；默认跟随重命名）、`GET /api/blame`（`file`、`rev`，逐行返回提交、作者、时间与内容）；
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
+ - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|skip|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`；
+ - 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）。
 
 `GET /api/repo` 的返回包含 `writable`（在 `.git` 中创建并删除一个探针文件的真实可写检测）。
@@ -242,6 +248,8 @@ npm run test:ui:w3          # W3 界面验收（75 项，需要已构建并启�
 npm run test:ui:landing     # 起始页（10 项）：三个标签页、方向键切换、无效路径错误、载入演示仓库
 npm run test:ui:readonly    # 只读仓库横幅（4 项，在不可写的外部仓库上）
 npm run test:ui:github      # GitHub 界面流程（121 项）：版本列表与产物、发布 Release/追加产物/上传错误、OAuth 账号授权、推送状态、凭据连接/错误提示、发布新仓库、新建草稿 PR、断开、无远程与错误重试
+ npm run test:rebase        # 交互式变基后端专项（173 项）：范围校验、Todo 预览、改词/压缩/删除/重排、冲突继续/跳过/中止、跳过组长保护、备份与恢复
+ npm run test:ui:rebase     # 交互式变基界面流程（129 项）：Todo 编辑器、执行前预览、改词/压缩/删除/重排、冲突横幅继续/跳过/中止、跳过组长拒绝提示、恢复变基前状态
 node scripts/check-css.mjs  # PostCSS 解析全部样式文件
 ```
 

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
-  Copy, FileClock, FileCode2, FileSearch, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, LoaderCircle,
+  Copy, FileClock, FileCode2, FileSearch, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, ListOrdered, LoaderCircle,
   LocateFixed, MoreHorizontal, RotateCcw, Tag, Undo2, X,
+
 } from 'lucide-react';
 import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
@@ -61,7 +62,15 @@ export function CommitDetailPanel({
     const target: CommitTarget = { hash: item.hash, short: item.short, subject: item.subject, date: item.date };
     return [
       {
+        label: '从此提交开始交互式变基',
+        description: item.parents.length === 1 ? '重排、合并、改词或删除此提交到 HEAD 的历史' : '仅支持线性历史中的非合并、非根提交',
+        icon: ListOrdered,
+        disabled: operationPending || item.parents.length !== 1,
+        onClick: () => openModal({ type: 'rebase', base: item.parents[0], startHash: item.hash }),
+      },
+      {
         label: '拣选此提交', description: repo.head?.hash === item.hash ? '当前 HEAD 已经是这个提交' : cherryPickCap.enabled ? '把改动应用到当前分支' : cherryPickCap.reason || '当前不可用', icon: GitPullRequest, disabled: operationPending || repo.head?.hash === item.hash || !cherryPickCap.enabled,
+
         onClick: () => confirm({
           title: '拣选提交 ' + item.short + '？',
           description: '会把这次提交的改动应用到当前分支 ' + currentBranch + '，并生成一个新提交。原提交保持不变。',

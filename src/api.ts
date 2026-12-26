@@ -6,6 +6,7 @@ import type {
   GitHubOAuthStartResponse, GitHubOAuthPollResponse, GitHubCreateReleaseInput, GitHubCreateReleaseResponse,
   GitHubReleaseAssetResponse, GitHubBranchesResponse, TaskSnapshot, TaskStartedResponse,
   SearchResponse, FileHistoryResponse, BlameResponse,
+  RebaseRange, RebasePreview, RebaseTodoItem, RebaseStartResponse, RebaseRecoverResponse, RebaseCompletion,
 
 } from './types';
 
@@ -179,8 +180,12 @@ export const gitApi = {
   deleteBranch: (path: string, name: string, force: boolean) => post<ActionResponse>('/branches/delete', { path, name, force }),
   mergeBranch: (path: string, source: string, noFf = false) => post<ActionResponse>('/branches/merge', { path, source, noFf }),
   rebaseBranch: (path: string, onto: string) => post<ActionResponse>('/branches/rebase', { path, onto }),
-  continueOperation: (path: string) => post<ActionResponse>('/sequence/continue', { path }),
-  skipOperation: (path: string) => post<ActionResponse>('/sequence/skip', { path }),
+  rebaseRange: (path: string, base: string) => get<RebaseRange>('/rebase/range', { path, base }),
+  previewRebase: (path: string, base: string, todo: RebaseTodoItem[]) => post<RebasePreview>('/rebase/preview', { path, base, todo }),
+  startRebase: (path: string, base: string, todo: RebaseTodoItem[]) => post<RebaseStartResponse>('/rebase/start', { path, base, todo }),
+  recoverRebase: (path: string, payload: { backupRef: string; expectedHead: string; previousBranch?: string | null }) => post<RebaseRecoverResponse>('/rebase/recover', { path, ...payload }),
+  continueOperation: (path: string) => post<ActionResponse & { rebaseCompleted?: RebaseCompletion }>('/sequence/continue', { path }),
+  skipOperation: (path: string) => post<ActionResponse & { rebaseCompleted?: RebaseCompletion }>('/sequence/skip', { path }),
   abortOperation: (path: string) => post<ActionResponse>('/sequence/abort', { path }),
   cherryPick: (path: string, hash: string) => post<ActionResponse>('/commits/cherry-pick', { path, hash }),
   revert: (path: string, hash: string) => post<ActionResponse>('/commits/revert', { path, hash }),

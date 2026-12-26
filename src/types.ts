@@ -4,6 +4,13 @@ export interface OperationState {
   type: 'rebase' | 'merge' | 'cherry-pick' | 'revert' | 'bisect' | string;
   label: string;
   command: string;
+  interactive?: boolean;
+  step?: number | null;
+  total?: number | null;
+  current?: { action: string; hash: string; short: string; subject: string } | null;
+  remaining?: number | null;
+  originalHead?: string | null;
+  stoppedSha?: string | null;
 }
 
 export interface RepoCounts {
@@ -496,3 +503,88 @@ export interface TaskSnapshot {
 }
 
 export interface TaskStartedResponse { ok: true; taskId: string; task: TaskSnapshot; }
+
+export type RebaseAction = 'pick' | 'reword' | 'squash' | 'fixup' | 'drop';
+
+export interface RebaseNote { code: string; message: string; index?: number; hash?: string; }
+export interface RebaseRefSummary { hash: string; short: string; subject: string; }
+export interface RebaseCommitInfo {
+  hash: string;
+  short: string;
+  parents: string[];
+  author: string;
+  email: string;
+  authorDate: string;
+  subject: string;
+  body: string;
+  message: string;
+}
+export interface RebaseRange {
+  base: RebaseRefSummary;
+  head: RebaseRefSummary;
+  branch: string | null;
+  detached: boolean;
+  mergeBase?: string;
+  commits: RebaseCommitInfo[];
+  blockers: RebaseNote[];
+  warnings: RebaseNote[];
+}
+export interface RebaseTodoItem { action: RebaseAction; hash: string; message?: string; }
+export interface RebasePreviewStep {
+  index: number;
+  action: RebaseAction;
+  hash: string;
+  short: string;
+  subject: string;
+  resultSubject: string | null;
+  dropped: boolean;
+  group?: number;
+}
+export interface RebaseResultCommit {
+  kind: 'pick' | 'reword' | 'squash' | 'fixup';
+  sources: string[];
+  sourceShorts: string[];
+  subject: string;
+  message: string;
+  originalSubject: string;
+  group: number;
+}
+export interface RebaseSummary {
+  original: number;
+  result: number;
+  pick: number;
+  reword: number;
+  squash: number;
+  fixup: number;
+  drop: number;
+  reordered: boolean;
+  changed: boolean;
+}
+export interface RebasePreview extends RebaseRange {
+  valid: boolean;
+  errors: RebaseNote[];
+  steps: RebasePreviewStep[];
+  result: RebaseResultCommit[];
+  summary: RebaseSummary | null;
+}
+export interface RebaseStartResponse {
+  ok: true;
+  head: string;
+  short: string;
+  oldHead: string;
+  oldShort: string;
+  previousBranch: string | null;
+  backupRef: string;
+  summary: RebaseSummary;
+  result: RebaseResultCommit[];
+}
+export interface RebaseRecoverResponse { ok: true; head: string; short: string; recovered: boolean; }
+export interface RebaseCompletion {
+  backupRef: string;
+  head: string;
+  short: string;
+  oldHead: string;
+  oldShort: string;
+  previousBranch: string | null;
+}
+
