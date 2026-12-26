@@ -329,6 +329,88 @@ try {
     eq(beforeRefs, '', 'no backup ref is left behind by invalid todo');
   }
 
+  console.log('7 · skip guard for squash/fixup group leaders, then continue and recover');
+  {
+    const { repo, mainCommit, t1, t2, t3 } = await conflictRepo('skip-group-guard');
+    const oldHead = await headOf(repo);
+    const todo = [
+      { action: 'reword', hash: t1, message: 'topic: feature reworded after skip guard' },
+      { action: 'squash', hash: t2 },
+      { action: 'pick', hash: t3 },
+    ];
+    let caught = null;
+    try { await g.startInteractiveRebase(repo, { base: mainCommit, todo }); } catch (error) { caught = error; }
+    ok(caught && caught.code === 'CONFLICT', 'group-leader todo pauses on a conflict');
+    const pausedHead = await headOf(repo);
+    const gitDir = await g.getGitDir(repo);
+    const todoPath = path.join(gitDir, 'rebase-merge', 'git-rebase-todo');
+    const originalTodo = fs.readFileSync(todoPath, 'utf8');
+    ok(/^squash\s+/m.test(originalTodo), 'remaining todo starts with squash');
+    for (const token of ['squash', 's', 'fixup', 'f']) {
+      const lines = originalTodo.trim().split(/\r?\n/);
+      lines[0] = lines[0].replace(/^\S+/, token);
+      fs.writeFileSync(todoPath, lines.join('\n') + '\n', 'utf8');
+      const rejected = await expectReject(g.skipOperation(repo), 'SKIP_WOULD_FOLD_FOLLOWING_COMMITS');
+      eq(rejected.status, 409, 'unsafe skip is rejected (' + token + ')');
+      const still = await g.getRepoInfo(repo);
+      eq(still.operation?.type, 'rebase', 'rejected skip leaves rebase in progress (' + token + ')');
+      eq(still.operation?.current?.hash, t1, 'rejected skip keeps the stopped commit (' + token + ')');
+      eq(await headOf(repo), pausedHead, 'rejected skip does not move HEAD (' + token + ')');
+    }
+    for (const dropToken of ['drop', 'd']) {
+      fs.writeFileSync(todoPath, dropToken + ' ' + t3 + ' dropped notes\n' + originalTodo, 'utf8');
+      await expectReject(g.skipOperation(repo), 'SKIP_WOULD_FOLD_FOLLOWING_COMMITS');
+      eq((await g.getRepoInfo(repo)).operation?.type, 'rebase', 'rejected skip with leading drop keeps rebase (' + dropToken + ')');
+    }
+    fs.writeFileSync(todoPath, originalTodo, 'utf8');
+    fs.writeFileSync(path.join(repo, 'shared.txt'), 'resolved\n', 'utf8');
+    await g.stageFiles(repo, ['shared.txt']);
+    const continued = await g.continueOperation(repo);
+    ok(continued.rebaseCompleted, 'continue completion returns the rebase backup');
+    eq(continued.rebaseCompleted?.oldHead, oldHead, 'completion oldHead matches pre-rebase HEAD');
+    eq(continued.rebaseCompleted?.previousBranch, 'topic', 'completion keeps the previous branch');
+    ok(continued.rebaseCompleted?.backupRef?.startsWith('refs/gitrail/rebase-backups/'), 'completion exposes the backup ref');
+    eq((await g.getRepoInfo(repo)).operation, null, 'continue completes the rebase after the rejected skips');
+    eq((await subjects(repo, mainCommit)).join('|'), 'topic: feature reworded after skip guard|topic: add notes', 'continue after refused skip keeps the planned squash result');
+    eq(await stateDirExists(repo), false, 'interactive state is cleaned after completing via continue');
+    const recovered = await g.recoverInteractiveRebase(repo, {
+      backupRef: continued.rebaseCompleted.backupRef,
+      expectedHead: continued.rebaseCompleted.head,
+      previousBranch: continued.rebaseCompleted.previousBranch,
+    });
+    eq(recovered.head, oldHead, 'backup from continue completion restores pre-rebase HEAD');
+    eq(await headOf(repo), oldHead);
+    eq((await subjects(repo, mainCommit)).join('|'), 'topic: feature change|topic: add helper|topic: add notes', 'recovered history is the original topic');
+    eq(await stateDirExists(repo), false, 'state stays cleaned after recovery');
+  }
+  {
+    const repo = await initRepo('skip-squash-member');
+    const base = await commitFile(repo, 'shared.txt', 'base\n', 'base');
+    await g.createBranch(repo, 'topic', base, true);
+    const a1 = await commitFile(repo, 'helper.txt', 'helper\n', 'a1: helper');
+    const a2 = await commitFile(repo, 'shared.txt', 'topic side\n', 'a2: shared');
+    const a3 = await commitFile(repo, 'notes.txt', 'notes\n', 'a3: notes');
+    await g.switchBranch(repo, 'main');
+    const mainCommit = await commitFile(repo, 'shared.txt', 'main side\n', 'main: advance shared');
+    await g.switchBranch(repo, 'topic');
+    const oldHead = await headOf(repo);
+    let caught = null;
+    try {
+      await g.startInteractiveRebase(repo, { base: mainCommit, todo: [
+        { action: 'pick', hash: a1 },
+        { action: 'squash', hash: a2 },
+        { action: 'squash', hash: a3 },
+      ] });
+    } catch (error) { caught = error; }
+    ok(caught && caught.code === 'CONFLICT', 'squash member conflict is surfaced');
+    eq((await g.getRepoInfo(repo)).operation?.current?.action, 'squash', 'stop is on a squash member');
+    const skipped = await g.skipOperation(repo);
+    ok(skipped.rebaseCompleted, 'skip of a conflicted squash member is allowed and completes');
+    eq(skipped.rebaseCompleted?.oldHead, oldHead, 'skip completion carries the backup oldHead');
+    eq((await g.getRepoInfo(repo)).operation, null, 'skip of the squash member completes the rebase');
+    eq(await stateDirExists(repo), false, 'state cleaned after skipping a squash member');
+  }
+
   console.log('REBASE BACKEND CHECKS PASSED: ' + checks);
   console.log('Sandbox preserved at ' + SANDBOX);
 } catch (error) {

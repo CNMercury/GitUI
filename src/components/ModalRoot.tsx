@@ -5,7 +5,7 @@ import { useApp, type ConfirmOptions, type ModalSpec } from '../context/AppConte
 import type { CommitTarget } from '../types';
 import { absoluteTime, cn, relativeTime } from '../lib/format';
 import { ModalShell } from './Modal';
-import { RebaseModal } from './RebaseModal';
+import { RebaseModal, RebaseRecoveryModal } from './RebaseModal';
 
 function asError(value: unknown): Error {
   if (value instanceof Error) return value;
@@ -334,6 +334,7 @@ export function ModalRoot({ modal, onClose }: { modal: ModalSpec | null; onClose
   if (!modal) return null;
   if (modal.type === 'confirm') return <ConfirmModal options={modal} onClose={onClose} />;
   if (modal.type === 'rebase') return <RebaseModal base={modal.base} startHash={modal.startHash} onClose={onClose} />;
+  if (modal.type === 'rebase-complete') return <RebaseRecoveryModal completion={modal.completion} onClose={onClose} />;
   if (modal.type === 'rollback') return <RollbackModal target={modal.target} onClose={onClose} />;
   if (modal.type === 'branch-create') return <BranchCreateModal startPoint={modal.startPoint} startLabel={modal.startLabel} initialName={modal.initialName} onClose={onClose} />;
   if (modal.type === 'tag-create') return <TagCreateModal target={modal.target} targetLabel={modal.targetLabel} initialName={modal.initialName} onClose={onClose} />;

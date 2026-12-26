@@ -5,7 +5,7 @@ import type {
   GitHubCreatePullRequestResponse, GitHubPublishInput, GitHubPublishResponse, GitHubPushResponse,
   GitHubOAuthStartResponse, GitHubOAuthPollResponse, GitHubCreateReleaseInput, GitHubCreateReleaseResponse,
   GitHubReleaseAssetResponse,
-  RebaseRange, RebasePreview, RebaseTodoItem, RebaseStartResponse, RebaseRecoverResponse,
+  RebaseRange, RebasePreview, RebaseTodoItem, RebaseStartResponse, RebaseRecoverResponse, RebaseCompletion,
 } from './types';
 
 export class ApiError extends Error {
@@ -107,8 +107,8 @@ export const gitApi = {
   previewRebase: (path: string, base: string, todo: RebaseTodoItem[]) => post<RebasePreview>('/rebase/preview', { path, base, todo }),
   startRebase: (path: string, base: string, todo: RebaseTodoItem[]) => post<RebaseStartResponse>('/rebase/start', { path, base, todo }),
   recoverRebase: (path: string, payload: { backupRef: string; expectedHead: string; previousBranch?: string | null }) => post<RebaseRecoverResponse>('/rebase/recover', { path, ...payload }),
-  continueOperation: (path: string) => post<ActionResponse>('/sequence/continue', { path }),
-  skipOperation: (path: string) => post<ActionResponse>('/sequence/skip', { path }),
+  continueOperation: (path: string) => post<ActionResponse & { rebaseCompleted?: RebaseCompletion }>('/sequence/continue', { path }),
+  skipOperation: (path: string) => post<ActionResponse & { rebaseCompleted?: RebaseCompletion }>('/sequence/skip', { path }),
   abortOperation: (path: string) => post<ActionResponse>('/sequence/abort', { path }),
   cherryPick: (path: string, hash: string) => post<ActionResponse>('/commits/cherry-pick', { path, hash }),
   revert: (path: string, hash: string) => post<ActionResponse>('/commits/revert', { path, hash }),

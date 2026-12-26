@@ -6,7 +6,7 @@ import {
 import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type {
-  Commit, RebaseAction, RebaseCommitInfo, RebasePreview, RebaseRange, RebaseResultCommit,
+  Commit, RebaseAction, RebaseCommitInfo, RebaseCompletion, RebasePreview, RebaseRange, RebaseResultCommit,
   RebaseStartResponse, RebaseSummary, RebaseTodoItem,
 } from '../types';
 import { cn, relativeTime } from '../lib/format';
@@ -663,4 +663,72 @@ export function RebaseModal({ base, startHash, onClose }: { base?: string; start
   }
 
   return null;
+}
+
+// Shown when an interactive rebase that went through the operation banner
+// (conflict continue/skip) finishes, so its backup ref stays reachable.
+export function RebaseRecoveryModal({ completion, onClose }: { completion: RebaseCompletion; onClose: () => void }) {
+  const { repo, refresh, toast } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [confirmRecover, setConfirmRecover] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  async function handleRecover() {
+    setBusy(true);
+    setError(null);
+    try {
+      await gitApi.recoverRebase(repo.path, {
+        backupRef: completion.backupRef,
+        expectedHead: completion.head,
+        previousBranch: completion.previousBranch,
+      });
+      await refresh();
+      toast('已恢复到变基前的版本 ' + completion.oldShort, 'success');
+      onClose();
+    } catch (caught) {
+      setError(asError(caught));
+      setConfirmRecover(false);
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ModalShell title="变基完成" description="新的提交历史已经生效，原始 HEAD 仍可通过备份恢复。" icon={<CheckCircle2 size={19} />} onClose={() => { if (!busy) onClose(); }} size="lg">
+      <div className="modal-form rebase-wizard rebase-done rebase-recovery">
+        <div className="rebase-done__head">
+          <span className="rebase-done__icon"><CheckCircle2 size={22} /></span>
+          <div>
+            <strong>{completion.short} 现在是 {completion.previousBranch ?? 'HEAD'} 的 HEAD</strong>
+            <span>变基前的 HEAD <code>{completion.oldShort}</code> 已备份，确认结果有误时可以恢复。</span>
+          </div>
+        </div>
+        <div className="modal-info">
+          <ShieldCheck size={16} aria-hidden="true" />
+          <span>备份引用 <code>{completion.backupRef}</code>。恢复会把 {completion.previousBranch ?? 'HEAD'} 移回 <code>{completion.oldShort}</code>，并丢弃本次变基产生的新历史。</span>
+        </div>
+        {confirmRecover ? (
+          <div className="inline-warning">
+            <AlertTriangle size={16} aria-hidden="true" />
+            <span>恢复会丢弃本次变基产生的新历史。此操作只应在确认变基结果不符合预期时使用。</span>
+          </div>
+        ) : null}
+        <ErrorNotice error={error} />
+        <div className="modal__actions">
+          {confirmRecover ? (
+            <>
+              <button type="button" className="btn btn--ghost" onClick={() => setConfirmRecover(false)} disabled={busy}>取消恢复</button>
+              <button type="button" className="btn btn--danger" onClick={() => { void handleRecover(); }} disabled={busy}>{busy ? '恢复中…' : '确认恢复'}</button>
+            </>
+          ) : (
+            <>
+              <button type="button" className="btn btn--ghost" onClick={() => setConfirmRecover(true)} disabled={busy}><Undo2 size={15} />恢复变基前状态</button>
+              <button type="button" className="btn btn--primary" onClick={onClose} disabled={busy}>完成</button>
+            </>
+          )}
+        </div>
+      </div>
+    </ModalShell>
+  );
 }

@@ -281,6 +281,53 @@ function parseRebaseTodoLine(line) {
   return { action: match[1].toLowerCase(), hash: match[2], subject: (match[3] || '').trim() };
 }
 
+const REBASE_SQUASH_FIXUP_ACTIONS = new Set(['squash', 's', 'fixup', 'f']);
+
+function rebaseTodoLineAction(line) {
+  const text = String(line || '').trim();
+  if (!text || text.startsWith('#')) return null;
+  return text.split(/\s+/)[0].toLowerCase();
+}
+
+function rebaseTodoNextEffectiveAction(text) {
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const action = rebaseTodoLineAction(line);
+    if (!action) continue;
+    // drop has no effect on HEAD; the next effective command may still squash
+    // into whatever HEAD is after skipping the current leader.
+    if (action === 'drop' || action === 'd') continue;
+    return action;
+  }
+  return null;
+}
+
+function rebaseTodoLastAction(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const action = rebaseTodoLineAction(lines[i]);
+    if (action) return action;
+  }
+  return null;
+}
+
+// Skipping a pick/reword leader while the next todo is squash/fixup makes
+// `git rebase --skip` fold those commits into whatever HEAD happens to be
+// (the previous kept commit, or even the rebase base). Refuse that skip.
+async function assertRebaseSkipSafe(repo) {
+  const gitDir = await getGitDir(repo);
+  const mergeDir = path.join(gitDir, 'rebase-merge');
+  let todoText;
+  try { todoText = await fs.readFile(path.join(mergeDir, 'git-rebase-todo'), 'utf8'); } catch { return; }
+  const nextAction = rebaseTodoNextEffectiveAction(todoText);
+  if (!REBASE_SQUASH_FIXUP_ACTIONS.has(nextAction || '')) return;
+  const currentAction = rebaseTodoLastAction(await readTextOrEmpty(path.join(mergeDir, 'done')));
+  // Skipping a conflicted squash/fixup member is fine: the next member still
+  // squashes into the same group leader. Only a pick/reword (or unknown) stop
+  // would orphan the following squash/fixup commands.
+  if (REBASE_SQUASH_FIXUP_ACTIONS.has(currentAction || '')) return;
+  throw new GitrailError('当前提交是 squash/fixup 组的组长，不能直接跳过：跳过它会把后续的 squash/fixup 提交静默并入更早的提交（可能改写范围外的基准）。请先继续完成当前步骤，或中止后重新编辑待办列表。', { status: 409, code: 'SKIP_WOULD_FOLD_FOLLOWING_COMMITS', detail: 'current todo action: ' + (currentAction || '(unknown)') + '; next todo action: ' + nextAction });
+}
+
 async function readRebaseProgress(dir) {
   const mergeDir = path.join(dir, 'rebase-merge');
   const [msgnumText, endText, doneText, todoText, stoppedText, origHeadText] = await Promise.all([
@@ -971,6 +1018,30 @@ async function cleanupInteractiveRebaseState(repo) {
   try { const gitDir = await getGitDir(repo); await fs.rm(rebaseStateDir(gitDir), { recursive: true, force: true }); } catch { /* state cleanup is best effort */ }
 }
 
+async function readRebaseRecord(gitDir) {
+  try { return JSON.parse(await fs.readFile(path.join(rebaseStateDir(gitDir), 'state.json'), 'utf8')); } catch { return null; }
+}
+
+async function completedInteractiveRebase(repo, state) {
+  try {
+    if (!state || state.type !== 'rebase' || !state.interactive) return null;
+    const gitDir = await getGitDir(repo);
+    const record = await readRebaseRecord(gitDir);
+    if (!record || typeof record.backupRef !== 'string' || !record.originalHead) return null;
+    const headRes = await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    const head = headRes.ok ? headRes.stdout.trim() : '';
+    if (!head) return null;
+    return {
+      backupRef: record.backupRef,
+      head,
+      short: head.slice(0, 7),
+      oldHead: record.originalHead,
+      oldShort: String(record.originalHead).slice(0, 7),
+      previousBranch: record.branch ?? null,
+    };
+  } catch { return null; }
+}
+
 async function restoreInterruptedRebase(repo, snapshot) {
   try {
     const headNow = (await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD'])).stdout.trim();
@@ -1170,11 +1241,15 @@ export async function continueOperation(repo) {
   if (Object.keys(rebaseEnv).length > 0) options.env = rebaseEnv;
   const r = await runGit(repo, args, options);
   if (r.ok) {
+    let rebaseCompleted = null;
     if (state.type === 'rebase') {
       const left = await getOperationState(repo);
-      if (!left) await cleanupInteractiveRebaseState(repo);
+      if (!left) {
+        rebaseCompleted = await completedInteractiveRebase(repo, state);
+        await cleanupInteractiveRebaseState(repo);
+      }
     }
-    return { output: cleanOutput(r) };
+    return rebaseCompleted ? { output: cleanOutput(r), rebaseCompleted } : { output: cleanOutput(r) };
   }
   const after = await getOperationState(repo);
   if (after) {
@@ -1192,7 +1267,10 @@ export async function skipOperation(repo) {
   const state = await getOperationState(repo);
   if (!state) throw new GitrailError('当前没有进行中的操作。', { code: 'NO_OPERATION' });
   let args;
-  if (state.type === 'rebase') args = ['rebase', '--skip'];
+  if (state.type === 'rebase') {
+    await assertRebaseSkipSafe(repo);
+    args = ['rebase', '--skip'];
+  }
   else if (state.type === 'cherry-pick') args = ['cherry-pick', '--skip'];
   else if (state.type === 'revert') args = ['revert', '--skip'];
   else throw new GitrailError('当前操作不支持跳过提交，请继续或中止。', { code: 'UNSUPPORTED_OPERATION' });
@@ -1201,11 +1279,15 @@ export async function skipOperation(repo) {
   if (Object.keys(rebaseEnv).length > 0) options.env = rebaseEnv;
   const r = await runGit(repo, args, options);
   if (r.ok) {
+    let rebaseCompleted = null;
     if (state.type === 'rebase') {
       const left = await getOperationState(repo);
-      if (!left) await cleanupInteractiveRebaseState(repo);
+      if (!left) {
+        rebaseCompleted = await completedInteractiveRebase(repo, state);
+        await cleanupInteractiveRebaseState(repo);
+      }
     }
-    return { output: cleanOutput(r) };
+    return rebaseCompleted ? { output: cleanOutput(r), rebaseCompleted } : { output: cleanOutput(r) };
   }
   const after = await getOperationState(repo);
   if (after) {

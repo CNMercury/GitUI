@@ -434,3 +434,11 @@ export interface RebaseStartResponse {
   result: RebaseResultCommit[];
 }
 export interface RebaseRecoverResponse { ok: true; head: string; short: string; recovered: boolean; }
+export interface RebaseCompletion {
+  backupRef: string;
+  head: string;
+  short: string;
+  oldHead: string;
+  oldShort: string;
+  previousBranch: string | null;
+}

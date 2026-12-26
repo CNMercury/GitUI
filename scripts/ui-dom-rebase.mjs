@@ -345,12 +345,18 @@ try {
     await waitFor(async () => (await repoInfo(repo)).operation === null, 20000, 'skip finished');
     eq((await logSubjects(repo)).join('|'), 'base: change shared file|C: add extra|D: add last', 'conflicted B skipped and dropped A removed');
     await waitFor(() => !document.querySelector('.op-banner'), 5000, 'banner gone after skip');
+    await waitFor(() => Boolean(document.querySelector('dialog[open] .rebase-recovery')), 10000, 'skip completion recovery dialog');
+    ok(document.querySelector('dialog[open] .rebase-recovery').textContent.includes('恢复变基前状态'), 'skip completion exposes the backup restore action');
+    byText('dialog[open] button', '完成').click();
+    await waitFor(() => !document.querySelector('dialog[open]'), 3000, 'skip completion dialog closed');
     console.log('  conflict skip passed, checks=' + checks);
   }
 
   console.log('7 · conflict resolve + continue through operation banner');
   {
     const repo = makeConflictRepo('conflict-continue');
+    const originalHead = git(repo, ['rev-parse', 'HEAD']);
+    const originalLog = await logSubjects(repo);
     await setupConflictTodo(repo, { rewordC: true });
     await waitFor(() => Boolean(document.querySelector('.conflict-banner__actions button')), 15000, 'conflict action banner');
     const theirs = byText('.conflict-banner__actions button', '采用传入版本');
@@ -367,7 +373,69 @@ try {
     eq((await logSubjects(repo)).join('|'), 'base: change shared file|B: beta change|C: add extra reworded after conflict|D: add last');
     eq(fs.readFileSync(path.join(repo, 'shared.txt'), 'utf8').replace(/\r\n/g, '\n'), 'beta\n');
     await waitFor(() => !document.querySelector('.op-banner'), 5000, 'banner gone after continue');
+    await waitFor(() => Boolean(document.querySelector('dialog[open] .rebase-recovery')), 10000, 'continue completion recovery dialog');
+    ok(document.querySelector('dialog[open] .rebase-recovery').textContent.includes('恢复变基前状态'), 'continue completion exposes the backup restore action');
+    byText('dialog[open] button', '恢复变基前状态').click();
+    await waitFor(() => Boolean(byText('dialog[open] button', '确认恢复')), 3000, 'completion recover confirmation');
+    ok(document.querySelector('dialog[open] .rebase-recovery').textContent.includes('丢弃本次变基产生的新历史'), 'completion recovery warns about discarding new history');
+    byText('dialog[open] button', '确认恢复').click();
+    await waitFor(() => !document.querySelector('dialog[open]'), 10000, 'completion recovery closed');
+    await waitFor(async () => (await repoInfo(repo)).head.hash === originalHead, 15000, 'completion recovery restored original head');
+    eq(git(repo, ['rev-parse', 'HEAD']), originalHead, 'backup from continue completion restores HEAD');
+    eq((await logSubjects(repo)).join('|'), originalLog.join('|'), 'backup from continue completion restores original history');
     console.log('  conflict continue passed, checks=' + checks);
+  }
+
+  console.log('8 · skip guard rejects skipping a squash/fixup group leader');
+  {
+    const repo = makeConflictRepo('conflict-skip-guard');
+    const originalHead = git(repo, ['rev-parse', 'HEAD']);
+    const originalLog = await logSubjects(repo);
+    await openApp(repo, 5);
+    await openRebaseFromHeader();
+    await chooseStartingCommit('A: alpha change');
+    await waitFor(() => todoRows().length === 4, 10000, 'guard todo rows');
+    const bRow = rowBySubject('B: beta change');
+    bRow.querySelector('button[aria-label^="上移 "]').click();
+    await waitFor(() => todoSubjects()[0] === 'B: beta change', 3000, 'guard B moved before A');
+    const aRow = rowBySubject('A: alpha change');
+    setNativeValue(aRow.querySelector('select.rebase-todo-row__action'), 'drop');
+    await waitFor(() => aRow.getAttribute('data-rebase-action') === 'drop', 3000, 'guard A set to drop');
+    const cRow = rowBySubject('C: add extra');
+    setNativeValue(cRow.querySelector('select.rebase-todo-row__action'), 'squash');
+    await waitFor(() => cRow.getAttribute('data-rebase-action') === 'squash', 3000, 'guard C set to squash');
+    await previewAndStart();
+    eq(resultSubjects().join('|'), 'B: beta change|D: add last', 'guard preview folds C into the leader B');
+    byText('dialog[open] button', '开始变基').click();
+    await waitFor(() => Boolean(document.querySelector('.changes-page')), 30000, 'guard conflict navigates to changes');
+    await waitFor(() => Boolean(document.querySelector('.op-banner')), 10000, 'guard operation banner');
+    const before = await repoInfo(repo);
+    eq(before.operation?.type, 'rebase', 'guard case is paused in rebase');
+    ok(before.operation?.interactive, 'guard case is an interactive rebase');
+    eq(before.operation?.current?.action, 'pick', 'guard stops on the pick leader');
+    const pausedHead = before.head.hash;
+    byText('.op-banner__actions button', '跳过此提交').click();
+    await waitFor(() => Boolean(document.querySelector('dialog[open]')), 3000, 'guard skip confirm dialog');
+    document.querySelector('dialog[open] .modal__actions .btn--danger').click();
+    await waitFor(() => { const d = document.querySelector('dialog[open]'); return Boolean(d) && (d.textContent || '').includes('不能直接跳过'); }, 10000, 'guard skip rejection message');
+    ok(document.querySelector('dialog[open]').textContent.includes('squash/fixup'), 'guard rejection explains the squash/fixup group');
+    const after = await repoInfo(repo);
+    eq(after.operation?.type, 'rebase', 'rejected skip keeps the rebase in progress');
+    ok(after.operation?.interactive, 'rejected skip keeps the interactive state');
+    eq(after.operation?.current?.action, 'pick', 'rejected skip keeps the stopped leader');
+    eq(after.head.hash, pausedHead, 'rejected skip does not move HEAD');
+    eq(git(repo, ['rev-parse', 'refs/heads/main']), originalHead, 'rejected skip leaves the branch pointer untouched');
+    const cancelButton = Array.from(document.querySelectorAll('dialog[open] .modal__actions button')).find((button) => (button.textContent || '').includes('取消'));
+    ok(cancelButton, 'guard dialog has a cancel action');
+    cancelButton.click();
+    await waitFor(() => !document.querySelector('dialog[open]'), 3000, 'guard dialog closed');
+    byText('.op-banner__actions button', '中止').click();
+    await waitFor(() => Boolean(document.querySelector('dialog[open]')), 3000, 'guard abort confirmation');
+    document.querySelector('dialog[open] .modal__actions .btn--danger').click();
+    await waitFor(async () => (await repoInfo(repo)).operation === null, 20000, 'guard abort finished');
+    eq(git(repo, ['rev-parse', 'HEAD']), originalHead, 'guard abort restores original HEAD');
+    eq((await logSubjects(repo)).join('|'), originalLog.join('|'), 'guard abort restores original history');
+    console.log('  skip group-leader guard passed, checks=' + checks);
   }
 
   eq(pageErrors.length, 0, 'no captured page errors: ' + pageErrors.slice(0, 4).join(' | '));

@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react';
-import type { CommitTarget, PageId, RecentRepo, RepoInfo, RollbackReceipt, ToastTone } from '../types';
+import type { CommitTarget, PageId, RebaseCompletion, RecentRepo, RepoInfo, RollbackReceipt, ToastTone } from '../types';
 
 export interface ConfirmOptions {
   title: string;
@@ -18,7 +18,8 @@ export type ModalSpec =
   | { type: 'tag-create'; target?: string; targetLabel?: string; initialName?: string }
   | { type: 'stash-create' }
   | { type: 'rename-branch'; oldName: string }
-  | { type: 'rebase'; base?: string; startHash?: string };
+  | { type: 'rebase'; base?: string; startHash?: string }
+  | { type: 'rebase-complete'; completion: RebaseCompletion };
 
 export interface AppContextValue {
   repo: RepoInfo;

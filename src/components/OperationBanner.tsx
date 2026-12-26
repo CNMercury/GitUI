@@ -38,9 +38,10 @@ export function OperationBanner() {
     if (!state) return;
     setBusy(true);
     try {
-      await gitApi.continueOperation(repo.path);
+      const result = await gitApi.continueOperation(repo.path);
       toast(COMPLETE_LABEL[state.type] || '操作已完成', 'success');
       await refresh();
+      if (result.rebaseCompleted) openModal({ type: 'rebase-complete', completion: result.rebaseCompleted });
     } catch (error) {
       toast(error instanceof Error ? error.message : '继续操作失败', 'error');
       await refresh();
@@ -72,9 +73,14 @@ export function OperationBanner() {
       tone: 'danger',
       confirmLabel: '跳过此提交',
       action: async () => {
-        await gitApi.skipOperation(repo.path);
+        const result = await gitApi.skipOperation(repo.path);
         toast('已跳过当前提交', 'info');
         await refresh();
+        if (result.rebaseCompleted) {
+          const completion = result.rebaseCompleted;
+          // ConfirmModal closes the current modal right after this action resolves.
+          window.setTimeout(() => openModal({ type: 'rebase-complete', completion }), 0);
+        }
       },
     });
   }
