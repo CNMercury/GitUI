@@ -443,6 +443,10 @@ console.log('7 · full-refs search, file history and blame (100+ commits)');
   ok((await g.getHistory(repo, { limit: 300 })).commits.some((commit) => commit.hash === archiveCommit), 'all history includes custom-ref commits');
   ok(!(await g.getHistory(repo, { limit: 300, scope: 'current' })).commits.some((commit) => commit.hash === archiveCommit), 'current history excludes custom-ref commits');
   eq((await g.searchRepository(repo, { q: 'W4 自定义引用唯一提交', scope: 'current' })).total, 0, 'current search excludes custom-ref-only commits');
+  const internalCommit = (await g.gitOrThrow(repo, ['commit-tree', archiveTree, '-p', archiveCommit, '-m', 'W4 内部备份隐藏提交'])).stdout.trim();
+  await g.gitOrThrow(repo, ['update-ref', 'refs/gitrail/backups/w4-hidden', internalCommit]);
+  eq((await g.searchRepository(repo, { q: 'W4 内部备份隐藏提交' })).total, 0, 'internal backup refs do not pollute search');
+  ok(!(await g.getHistory(repo, { limit: 300 })).commits.some((commit) => commit.hash === internalCommit), 'internal backup refs do not pollute timeline history');
 
   const stylesHistory = await g.getFileHistory(repo, 'src/styles.css', { limit: 100 });
   ok(stylesHistory.total >= 5, 'file history returns all commits touching the file');

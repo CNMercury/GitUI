@@ -310,8 +310,11 @@ async function freePort() {
   await new Promise((resolve) => server.close(resolve));
   return port;
 }
+let httpSessionToken = '';
 async function api(base, method, pathname, body) {
-  const response = await fetch(base + pathname, { method, headers: { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const headers = { 'Content-Type': 'application/json' };
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS' && httpSessionToken) headers['X-Gitrail-Token'] = httpSessionToken;
+  const response = await fetch(base + pathname, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: response.status, data: await response.json() };
 }
 async function pollTask(base, id, timeout = 30000) {
@@ -333,6 +336,7 @@ try {
   });
   let serverLog = ''; serverProcess.stdout.on('data', (chunk) => { serverLog += chunk; }); serverProcess.stderr.on('data', (chunk) => { serverLog += chunk; });
   await waitUntil(async () => { try { return (await fetch(base + '/api/health')).ok; } catch { return false; } }, 20000, 'test server health');
+  httpSessionToken = (await (await fetch(base + '/api/bootstrap')).json()).sessionToken || '';
   const repo = fresh('http-api-repo');
   const info = await api(base, 'GET', '/api/repo?path=' + encodeURIComponent(repo));
   eq(info.status, 200, 'repo endpoint works');

@@ -10,6 +10,13 @@ const BASE = process.env.UI_TEST_BASE || 'http://127.0.0.1:4173';
 const SANDBOX = path.join(ROOT, '.ui-sandbox', 'w3-ui');
 const repoPath = path.join(SANDBOX, 'repo');
 const realFetch = globalThis.fetch.bind(globalThis);
+let uiSessionToken = null;
+async function authHeaders() {
+  if (uiSessionToken === null) {
+    try { const response = await realFetch(BASE + '/api/bootstrap'); uiSessionToken = response.ok ? ((await response.json()).sessionToken || '') : ''; } catch { uiSessionToken = ''; }
+  }
+  return uiSessionToken ? { 'X-Gitrail-Token': uiSessionToken } : {};
+}
 let checks = 0;
 function ok(value, message) { assert.ok(value, message); checks += 1; }
 function equal(actual, expected, message) { assert.equal(actual, expected, message); checks += 1; }
@@ -20,7 +27,7 @@ async function waitFor(predicate, timeout = 30000, label = '') {
   throw new Error('waitFor timeout: ' + label);
 }
 async function apiGet(endpoint) { const response = await realFetch(BASE + '/api' + endpoint); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'API GET failed'); return data; }
-async function apiPost(endpoint, body) { const response = await realFetch(BASE + '/api' + endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const data = await response.json(); return { status: response.status, data }; }
+async function apiPost(endpoint, body) { const response = await realFetch(BASE + '/api' + endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(await authHeaders()) }, body: JSON.stringify(body) }); const data = await response.json(); return { status: response.status, data }; }
 const enc = encodeURIComponent(repoPath);
 async function repoInfo() { return (await apiGet('/repo?path=' + enc)).repo; }
 async function statusInfo() { return apiGet('/status?path=' + enc); }
@@ -148,7 +155,9 @@ try {
   const delLine4 = changeCheckbox('del', 'line 4');
   const addLine4 = changeCheckbox('add', 'line 4 enhanced');
   ok(delLine4 && addLine4, 'line 4 deletion and addition each have a selection checkbox');
-  delLine4.click(); addLine4.click();
+  delLine4.click();
+  await waitFor(() => document.querySelector('.hunk-selection-bar__copy strong').textContent.includes('1 行已选'), 3000, 'line 4 deletion selected');
+  changeCheckbox('add', 'line 4 enhanced').click();
   await waitFor(() => document.querySelector('.hunk-selection-bar__copy strong').textContent.includes('2 行已选'), 3000, 'two lines selected');
   ok(document.querySelector('.hunk-selection-bar__copy').textContent.includes('涉及 1 个差异块'), 'selection summary names one hunk');
   const discardSelected = Array.from(document.querySelectorAll('.hunk-selection-bar__actions button')).find((button) => button.textContent.includes('丢弃所选'));
@@ -166,7 +175,11 @@ try {
 
   // Stage just the remaining line pair, then undo that stage with the hunk action.
   await waitFor(() => Boolean(changeCheckbox('del', 'line 6')) && Boolean(changeCheckbox('add', 'line 6 enhanced')), 10000, 'remaining line checkboxes re-rendered');
-  changeCheckbox('del', 'line 6').click(); changeCheckbox('add', 'line 6 enhanced').click();
+  // W6 auto-refresh is debounced; let a pending watcher refresh settle before selecting lines.
+  await sleep(700);
+  changeCheckbox('del', 'line 6').click();
+  await waitFor(() => document.querySelector('.hunk-selection-bar__copy strong').textContent.includes('1 行已选'), 3000, 'line 6 deletion selected');
+  changeCheckbox('add', 'line 6 enhanced').click();
   await waitFor(() => document.querySelector('.hunk-selection-bar__copy strong').textContent.includes('2 行已选'), 3000, 'remaining lines selected');
   const stageSelected = Array.from(document.querySelectorAll('.hunk-selection-bar__actions button')).find((button) => button.textContent.includes('暂存所选'));
   ok(stageSelected && !stageSelected.disabled, 'stage selected is enabled');
@@ -386,5 +399,5 @@ try {
   console.error('CAPTURED ERRORS', errors.slice(0, 8));
   process.exitCode = 1;
 } finally {
-  try { await realFetch(BASE + '/api/repos/forget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: repoPath }) }); } catch {}
+  try { await realFetch(BASE + '/api/repos/forget', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(await authHeaders()) }, body: JSON.stringify({ path: repoPath }) }); } catch {}
 }

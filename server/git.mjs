@@ -768,7 +768,7 @@ export async function getHistory(repo, options = {}) {
   let revArgs;
   if (scope === 'current') revArgs = ['HEAD'];
   else {
-    revArgs = ['--all'];
+    revArgs = ['--exclude=refs/gitrail/*', '--all'];
     if (headPresent) revArgs.push('HEAD');
   }
   const countRes = await runGit(repo, ['rev-list', '--count', ...revArgs]);
@@ -856,7 +856,7 @@ export async function searchRepository(repo, options = {}) {
   let revArgs;
   if (scope === 'current') revArgs = ['HEAD'];
   else {
-    revArgs = ['--all'];
+    revArgs = ['--exclude=refs/gitrail/*', '--all'];
     if (headPresent) revArgs.push('HEAD');
   }
   const logRes = await runGit(repo, ['log', '--date-order', '--encoding=UTF-8', '--format=' + SEARCH_LOG_FORMAT, '--name-only', '-z', ...revArgs], { maxBuffer: 256 * 1024 * 1024, timeout: 60000 });
@@ -954,7 +954,7 @@ export async function getFileHistory(repo, file, options = {}) {
     const aliases = [rel];
     const knownAliases = new Set([rel]);
     for (let index = 0; index < aliases.length && index < 32; index += 1) {
-      const renameArgs = ['log', '--all'];
+      const renameArgs = ['log', '--exclude=refs/gitrail/*', '--all'];
       if (headPresent) renameArgs.push('HEAD');
       renameArgs.push('--follow', '--diff-filter=R', '--name-status', '-z', '--format=%x1e%H', '--', aliases[index]);
       const renames = await runGit(repo, renameArgs, { maxBuffer: 64 * 1024 * 1024, timeout: 60000, env: logEnv });
@@ -964,7 +964,7 @@ export async function getFileHistory(repo, file, options = {}) {
         if (oldPath && !knownAliases.has(oldPath)) { knownAliases.add(oldPath); aliases.push(oldPath); }
       }
     }
-    const args = ['log', '--date-order', '--encoding=UTF-8', '--format=' + HISTORY_FORMAT, '--all'];
+    const args = ['log', '--date-order', '--encoding=UTF-8', '--format=' + HISTORY_FORMAT, '--exclude=refs/gitrail/*', '--all'];
     if (headPresent) args.push('HEAD');
     args.push('--', ...aliases);
     const r = await runGit(repo, args, { maxBuffer: 128 * 1024 * 1024, timeout: 60000, env: logEnv });
@@ -975,7 +975,7 @@ export async function getFileHistory(repo, file, options = {}) {
     if (follow) args.push('--follow');
     args.push('--format=' + HISTORY_FORMAT);
     if (all) {
-      args.push('--all');
+      args.push('--exclude=refs/gitrail/*', '--all');
       if (headPresent) args.push('HEAD');
     } else args.push(rev);
     args.push('--', rel);

@@ -23,6 +23,13 @@ fs.cpSync(path.join(ROOT, 'demo-repo'), repoTwo, { recursive: true });
 const html = fs.readFileSync(path.join(ROOT, 'dist', 'index.html'), 'utf8');
 const jsName = html.match(/src="\/assets\/([^"]+\.js)"/)[1];
 const realFetch = globalThis.fetch.bind(globalThis);
+let uiSessionToken = null;
+async function authHeaders() {
+  if (uiSessionToken === null) {
+    try { const response = await realFetch(BASE + '/api/bootstrap'); uiSessionToken = response.ok ? ((await response.json()).sessionToken || '') : ''; } catch { uiSessionToken = ''; }
+  }
+  return uiSessionToken ? { 'X-Gitrail-Token': uiSessionToken } : {};
+}
 const errors = [];
 let window = null;
 let document = null;
@@ -30,7 +37,7 @@ let bootCount = 0;
 
 function apiUrl(endpoint) { return BASE + (endpoint.startsWith('/api') ? endpoint : '/api' + endpoint); }
 async function apiGet(endpoint) { const response = await realFetch(apiUrl(endpoint)); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'API GET failed'); return data; }
-async function apiPost(endpoint, body) { const response = await realFetch(apiUrl(endpoint), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const data = await response.json(); return { status: response.status, data }; }
+async function apiPost(endpoint, body) { const response = await realFetch(apiUrl(endpoint), { method: 'POST', headers: { 'Content-Type': 'application/json', ...(await authHeaders()) }, body: JSON.stringify(body) }); const data = await response.json(); return { status: response.status, data }; }
 async function repoInfo(p = repoPath) { return (await apiGet('/repo?path=' + encodeURIComponent(p))).repo; }
 async function statusInfo(p = repoPath) { return apiGet('/status?path=' + encodeURIComponent(p)); }
 function statusSignature(info) { return info.files.map((file) => file.code + ':' + file.path).sort().join('|'); }
@@ -215,5 +222,5 @@ try {
   console.error('CAPTURED ERRORS', errors.slice(0, 8));
   process.exitCode = 1;
 } finally {
-  for (const p of [repoPath, repoTwo]) { try { await realFetch(BASE + '/api/repos/forget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) }); } catch {} }
+  for (const p of [repoPath, repoTwo]) { try { await realFetch(BASE + '/api/repos/forget', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(await authHeaders()) }, body: JSON.stringify({ path: p }) }); } catch {} }
 }
