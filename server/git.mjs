@@ -870,12 +870,24 @@ export async function rollbackTo(repo, targetRev, mode = 'mixed') {
   // Persist the receipt outside the browser so the recovery centre can find the
   // staging snapshot and the auto stash after a refresh, a repo switch or a
   // dismissed banner. Rollback already succeeded: a metadata write failure must
-  // not turn it into an error, because the banner receipt still works.
+  // not turn it into an error, because the banner receipt still works. It must
+  // not be silent either: the caller surfaces metadataWarning in the banner and
+  // the operation stays reversible through the receipt-based legacy undo.
+  let metadataPersisted = false;
+  let metadataWarning = null;
   try {
     const gitDir = await getGitDir(repo);
-    await rememberBackup(gitDir, receipt);
-  } catch { /* best effort; the backup ref itself is still available */ }
-  return receipt;
+    const stored = await rememberBackup(gitDir, receipt);
+    metadataPersisted = Boolean(stored);
+    if (!stored) {
+      metadataWarning = '回退已成功，但恢复元数据未能保存；关闭提示条后恢复中心可能无法完整恢复。请先用此提示条撤销，或到“储藏”页手动处理。';
+      console.warn('[gitrail] recovery metadata write returned no record');
+    }
+  } catch (error) {
+    metadataWarning = '回退已成功，但恢复元数据未能保存；关闭提示条后恢复中心可能无法完整恢复。请先用此提示条撤销，或到“储藏”页手动处理。';
+    console.warn('[gitrail] recovery metadata write failed:', error?.message || error);
+  }
+  return { ...receipt, metadataPersisted, metadataWarning };
 }
 
 export async function undoRollback(repo, payload = {}) {
@@ -923,7 +935,7 @@ export async function undoRollback(repo, payload = {}) {
     }
   }
   await runGit(repo, ['update-ref', '-d', backupRef]);
-  try { await forgetBackup(await getGitDir(repo), backupRef); } catch { /* stale metadata is ignored by the recovery listing */ }
+  try { await forgetBackup(await getGitDir(repo), backupRef); } catch (error) { console.warn('[gitrail] recovery metadata cleanup failed after undo:', error?.message || error); }
   return { head: oldHead, short: oldHead.slice(0, 7), restoredAutoStash: Boolean(autoStashRef) };
 }
 

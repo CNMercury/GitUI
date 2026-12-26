@@ -90,7 +90,8 @@ function RollbackModal({ target, onClose }: { target: CommitTarget; onClose: () 
       const result = await gitApi.rollback(repo.path, target.hash, mode);
       const { ok: _ok, ...receipt } = result;
       setRollbackReceipt(receipt);
-      toast('已回退到 ' + receipt.newShort, 'success');
+      if (receipt.metadataPersisted === false) toast(receipt.metadataWarning || '回退已成功，但恢复元数据未能保存；请保留提示条并用“撤销回退”处理。', 'error');
+      else toast('已回退到 ' + receipt.newShort, 'success');
       await refresh();
       closeModal();
       viewCommit(receipt.newHead);

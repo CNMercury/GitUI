@@ -302,4 +302,63 @@ console.log('6 · old receipt path still works when metadata is missing (legacy 
   eq((await g.getRepoInfo(repo)).counts.staged, 1, 'legacy receipt still restores staged change');
 }
 
+console.log('7 · hard restore rejects ignored local files that reset --hard would overwrite');
+{
+  const repo = await fresh('ignored-guard', true);
+  const gitignorePath = path.join(repo, '.gitignore');
+  const originalIgnore = fs.readFileSync(gitignorePath, 'utf8');
+  write(repo, '.gitignore', originalIgnore + (originalIgnore.endsWith('\n') ? '' : '\n') + 'secret.env\n');
+  await g.gitOrThrow(repo, ['add', '.gitignore']);
+  await g.gitOrThrow(repo, ['commit', '-m', 'target ignores secret.env']);
+  const target = (await g.gitOrThrow(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+
+  write(repo, '.gitignore', originalIgnore);
+  write(repo, 'secret.env', 'TRACKED VERSION\n');
+  await g.gitOrThrow(repo, ['add', '-A']);
+  await g.gitOrThrow(repo, ['commit', '-m', 'oldHead tracks secret.env']);
+  const oldHead = (await g.gitOrThrow(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+
+  const receipt = await g.rollbackTo(repo, target, 'hard');
+  eq(receipt.newHead, target);
+  write(repo, 'secret.env', 'LOCAL IGNORED DATA\n');
+  eq((await g.getStatus(repo)).files.length, 0, 'ignored local file is invisible to git status');
+  let overview = await recovery.getRecoveryOverview(repo);
+  ok(!overview.backups[0].canRestore, 'ignored local file blocks hard restore in overview');
+  ok(overview.backups[0].blockers.some((item) => item.code === 'IGNORED_WORKTREE_OVERWRITE'), 'ignored overwrite blocker is listed');
+  const blocked = await expectReject(recovery.restoreBackup(repo, receipt.backupRef), 'IGNORED_WORKTREE_OVERWRITE');
+  eq(blocked.status, 409);
+  eq((await g.getRepoInfo(repo)).head.hash, target, 'HEAD is untouched when ignored local file is in the way');
+  eq(fs.readFileSync(path.join(repo, 'secret.env'), 'utf8'), 'LOCAL IGNORED DATA\n', 'ignored local file content is untouched');
+  fs.rmSync(path.join(repo, 'secret.env'));
+  write(repo, 'unrelated.local', 'KEEP UNRELATED\n');
+  overview = await recovery.getRecoveryOverview(repo);
+  ok(overview.backups[0].canRestore, 'non-overlapping ignored file does not block hard restore');
+  const restored = await recovery.restoreBackup(repo, receipt.backupRef);
+  eq(restored.head, oldHead, 'hard restore succeeds after the ignored file is removed');
+  eq(fs.readFileSync(path.join(repo, 'secret.env'), 'utf8'), 'TRACKED VERSION\n', 'restored file is the tracked oldHead version');
+  eq(fs.readFileSync(path.join(repo, 'unrelated.local'), 'utf8'), 'KEEP UNRELATED\n', 'unrelated ignored local file survives hard restore');
+}
+
+console.log('8 · metadata write failure is surfaced to the caller and does not hide rollback success');
+{
+  const repo = await fresh('metadata-warning');
+  const target = await targetHash(repo);
+  const gitDir = await g.getGitDir(repo);
+  const blockedPath = path.join(gitDir, 'gitrail');
+  fs.rmSync(blockedPath, { recursive: true, force: true });
+  fs.writeFileSync(blockedPath, 'not a directory\n', 'utf8');
+  const receipt = await g.rollbackTo(repo, target, 'mixed');
+  eq(receipt.metadataPersisted, false, 'receipt reports metadata persistence failure');
+  ok(typeof receipt.metadataWarning === 'string' && receipt.metadataWarning.includes('未能保存'), 'receipt carries a user-facing metadata warning');
+  const overview = await recovery.getRecoveryOverview(repo);
+  ok(!overview.backups[0].hasMetadata, 'backup falls back to metadata-less listing');
+  ok(!overview.backups[0].canRestore, 'metadata-less backup refuses automatic restore');
+  ok(overview.backups[0].blockers.some((item) => item.code === 'BACKUP_METADATA_MISSING'), 'metadata missing blocker is explicit');
+  const legacy = await recovery.restoreRollback(repo, {
+    backupRef: receipt.backupRef, expectedHead: receipt.newHead, previousBranch: receipt.previousBranch,
+    mode: receipt.mode, indexTree: receipt.oldIndexTree, autoStash: receipt.autoStash, autoStashRef: receipt.autoStashRef,
+  });
+  eq(legacy.head, receipt.oldHead, 'receipt-based legacy undo still works after metadata write failure');
+}
+
 console.log('RECOVERY_BACKEND_OK checks=' + checks);

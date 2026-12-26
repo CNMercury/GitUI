@@ -210,7 +210,8 @@ export function RecoveryPage() {
     setPending('restore:' + backup.ref);
     try {
       const result = await recoveryApi.restoreBackup(repo.path, backup.ref);
-      toast(result.restoredAutoStash ? '已恢复备份：原 HEAD、暂存区与未提交更改都已回来' : '已恢复备份：原 HEAD 与暂存区已还原', 'success');
+      const warnings = result.warnings ?? [];
+      toast((result.restoredAutoStash ? '已恢复备份：原 HEAD、暂存区与未提交更改都已回来' : '已恢复备份：原 HEAD 与暂存区已还原') + (warnings.length > 0 ? ' ' + warnings.join(' ') : ''), warnings.length > 0 ? 'info' : 'success');
       if (rollbackReceipt?.backupRef === backup.ref) setRollbackReceipt(null);
       if (expandedBackup === backup.ref) setExpandedBackup(null);
       await reload();
@@ -233,8 +234,8 @@ export function RecoveryPage() {
       tone: 'danger',
       confirmLabel: '删除备份',
       action: async () => {
-        await recoveryApi.deleteBackup(repo.path, backup.ref);
-        toast('已删除回退备份', 'info');
+        const result = await recoveryApi.deleteBackup(repo.path, backup.ref);
+        toast(result.metadataCleanupWarning ? '已删除回退备份。' + result.metadataCleanupWarning : '已删除回退备份', 'info');
         if (rollbackReceipt?.backupRef === backup.ref) setRollbackReceipt(null);
         if (expandedBackup === backup.ref) setExpandedBackup(null);
         await reload();

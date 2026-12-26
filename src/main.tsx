@@ -11,6 +11,7 @@ import './styles/collections.css';
 import './styles/palette.css';
 import './styles/landing.css';
 import './styles/github.css';
+import './styles/recovery.css';
 import App from './App';
 
 createRoot(document.getElementById('root')!).render(<App />);

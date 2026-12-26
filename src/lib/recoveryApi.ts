@@ -108,18 +108,61 @@ export interface RecoveryRestoreResult {
   restoredIndex: boolean;
   mode: RecoveryMode;
   previousBranch: string | null;
+  warnings?: string[];
 }
 
-export interface RecoveryDeleteResult { ok: true; deleted: boolean; backupRef: string; keptAutoStashRef: string | null; }
+export interface RecoveryDeleteResult { ok: true; deleted: boolean; backupRef: string; keptAutoStashRef: string | null; metadataCleanupWarning?: string | null; }
+
+// Protected (W1+) servers require this per-process token on non-GET requests.
+// Servers without the gate don't expose one in /api/bootstrap; omitting the
+// header keeps the recovery API compatible with them.
+let sessionToken: string | null = null;
+let sessionTokenChecked = false;
+let sessionTokenRequest: Promise<string | null> | null = null;
+
+function rememberSessionToken(data: unknown) {
+  if (!data || typeof data !== 'object' || !('sessionToken' in data)) return;
+  const value = (data as { sessionToken?: unknown }).sessionToken;
+  if (typeof value === 'string' && value) {
+    sessionToken = value;
+    sessionTokenChecked = true;
+  }
+}
+
+async function ensureSessionToken(): Promise<string | null> {
+  if (sessionToken) return sessionToken;
+  if (sessionTokenChecked) return null;
+  if (!sessionTokenRequest) {
+    sessionTokenRequest = (async () => {
+      try {
+        const response = await fetch('/api/bootstrap', { headers: { 'Content-Type': 'application/json' } });
+        if (response.ok) {
+          const data = await response.json().catch(() => null);
+          rememberSessionToken(data);
+          if (!sessionToken) sessionTokenChecked = true;
+        }
+      } catch { /* tokenless server or temporary failure: fall back to sending no token */ }
+      return sessionToken;
+    })().finally(() => { sessionTokenRequest = null; });
+  }
+  return sessionTokenRequest;
+}
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method || 'GET').toUpperCase();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init?.headers as Record<string, string> | undefined) };
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    const token = await ensureSessionToken();
+    if (token) headers['X-Gitrail-Token'] = token;
+  }
   let response: Response;
   try {
-    response = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
+    response = await fetch(url, { ...init, headers });
   } catch {
     throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
   }
   const data = await response.json().catch(() => ({}));
+  rememberSessionToken(data);
   if (!response.ok) {
     throw new ApiError(data.error || '恢复中心操作失败，请稍后重试。', response.status, data.code || 'UNKNOWN', data.detail || null);
   }

@@ -31,6 +31,41 @@ async function objectExists(repo, spec) {
   return r.ok;
 }
 
+function splitNulPaths(stdout) {
+  return String(stdout || '').split('\0').filter(Boolean).map((item) => (item.endsWith('/') ? item.slice(0, -1) : item));
+}
+
+/**
+ * `git status` (and therefore our WORKTREE_DIRTY guard) intentionally hides
+ * ignored files.  `reset --hard oldHead` can still overwrite or replace an
+ * ignored local file when oldHead tracks that path (or an ancestor/descendant
+ * path).  List those collisions explicitly and fail closed if Git cannot list
+ * them.
+ */
+async function findIgnoredResetConflicts(repo, oldHead, cache) {
+  let ignoredPaths;
+  if (cache && cache.ignoredPaths !== undefined) ignoredPaths = cache.ignoredPaths;
+  else {
+    const ignored = await runGit(repo, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], { allowFail: true, timeout: 60000 });
+    ignoredPaths = ignored.ok ? splitNulPaths(ignored.stdout) : null;
+    if (cache) cache.ignoredPaths = ignoredPaths;
+  }
+  if (!ignoredPaths) return { ok: false, paths: [] };
+  if (ignoredPaths.length === 0 || !oldHead) return { ok: true, paths: [] };
+  const treeMap = cache ? (cache.oldTreePaths || (cache.oldTreePaths = new Map())) : new Map();
+  let oldPaths = treeMap.get(oldHead);
+  if (!oldPaths) {
+    const tree = await runGit(repo, ['ls-tree', '-r', '--name-only', '-z', oldHead], { allowFail: true, timeout: 60000 });
+    if (!tree.ok) return { ok: false, paths: [] };
+    oldPaths = splitNulPaths(tree.stdout);
+    treeMap.set(oldHead, oldPaths);
+  }
+  const conflicts = ignoredPaths.filter((ignoredPath) => oldPaths.some((oldPath) => (
+    oldPath === ignoredPath || oldPath.startsWith(ignoredPath + '/') || ignoredPath.startsWith(oldPath + '/')
+  )));
+  return { ok: true, paths: conflicts };
+}
+
 async function commitSummary(repo, hash) {
   if (!hash) return null;
   const r = await runGit(repo, ['log', '-1', '--no-show-signature', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%cI', hash]);
@@ -76,7 +111,7 @@ async function collectCurrentState(repo) {
 
 function blocker(code, message) { return { code, message }; }
 
-async function evaluateBackupRecord(repo, record, current, stashHashes = null) {
+async function evaluateBackupRecord(repo, record, current, stashHashes = null, guardCache = null) {
   const blockers = [];
   const warnings = [];
   const checks = { headMatches: false, branchMatches: false, indexMatches: null };
@@ -100,7 +135,16 @@ async function evaluateBackupRecord(repo, record, current, stashHashes = null) {
   if (current.files.some((file) => file.conflicted)) blockers.push(blocker('CONFLICTED_WORKTREE', '当前有未解决的冲突文件，请先解决冲突再恢复备份。'));
   if (record.mode === 'hard') {
     if (current.files.length > 0) blockers.push(blocker('WORKTREE_DIRTY', '回退后工作区或暂存区还有未提交的更改，恢复原版本会覆盖它们。请先提交或储藏这些更改，再重试。'));
-    else if (record.newIndexTree && checks.indexMatches === false) blockers.push(blocker('INDEX_CHANGED', '回退后暂存区又发生了变化，恢复原版本会覆盖这些更改。请先处理后再试。'));
+    else {
+      const ignored = await findIgnoredResetConflicts(repo, record.oldHead, guardCache);
+      if (!ignored.ok) blockers.push(blocker('WORKTREE_GUARD_UNAVAILABLE', '无法确认被忽略的本地文件是否会被覆盖，已保守禁止硬恢复。请检查工作区后再试。'));
+      else if (ignored.paths.length > 0) {
+        const shown = ignored.paths.slice(0, 5).map((value) => '「' + value + '」').join('、');
+        const more = ignored.paths.length > 5 ? ' 等 ' + ignored.paths.length + ' 个文件' : '';
+        blockers.push(blocker('IGNORED_WORKTREE_OVERWRITE', '工作区里有被 Git 忽略、但恢复原版本会覆盖或删除的本地文件：' + shown + more + '。请先备份并移走这些文件后再试。'));
+      }
+      if (record.newIndexTree && checks.indexMatches === false) blockers.push(blocker('INDEX_CHANGED', '回退后暂存区又发生了变化，恢复原版本会覆盖这些更改。请先处理后再试。'));
+    }
   } else {
     if (!record.newIndexTree) blockers.push(blocker('INDEX_GUARD_MISSING', '缺少回退后的暂存区校验信息，无法确认恢复不会覆盖暂存区更改。'));
     else if (checks.indexMatches === false) blockers.push(blocker('INDEX_CHANGED', '回退后暂存区又发生了变化，恢复原暂存区会覆盖这些更改。请先提交或取消暂存后再试。'));
@@ -134,12 +178,13 @@ export async function getRecoveryOverview(repo) {
   const stashHashes = new Set(stashes.map((stash) => stash.hash));
   const activeRecords = new Map();
   const backups = [];
+  const guardCache = {};
   for (const refInfo of refs) {
     let record = records[refInfo.ref] || null;
     // Metadata that no longer matches the actual ref must never authorise a restore.
     if (record && record.oldHead && record.oldHead !== refInfo.oldHead) record = null;
     activeRecords.set(refInfo.ref, record);
-    const evaluation = await evaluateBackupRecord(repo, record, current, stashHashes);
+    const evaluation = await evaluateBackupRecord(repo, record, current, stashHashes, guardCache);
     const oldInfo = summaries.get(refInfo.oldHead) || null;
     const newInfo = record?.newHead ? summaries.get(record.newHead) || null : null;
     backups.push({
@@ -325,8 +370,26 @@ export async function deleteBackup(repo, backupRef) {
   const record = await getBackupRecord(gitDir, ref);
   const removed = await runGit(repo, ['update-ref', '-d', ref], { allowFail: true });
   if (!removed.ok) throw gitErrorFromResult(removed);
-  await forgetBackup(gitDir, ref).catch(() => {});
-  return { deleted: true, backupRef: ref, keptAutoStashRef: record?.autoStashRef || null };
+  let metadataCleanupWarning = null;
+  try { await forgetBackup(gitDir, ref); } catch (error) {
+    metadataCleanupWarning = '备份引用已删除，但本地恢复元数据清理失败；该备份不会再出现在列表中。';
+    console.warn('[gitrail] recovery metadata cleanup failed after delete:', error?.message || error);
+  }
+  return { deleted: true, backupRef: ref, keptAutoStashRef: record?.autoStashRef || null, metadataCleanupWarning };
+}
+
+function commandText(result) {
+  return [result?.stdout, result?.stderr].filter(Boolean).join('\n').trim();
+}
+
+/** Re-read Git state after a compensation attempt instead of trusting that the commands ran. */
+async function compensationProblems(repo, record, requireClean) {
+  const state = await collectCurrentState(repo);
+  const problems = [];
+  if (state.head !== record.newHead) problems.push('HEAD 未回到恢复前版本');
+  if (requireClean && state.files.length > 0) problems.push('工作区或暂存区仍有 ' + state.files.length + ' 项未清理的更改');
+  if (record.newIndexTree && state.indexTree !== record.newIndexTree) problems.push('暂存区未回到恢复前的快照');
+  return problems;
 }
 
 export async function restoreBackup(repo, backupRef) {
@@ -342,7 +405,7 @@ export async function restoreBackup(repo, backupRef) {
   await assertNoOperation(repo);
   const current = await collectCurrentState(repo);
   const stashes = await listStashes(repo);
-  const evaluation = await evaluateBackupRecord(repo, record, current, new Set(stashes.map((stash) => stash.hash)));
+  const evaluation = await evaluateBackupRecord(repo, record, current, new Set(stashes.map((stash) => stash.hash)), {});
   if (evaluation.blockers.length > 0) {
     const first = evaluation.blockers[0];
     throw new GitrailError(first.message, { status: 409, code: first.code });
@@ -357,8 +420,16 @@ export async function restoreBackup(repo, backupRef) {
         // We verified a clean worktree above, so restoring the pre-restore
         // snapshot cannot lose any user data.  Put it back instead of leaving
         // conflict markers from a restore the user did not ask to resolve.
-        await runGit(repo, ['reset', '--hard', record.newHead], { allowFail: true, timeout: 120000 });
-        await runGit(repo, ['clean', '-fd'], { allowFail: true, timeout: 60000 });
+        const reverted = await runGit(repo, ['reset', '--hard', record.newHead], { allowFail: true, timeout: 120000 });
+        const cleaned = await runGit(repo, ['clean', '-fd'], { allowFail: true, timeout: 60000 });
+        const problems = [];
+        if (!reverted.ok) problems.push('恢复前版本的 reset --hard 失败');
+        if (!cleaned.ok) problems.push('清理恢复过程中产生的未跟踪文件失败');
+        problems.push(...await compensationProblems(repo, record, true));
+        if (problems.length > 0) {
+          const compensationDetail = [detail, problems.join('\n'), commandText(reverted), commandText(cleaned)].filter(Boolean).join('\n').slice(0, 8000);
+          throw new GitrailError('恢复原版本时应用自动储藏失败，且未能确认已回到恢复前状态。请检查工作区、暂存区和“储藏”列表；备份与自动储藏仍保留。', { status: 500, code: 'RESTORE_COMPENSATION_FAILED', detail: compensationDetail });
+        }
         throw new GitrailError('恢复原版本时应用自动储藏发生冲突，已保持恢复前状态（备份与储藏仍保留）。请到“储藏”页手动应用并解决冲突。', { status: 409, code: 'RESTORE_CONFLICT', detail });
       }
     }
@@ -368,13 +439,30 @@ export async function restoreBackup(repo, backupRef) {
     const restoredIndex = await runGit(repo, ['read-tree', record.oldIndexTree], { allowFail: true });
     if (!restoredIndex.ok) {
       const detail = [restoredIndex.stdout, restoredIndex.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
-      await runGit(repo, ['reset', '--mixed', record.newHead], { allowFail: true, timeout: 120000 });
-      if (record.newIndexTree) await runGit(repo, ['read-tree', record.newIndexTree], { allowFail: true });
+      const reverted = await runGit(repo, ['reset', '--mixed', record.newHead], { allowFail: true, timeout: 120000 });
+      const restoredOldIndex = record.newIndexTree ? await runGit(repo, ['read-tree', record.newIndexTree], { allowFail: true }) : null;
+      const problems = [];
+      if (!reverted.ok) problems.push('恢复前版本的 reset --mixed 失败');
+      if (restoredOldIndex && !restoredOldIndex.ok) problems.push('恢复前的暂存区快照 read-tree 失败');
+      problems.push(...await compensationProblems(repo, record, false));
+      if (problems.length > 0) {
+        const compensationDetail = [detail, problems.join('\n'), commandText(reverted), commandText(restoredOldIndex)].filter(Boolean).join('\n').slice(0, 8000);
+        throw new GitrailError('恢复原暂存区失败，且未能确认已回到恢复前状态。请检查 HEAD 与暂存区；备份仍保留。', { status: 500, code: 'RESTORE_COMPENSATION_FAILED', detail: compensationDetail });
+      }
       throw new GitrailError('恢复原暂存区失败，已还原到恢复前状态，备份仍保留。', { status: 409, code: 'RESTORE_INDEX_FAILED', detail });
     }
   }
-  await runGit(repo, ['update-ref', '-d', ref], { allowFail: true });
-  await forgetBackup(gitDir, ref).catch(() => {});
+  const warnings = [];
+  const removed = await runGit(repo, ['update-ref', '-d', ref], { allowFail: true });
+  if (!removed.ok) {
+    warnings.push('恢复已完成，但备份引用未能删除；请稍后在恢复中心手动删除这个备份。');
+    console.warn('[gitrail] recovery backup ref cleanup failed:', commandText(removed));
+  } else {
+    try { await forgetBackup(gitDir, ref); } catch (error) {
+      warnings.push('恢复已完成，但备份元数据未能清理；备份引用已删除，不会再出现在列表中。');
+      console.warn('[gitrail] recovery metadata cleanup failed after restore:', error?.message || error);
+    }
+  }
   return {
     head: record.oldHead,
     short: record.oldHead.slice(0, 7),
@@ -382,6 +470,7 @@ export async function restoreBackup(repo, backupRef) {
     restoredIndex: true,
     mode: record.mode,
     previousBranch: record.previousBranch,
+    warnings,
   };
 }
 
