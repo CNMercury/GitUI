@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Archive, ChevronDown, Cloud, Command, FileDiff, FolderGit2, FolderOpen, GitBranch, Github,
-  GitCommitHorizontal, History, LayoutDashboard, Moon, ShieldCheck, Sun, Tag, X, type LucideIcon,
+  GitCommitHorizontal, History, LayoutDashboard, Moon, Settings, ShieldCheck, Sun, Tag, X, type LucideIcon,
+
 } from 'lucide-react';
 import { LogoMark, Wordmark } from './Logo';
 import { Avatar } from './Avatar';
@@ -10,6 +11,8 @@ import { useApp } from '../context/AppContext';
 import type { PageId } from '../types';
 import { cn } from '../lib/format';
 import { useMediaQuery } from '../lib/hooks';
+import { trapTabKey } from '../lib/focus';
+import { SettingsDialog } from '../pages/SettingsPage';
 
 interface NavDef { id: PageId; label: string; icon: LucideIcon; badge?: number | null; accent?: boolean; }
 
@@ -35,6 +38,7 @@ export function Sidebar({ route }: { route: PageId }) {
   const narrowNav = useMediaQuery('(max-width: 1024px)');
   const sidebarRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   useEffect(() => {
     if (!narrowNav && sidebarOpen) setSidebarOpen(false);
   }, [narrowNav, sidebarOpen, setSidebarOpen]);
@@ -43,6 +47,8 @@ export function Sidebar({ route }: { route: PageId }) {
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const frame = requestAnimationFrame(() => sidebarRef.current?.querySelector<HTMLElement>('.sidebar__close')?.focus());
     function onKeyDown(event: KeyboardEvent) {
+      if (document.querySelector('dialog.settings-dialog[open]')) return;
+      if (event.key === 'Tab') { trapTabKey(event, sidebarRef.current); return; }
       if (event.key === 'Escape') { event.preventDefault(); setSidebarOpen(false); }
     }
     document.addEventListener('keydown', onKeyDown);
@@ -86,16 +92,16 @@ export function Sidebar({ route }: { route: PageId }) {
       </button>
     );
   }
-  return (
-    <aside ref={sidebarRef} id="app-sidebar" className={cn('sidebar', sidebarOpen && 'is-open')} aria-label="Gitrail 导航" role={sidebarOpen ? 'dialog' : undefined} aria-modal={sidebarOpen ? true : undefined}>
+  return (<>
+    <aside ref={sidebarRef} id="app-sidebar" className={cn('sidebar', sidebarOpen && 'is-open')} aria-label="Gitrail 导航" role={narrowNav && sidebarOpen ? 'dialog' : undefined} aria-modal={narrowNav && sidebarOpen ? true : undefined} inert={narrowNav && !sidebarOpen ? true : undefined} aria-hidden={narrowNav && !sidebarOpen ? true : undefined}>
       <div className="sidebar__top">
-        <button type="button" className="brand" onClick={() => { navigate('timeline'); setSidebarOpen(false); }} aria-label="Gitrail · 时间线">
+        <button type="button" className="brand" onClick={() => { navigate('timeline'); setSidebarOpen(false); }} aria-label="Gitrail LOCAL GIT STUDIO · 返回时间线">
           <LogoMark size={31} />
           <span className="brand__copy"><Wordmark /><small>LOCAL GIT STUDIO</small></span>
         </button>
         <button type="button" className="sidebar__close" aria-label="关闭导航" onClick={() => setSidebarOpen(false)}><X size={19} /></button>
       </div>
-      <Dropdown label="切换仓库" className="repo-card" trigger={
+      <Dropdown label="切换仓库" triggerAriaLabel={null} className="repo-card" trigger={
         <>
           <span className="repo-card__icon"><FolderGit2 size={18} /></span>
           <span className="repo-card__copy">
@@ -114,6 +120,13 @@ export function Sidebar({ route }: { route: PageId }) {
         <div className="nav-group">
           <span className="nav-label">资料库</span>
           {LIBRARY.map(renderNav)}
+        </div>
+        <div className="nav-group">
+          <span className="nav-label">偏好</span>
+          <button type="button" className="nav-item sidebar-settings" aria-haspopup="dialog" aria-controls="settings-dialog" onClick={(event) => { event.currentTarget.focus(); setSettingsOpen(true); }}>
+            <Settings size={18} strokeWidth={1.8} aria-hidden="true" />
+            <span className="nav-item__label">设置</span>
+          </button>
         </div>
       </nav>
       <div className="sidebar__spacer" />
@@ -139,5 +152,6 @@ export function Sidebar({ route }: { route: PageId }) {
         </button>
       </div>
     </aside>
-  );
+    <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+  </>);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Copy, FileClock, FileCode2, FileSearch, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, ListOrdered, LoaderCircle,
   LocateFixed, MoreHorizontal, RotateCcw, Tag, Undo2, X,
@@ -8,8 +8,10 @@ import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type { CommitDetail, CommitRef, CommitTarget } from '../types';
 import { absoluteTime, cn, relativeTime } from '../lib/format';
-import { copyText } from '../lib/hooks';
+import { copyText, useMediaQuery } from '../lib/hooks';
 import { capabilityOf } from '../lib/capabilities';
+import { trapTabKey } from '../lib/focus';
+
 import { Avatar } from './Avatar';
 import { DiffView } from './DiffView';
 import { Dropdown, type MenuItem } from './Dropdown';
@@ -27,6 +29,9 @@ export function CommitDetailPanel({
   onClose: () => void;
 }) {
   const { repo, version, viewCommit, openModal, confirm, toast, refresh } = useApp();
+  const narrow = useMediaQuery('(max-width: 1180px)');
+  const panelRef = useRef<HTMLElement>(null);
+  const modal = narrow && drawerOpen;
   const [detail, setDetail] = useState<CommitDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +50,19 @@ export function CommitDetailPanel({
     });
     return () => { alive = false; };
   }, [hash, repo.path, version, reloadTick]);
+  useEffect(() => {
+    if (!modal) return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (document.querySelector('dialog[open]')) return;
+      if (event.key === 'Tab') trapTabKey(event, panelRef.current);
+    }
+    document.addEventListener('keydown', onKeyDown);
+    document.body.classList.add('has-detail-drawer');
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.body.classList.remove('has-detail-drawer');
+    };
+  }, [modal]);
   const operationPending = Boolean(repo.operation);
   const cherryPickCap = capabilityOf(repo, 'cherryPick');
   const revertCap = capabilityOf(repo, 'revert');
@@ -117,7 +135,7 @@ export function CommitDetailPanel({
     ];
   }
   return (
-    <aside className={cn('detail-panel', drawerOpen && 'is-open')} aria-label="提交详情">
+    <aside ref={panelRef} tabIndex={-1} className={cn('detail-panel', drawerOpen && 'is-open')} aria-label="提交详情" role={modal ? 'dialog' : undefined} aria-modal={modal ? true : undefined}>
       <header className="detail-panel__header">
         <span className="eyebrow">COMMIT / 详情</span>
         <button type="button" className="icon-btn detail-panel__close" onClick={onClose} aria-label="关闭提交详情"><X size={18} /></button>
@@ -125,7 +143,7 @@ export function CommitDetailPanel({
       {!hash ? (
         <div className="detail-empty"><GitCommitHorizontal size={30} /><strong>选择一个提交</strong><span>点击时间线上的任意节点，查看改动并执行后续操作。</span></div>
       ) : loading ? (
-        <div className="detail-skeleton" aria-label="正在加载提交详情">
+        <div className="detail-skeleton" role="status" aria-label="正在加载提交详情">
           <span className="skeleton skeleton--title" /><span className="skeleton skeleton--line" /><span className="skeleton skeleton--line skeleton--short" />
           <div className="detail-skeleton__actions"><span className="skeleton skeleton--button" /><span className="skeleton skeleton--button" /></div>
           <span className="skeleton skeleton--block" /><span className="skeleton skeleton--block skeleton--tall" />

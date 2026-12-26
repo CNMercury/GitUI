@@ -18,11 +18,14 @@ export function Dropdown({
   label,
   trigger,
   className,
+  triggerAriaLabel,
 }: {
   items: MenuItem[];
   label: string;
   trigger: ReactNode;
   className?: string;
+  // 允许调用方让触发器使用可见文本作为名称，避免 aria-label 覆盖可见文字（WCAG 2.5.3）。
+  triggerAriaLabel?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const [position, setPosition] = useState({ top: 0, right: 0 });
@@ -89,7 +92,7 @@ export function Dropdown({
         ref={buttonRef}
         type="button"
         className={className}
-        aria-label={label}
+        aria-label={triggerAriaLabel === null ? undefined : (triggerAriaLabel ?? label)}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
