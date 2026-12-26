@@ -76,6 +76,7 @@ function overviewPayload() {
   if (phase === 'noRemote') return { remote: null, auth: anonAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: null, oauth, error: null, fetchedAt: '2026-12-24T03:00:00Z' };
   if (phase === 'noRemoteSession') return { remote: null, auth: sessionAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: { remaining: 4990, limit: 5000, resetAt: null }, oauth, error: null, fetchedAt: '2026-12-24T03:00:00Z' };
   if (phase === 'error') return { remote, auth: anonAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: null, oauth, error: { message: '找不到 GitHub 仓库 octo/demo。它可能是私有仓库，或当前凭据没有访问权限。', code: 'GITHUB_REPO_NOT_FOUND', status: 404 }, fetchedAt: '2026-12-24T03:00:00Z' };
+  if (phase === 'transient') return { remote, auth: sessionAuth, repository: null, pullRequests: [], issues: [], releases: [], rateLimit: null, oauth, error: { message: 'GitHub 暂时不可达，请稍后重试。', code: 'GITHUB_UNREACHABLE', status: 502 }, fetchedAt: '2026-12-24T03:00:00Z' };
   const auth = oauthConnected ? oauthAuth : (phase === 'session' || phase === 'afterPublish' ? sessionAuth : anonAuth);
   return { remote, auth, repository, pullRequests: latestPulls, issues, releases: includeReleases ? releases : [], rateLimit: { remaining: auth.authenticated ? 4990 : 58, limit: auth.authenticated ? 5000 : 60, resetAt: '2026-12-24T04:00:00Z' }, oauth, error: null, fetchedAt: '2026-12-24T03:00:00Z' };
 }
@@ -295,6 +296,16 @@ try {
   const draftCheckbox = document.querySelector('dialog[open] .github-check input');
   draftCheckbox.click();
   await waitFor(() => draftCheckbox.checked, 2000, 'draft checkbox toggles');
+  // A background reload failure must not unmount the open dialog or clear typed form state.
+  phase = 'transient';
+  const overviewsBefore = calls.overview;
+  byText('.page-header__actions button', '刷新').click();
+  await waitFor(() => calls.overview > overviewsBefore && document.querySelector('.github-inline-error')?.textContent.includes('暂时不可达'), 8000, 'refresh failure shown inline');
+  ok(document.querySelector('dialog[open] #github-pr-head'), 'PR dialog stays open after failed refresh');
+  equal(document.querySelector('#github-pr-title').value, '添加 GitHub 协作界面', 'PR title survives failed refresh');
+  equal(document.querySelector('#github-pr-body').value, '验证连接、概览与创建 Pull Request 的完整流程。', 'PR body survives failed refresh');
+  ok(document.querySelector('dialog[open] .github-check input').checked, 'draft state survives failed refresh');
+  phase = 'session';
   document.querySelector('dialog[open] button[type="submit"]').click();
   await waitFor(() => !document.querySelector('dialog[open]'), 10000, 'PR modal closes after creation');
   await waitFor(() => Boolean(byText('.github-row--pr', '添加 GitHub 协作界面')), 10000, 'new PR appears in list');

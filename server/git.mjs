@@ -321,6 +321,12 @@ export async function getGitDir(repo) {
   return r.stdout.trim();
 }
 
+/** Git admin dirs for linked worktrees differ from the shared object/ref dir. */
+export async function getGitCommonDir(repo) {
+  const r = await gitOrThrow(repo, ['rev-parse', '--git-common-dir']);
+  return path.resolve(repo, r.stdout.trim());
+}
+
 export async function getOperationState(repo) {
   const dir = await getGitDir(repo);
   async function exists(name) {
@@ -418,9 +424,6 @@ export function computeRepoCapabilities(input) {
     ? '当前有未完成的' + String(input.operation.label || '操作').replace('进行中', '') + '，请先继续或中止它。'
     : null;
   const noCommitsReason = input.empty ? '仓库还没有提交，请先创建第一个版本。' : null;
-  const userReason = (!input.user?.name || !input.user?.email)
-    ? '尚未设置 Git 用户名或邮箱，请先运行 git config 完成身份配置。'
-    : null;
   const conflictReason = input.counts.conflicted > 0 ? '还有未解决的冲突，请先解决并暂存。' : null;
   const noStagedReason = input.counts.staged === 0 ? '暂存区为空，请先暂存要提交的更改。' : null;
   const noRemoteReason = input.remoteCount > 0 ? null : '尚未配置远程仓库。';
@@ -441,8 +444,9 @@ export function computeRepoCapabilities(input) {
     pushReason = '有多个远程仓库，请到远程页选择推送目标。';
   }
 
-  let pullReason = readOnlyReason || operationReason || noRemoteReason || upstreamMissingReason || upstreamGoneReason || divergedReason;
+  let pullReason = readOnlyReason || operationReason;
   if (!pullReason && !input.branch) pullReason = '当前处于分离 HEAD 状态，无法拉取；请先切换到一个本地分支。';
+  if (!pullReason) pullReason = noRemoteReason || upstreamMissingReason || upstreamGoneReason || divergedReason;
 
   let continueReason = readOnlyReason;
   if (!continueReason && !input.operation) continueReason = '当前没有进行中的操作。';
@@ -456,8 +460,10 @@ export function computeRepoCapabilities(input) {
 
   return {
     write: capability(!readOnlyReason, readOnlyReason),
-    commit: capability(!readOnlyReason && !conflictReason && !noStagedReason && !userReason, readOnlyReason || conflictReason || noStagedReason || userReason),
-    amend: capability(!readOnlyReason && !noCommitsReason && !conflictReason && !userReason, readOnlyReason || noCommitsReason || conflictReason || userReason),
+    // Git identity can come from env/auto-detection, so a missing config value
+    // must not pre-disable the button; Git itself remains the source of truth.
+    commit: capability(!readOnlyReason && !conflictReason && !noStagedReason, readOnlyReason || conflictReason || noStagedReason),
+    amend: capability(!readOnlyReason && !operationReason && !noCommitsReason && !conflictReason, readOnlyReason || operationReason || noCommitsReason || conflictReason),
     stash: capability(!readOnlyReason && !operationReason && !noChangeReason, readOnlyReason || operationReason || noChangeReason),
     fetch: capability(!readOnlyReason && !noRemoteReason, readOnlyReason || noRemoteReason),
     pull: capability(!pullReason, pullReason),
@@ -472,7 +478,7 @@ export function computeRepoCapabilities(input) {
     continueOperation: capability(!continueReason, continueReason),
     skipOperation: capability(!skipReason, skipReason),
     abortOperation: capability(!abortReason, abortReason),
-    createTag: capability(!readOnlyReason, readOnlyReason),
+    createTag: capability(!readOnlyReason && !noCommitsReason, readOnlyReason || noCommitsReason),
     deleteTag: capability(!readOnlyReason, readOnlyReason),
     stage: capability(!readOnlyReason, readOnlyReason),
     unstage: capability(!readOnlyReason, readOnlyReason),

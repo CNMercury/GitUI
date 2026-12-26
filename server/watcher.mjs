@@ -16,13 +16,50 @@ export function isRelevantWatchPath(relPath) {
 }
 
 /**
- * Per-repository file watcher with trailing-edge debounce. One fs.watch per
- * subscribed repo feeds all SSE listeners; rapid external writes (editors,
- * git CLI, branch switches) coalesce into a single repo-changed event.
+ * Per-repository file watcher. One fs.watch per subscribed repo feeds all SSE
+ * listeners. Events are coalesced with both a trailing debounce and a hard
+ * maxWait so a continuous writer (build output, logs) cannot starve refresh.
+ * Runtime watch errors are reported and retried with capped backoff; after a
+ * recovery a synthetic repo-changed event catches clients up on missed edits.
  */
 export function createRepoWatcher(options = {}) {
   const debounceMs = Math.max(20, Number(options.debounceMs) || 250);
+  const maxWaitMs = Math.max(debounceMs, Number(options.maxWaitMs) || 1200);
+  const restartBaseMs = Math.max(10, Number(options.restartBaseMs) || 200);
+  const restartMaxMs = Math.max(restartBaseMs, Number(options.restartMaxMs) || 5000);
+  const watchImpl = typeof options.watch === 'function' ? options.watch : (root, watchOptions, listener) => fs.watch(root, watchOptions, listener);
   const states = new Map();
+
+  function unref(timer) { if (timer && typeof timer.unref === 'function') timer.unref(); }
+
+  function notifyError(state, message) {
+    for (const listener of [...state.errorListeners]) {
+      try { listener(message); } catch { /* one broken listener must not stop the rest */ }
+    }
+  }
+
+  function clearTimers(state) {
+    if (state.timer) clearTimeout(state.timer);
+    if (state.maxTimer) clearTimeout(state.maxTimer);
+    state.timer = null;
+    state.maxTimer = null;
+  }
+
+  function emitChange(state, extra = {}) {
+    if (state.subscribers.size === 0) { state.paths.clear(); return; }
+    state.revision += 1;
+    state.at = Date.now();
+    const payload = { revision: state.revision, at: state.at, paths: [...state.paths].slice(0, 20), ...extra };
+    state.paths.clear();
+    for (const listener of [...state.subscribers]) {
+      try { listener(payload); } catch { /* a disconnected listener must not stop others */ }
+    }
+  }
+
+  function flush(state) {
+    clearTimers(state);
+    emitChange(state);
+  }
 
   function handle(state, eventType, filename) {
     const rel = filename === null || filename === undefined ? '' : String(filename).replace(/\\/g, '/');
@@ -36,63 +73,119 @@ export function createRepoWatcher(options = {}) {
       if (state.paths.size < 30) state.paths.add(rel);
     }
     if (state.timer) clearTimeout(state.timer);
-    state.timer = setTimeout(() => flush(state), debounceMs);
-    if (typeof state.timer.unref === 'function') state.timer.unref();
-  }
-
-  function flush(state) {
-    state.timer = null;
-    if (state.subscribers.size === 0) { state.paths.clear(); return; }
-    state.revision += 1;
-    state.at = Date.now();
-    const payload = { revision: state.revision, at: state.at, paths: [...state.paths].slice(0, 20) };
-    state.paths.clear();
-    for (const listener of [...state.subscribers]) {
-      try { listener(payload); } catch { /* a disconnected listener must not stop others */ }
+    state.timer = setTimeout(() => { state.timer = null; flush(state); }, debounceMs);
+    unref(state.timer);
+    if (!state.maxTimer) {
+      state.maxTimer = setTimeout(() => { state.maxTimer = null; flush(state); }, maxWaitMs);
+      unref(state.maxTimer);
     }
   }
 
+  function scheduleRestart(state) {
+    if (state.restartTimer || state.subscribers.size === 0) return;
+    const delay = Math.min(restartMaxMs, restartBaseMs * Math.pow(2, Math.min(state.restartAttempts, 10)));
+    state.restartAttempts += 1;
+    state.restartTimer = setTimeout(() => {
+      state.restartTimer = null;
+      if (states.get(state.root) !== state || state.subscribers.size === 0) return;
+      start(state);
+    }, delay);
+    unref(state.restartTimer);
+  }
+
+  function attach(state, recursive) {
+    let watcher;
+    const watchOptions = recursive ? { recursive: true, persistent: false } : { persistent: false };
+    watcher = watchImpl(state.root, watchOptions, (eventType, filename) => {
+      if (state.watcher === watcher) handle(state, eventType, filename);
+    });
+    state.watcher = watcher;
+    watcher.on('error', (error) => handleWatcherError(state, watcher, error));
+    if (typeof watcher.unref === 'function') watcher.unref();
+    return watcher;
+  }
+
+  function handleWatcherError(state, watcher, error) {
+    if (state.watcher !== watcher) return;
+    state.error = String(error?.message || error);
+    state.needsCatchUp = true;
+    state.watcher = null;
+    try { watcher.close(); } catch { /* already closed */ }
+    notifyError(state, state.error);
+    scheduleRestart(state);
+  }
+
   function start(state) {
+    let recursiveError = null;
     try {
-      const watcher = fs.watch(state.root, { recursive: true, persistent: false }, (eventType, filename) => handle(state, eventType, filename));
-      watcher.on('error', (error) => { state.error = String(error?.message || error); });
-      if (typeof watcher.unref === 'function') watcher.unref();
-      state.watcher = watcher;
+      attach(state, true);
+      state.recursive = true;
     } catch (error) {
-      state.error = String(error?.message || error);
-      // Retry a non-recursive root watch if recursive watching is unavailable.
+      recursiveError = String(error?.message || error);
       try {
-        const watcher = fs.watch(state.root, { persistent: false }, (eventType, filename) => handle(state, eventType, filename));
-        watcher.on('error', (err) => { state.error = String(err?.message || err); });
-        if (typeof watcher.unref === 'function') watcher.unref();
-        state.watcher = watcher;
-      } catch (secondError) { state.error = String(secondError?.message || secondError); }
+        // Fallback for platforms without recursive watching. It only sees the
+        // repo root, so runtime recovery still prefers recursive when possible.
+        attach(state, false);
+        state.recursive = false;
+      } catch (secondError) {
+        state.error = String(secondError?.message || secondError);
+        state.needsCatchUp = true;
+        state.watcher = null;
+        notifyError(state, state.error);
+        scheduleRestart(state);
+        return;
+      }
+    }
+    state.restartAttempts = 0;
+    state.error = recursiveError;
+    if (state.needsCatchUp) {
+      state.needsCatchUp = false;
+      notifyError(state, null);
+      // A watch outage may have hidden edits: force one coalesced refresh.
+      queueMicrotask(() => {
+        if (state.watcher && states.get(state.root) === state && state.subscribers.size > 0) flush(state);
+      });
     }
   }
 
   function ensure(root) {
     let state = states.get(root);
     if (state) return state;
-    state = { root, revision: 0, at: null, subscribers: new Set(), paths: new Set(), timer: null, watcher: null, error: null };
+    state = {
+      root, revision: 0, at: null, subscribers: new Set(), errorListeners: new Set(),
+      paths: new Set(), timer: null, maxTimer: null, watcher: null, error: null,
+      restartTimer: null, restartAttempts: 0, recursive: false, needsCatchUp: false,
+    };
     states.set(root, state);
     start(state);
     return state;
   }
 
   function stop(state) {
-    if (state.timer) clearTimeout(state.timer);
-    state.timer = null;
+    clearTimers(state);
+    if (state.restartTimer) clearTimeout(state.restartTimer);
+    state.restartTimer = null;
     state.paths.clear();
-    try { state.watcher?.close(); } catch {}
+    try { state.watcher?.close(); } catch { /* already closed */ }
     state.watcher = null;
-    states.delete(state.root);
+    state.subscribers.clear();
+    state.errorListeners.clear();
+    if (states.get(state.root) === state) states.delete(state.root);
   }
 
-  function subscribe(root, listener) {
+  function subscribe(root, listener, onError) {
     const state = ensure(root);
     state.subscribers.add(listener);
+    if (typeof onError === 'function') state.errorListeners.add(onError);
+    // An initial start attempt happens before the first subscriber exists, so
+    // scheduleRestart could not arm a retry. Kick it off now that someone is listening.
+    if (!state.watcher && !state.restartTimer) start(state);
+    let active = true;
     return () => {
+      if (!active) return;
+      active = false;
       state.subscribers.delete(listener);
+      if (typeof onError === 'function') state.errorListeners.delete(onError);
       if (state.subscribers.size === 0) stop(state);
     };
   }
@@ -103,8 +196,8 @@ export function createRepoWatcher(options = {}) {
 
   function status(root) {
     const state = states.get(root);
-    if (!state) return { watching: false, revision: 0, error: null };
-    return { watching: Boolean(state.watcher), revision: state.revision, error: state.error };
+    if (!state) return { watching: false, recursive: false, revision: 0, error: null, restarting: false };
+    return { watching: Boolean(state.watcher), recursive: state.recursive, revision: state.revision, error: state.error, restarting: Boolean(state.restartTimer) };
   }
 
   function closeAll() {

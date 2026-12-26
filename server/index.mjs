@@ -7,7 +7,7 @@ import { APP_ROOT, DATA_DIR, DEMO_REPO, IS_SEA, seaModule } from './paths.mjs';
 import { APP_VERSION } from './version.mjs';
 import { loadState, rememberRepo, forgetRepo, rememberOAuthClientId } from './state.mjs';
 import { initRepository, cloneRepository, validateCloneRequest } from './repos.mjs';
-import { TaskManager, cancelledError, snapshotGitArtifacts, cleanupGitArtifacts } from './tasks.mjs';
+import { TaskManager, cancelledError, snapshotGitArtifacts, findNewGitArtifacts } from './tasks.mjs';
 import { createRepoWatcher } from './watcher.mjs';
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from './github.mjs';
 import {
@@ -17,7 +17,7 @@ import {
   mergeBranch, rebaseBranch, cherryPickCommit, revertCommit, continueOperation, abortOperation,
   skipOperation,
   listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
-  listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts, getGitDir,
+  listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts, getGitDir, getGitCommonDir,
 } from './git.mjs';
 
 const github = createGitHubService();
@@ -210,8 +210,12 @@ app.get('/api/events', wrap(async (req, res) => {
     unsubscribe();
   }
   try {
-    unsubscribe = repoWatcher.subscribe(root, (payload) => send('repo-changed', payload));
-    send('ready', { revision: repoWatcher.revision(root), at: Date.now() });
+    unsubscribe = repoWatcher.subscribe(root, (payload) => send('repo-changed', payload), (message) => {
+      if (message) send('watch-error', { message, at: Date.now() });
+      else send('watch-ready', { at: Date.now(), ...repoWatcher.status(root) });
+    });
+    const watchStatus = repoWatcher.status(root);
+    send('ready', { revision: repoWatcher.revision(root), at: Date.now(), watching: watchStatus.watching, error: watchStatus.error });
   } catch (error) {
     send('watch-error', { message: String(error?.message || error) });
   }
@@ -458,14 +462,21 @@ app.post('/api/sync', wrap(async (req, res) => {
     run: async (context) => withLockAbortable(root, context.signal, async () => {
       context.throwIfCancelled();
       const gitDir = await getGitDir(root);
-      const artifacts = await snapshotGitArtifacts(gitDir);
+      const commonDir = await getGitCommonDir(root);
+      const artifacts = await snapshotGitArtifacts(gitDir, commonDir);
       try {
         context.setProgress(action === 'fetch' ? '正在获取远程引用…' : action === 'pull' ? '正在拉取远程更新…' : '正在推送提交…');
         return await syncRemote(root, action, remoteName, { signal: context.signal });
       } catch (error) {
-        // The repository lock is held here, so any .lock or temp object that
-        // appeared after our snapshot is ours (usually left by a killed Git).
-        try { await cleanupGitArtifacts(gitDir, artifacts); } catch {}
+        // Record-only: another Git process (terminal, IDE, linked worktree)
+        // does not know about our in-memory lock. Never unlink files just
+        // because they appeared during this task.
+        try {
+          const residual = await findNewGitArtifacts(artifacts, gitDir, commonDir);
+          if (residual.length > 0) {
+            console.warn('[gitrail] 同步任务结束后发现可能残留的 Git 锁/临时文件（未自动删除）：\n' + residual.join('\n'));
+          }
+        } catch {}
         throw error;
       }
     }),

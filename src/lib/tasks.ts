@@ -23,6 +23,6 @@ export async function pollTask(
 }
 
 export function taskFailureMessage(task: TaskSnapshot): string {
-  if (task.status === 'cancelled') return '操作已取消，未留下锁或半成品。';
+  if (task.status === 'cancelled') return '操作已取消。';
   return task.error?.message || '操作失败，请稍后重试。';
 }

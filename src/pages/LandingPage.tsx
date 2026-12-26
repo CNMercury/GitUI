@@ -107,7 +107,7 @@ export function LandingPage({
         if (!repo) throw new Error('克隆完成，但没有读取到仓库信息。');
         onOpened(repo);
       } else if (task.status === 'cancelled') {
-        setNotice('已取消克隆，未完成的目录已清理。');
+        setNotice('已取消克隆，目标目录未被改动。');
       } else {
         setNotice(task.error?.message || '克隆仓库失败');
       }

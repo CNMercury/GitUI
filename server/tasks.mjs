@@ -218,9 +218,13 @@ export class TaskManager {
 }
 
 // ---------------------------------------------------------------------------
-// Git lock / temporary object cleanup after a cancelled network operation.
-// We snapshot before the task starts and only remove files that appeared while
-// it was running, so an unrelated pre-existing lock is never touched.
+// Git lock / temporary object *reporting* after a failed or cancelled network
+// operation. A Git lock file is an ownership claim, not disposable output:
+// another terminal, IDE or worktree may have created it while our task was
+// running. The in-memory task lock does not coordinate with those processes,
+// so "the path did not exist before our task" is NOT proof that the file is
+// ours. We therefore only report newly appeared artifacts; Gitrail never
+// unlinks a lock it cannot prove it owns.
 // ---------------------------------------------------------------------------
 
 const TEMP_OBJECT_RE = /^(?:tmp_obj_|tmp_pack_|tmp_idx_|tmp_rev_|incoming-)/;
@@ -233,7 +237,9 @@ async function walkGitLocks(dir, out, depth = 0) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
       // Object storage rarely uses .lock files and is far too large to scan recursively.
-      if (entry.name === 'objects' || entry.name === 'hooks' || entry.name === 'info') continue;
+      // `worktrees` contains other checkouts' private admin directories; only the
+      // current worktree's admin dir is passed explicitly by the caller.
+      if (entry.name === 'objects' || entry.name === 'hooks' || entry.name === 'info' || entry.name === 'worktrees') continue;
       await walkGitLocks(full, out, depth + 1);
     } else if (entry.isFile() && entry.name.endsWith('.lock')) {
       out.add(full);
@@ -241,45 +247,40 @@ async function walkGitLocks(dir, out, depth = 0) {
   }
 }
 
-export async function snapshotGitArtifacts(gitDir) {
-  const snap = { locks: new Set(), temps: new Set() };
-  await walkGitLocks(gitDir, snap.locks);
+async function collectGitArtifacts(root, snap) {
+  await walkGitLocks(root, snap.locks);
   try {
-    for (const entry of await fs.readdir(path.join(gitDir, 'objects'), { withFileTypes: true })) {
-      if (entry.isFile() && TEMP_OBJECT_RE.test(entry.name)) snap.temps.add(path.join(gitDir, 'objects', entry.name));
+    for (const entry of await fs.readdir(path.join(root, 'objects'), { withFileTypes: true })) {
+      if (entry.isFile() && TEMP_OBJECT_RE.test(entry.name)) snap.temps.add(path.join(root, 'objects', entry.name));
     }
   } catch { /* unborn or missing objects directory */ }
   try {
-    for (const entry of await fs.readdir(path.join(gitDir, 'objects', 'pack'), { withFileTypes: true })) {
-      if (entry.isFile() && TEMP_OBJECT_RE.test(entry.name)) snap.temps.add(path.join(gitDir, 'objects', 'pack', entry.name));
+    for (const entry of await fs.readdir(path.join(root, 'objects', 'pack'), { withFileTypes: true })) {
+      if (entry.isFile() && TEMP_OBJECT_RE.test(entry.name)) snap.temps.add(path.join(root, 'objects', 'pack', entry.name));
     }
   } catch { /* no packs yet */ }
+}
+
+function artifactRoots(dirs) {
+  return [...new Set(dirs.flat().filter((dir) => typeof dir === 'string' && dir).map((dir) => path.resolve(dir)))];
+}
+
+/** Snapshot lock/temp paths in the given Git admin and common directories. */
+export async function snapshotGitArtifacts(...dirs) {
+  const snap = { locks: new Set(), temps: new Set() };
+  for (const root of artifactRoots(dirs)) await collectGitArtifacts(root, snap);
   return snap;
 }
 
-/** Remove lock/temp files that did not exist before the task started. Returns removed paths. */
-export async function cleanupGitArtifacts(gitDir, snapshot) {
-  const removed = [];
-  const locks = new Set();
-  await walkGitLocks(gitDir, locks);
-  for (const file of locks) {
-    if (snapshot.locks.has(file)) continue;
-    try { await fs.unlink(file); removed.push(file); } catch { /* already gone or locked */ }
-  }
-  const temps = new Set();
-  try {
-    for (const entry of await fs.readdir(path.join(gitDir, 'objects'), { withFileTypes: true })) {
-      if (entry.isFile() && TEMP_OBJECT_RE.test(entry.name)) temps.add(path.join(gitDir, 'objects', entry.name));
-    }
-  } catch {}
-  try {
-    for (const entry of await fs.readdir(path.join(gitDir, 'objects', 'pack'), { withFileTypes: true })) {
-      if (entry.isFile() && TEMP_OBJECT_RE.test(entry.name)) temps.add(path.join(gitDir, 'objects', 'pack', entry.name));
-    }
-  } catch {}
-  for (const file of temps) {
-    if (snapshot.temps.has(file)) continue;
-    try { await fs.unlink(file); removed.push(file); } catch {}
-  }
-  return removed;
+/**
+ * Return lock/temp paths that appeared after the snapshot. Read-only: callers
+ * may log or surface these candidates, but must not assume they own them.
+ */
+export async function findNewGitArtifacts(snapshot, ...dirs) {
+  const current = { locks: new Set(), temps: new Set() };
+  for (const root of artifactRoots(dirs)) await collectGitArtifacts(root, current);
+  const fresh = [];
+  for (const file of current.locks) if (!snapshot.locks.has(file)) fresh.push(file);
+  for (const file of current.temps) if (!snapshot.temps.has(file)) fresh.push(file);
+  return fresh.sort();
 }

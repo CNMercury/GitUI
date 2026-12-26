@@ -66,6 +66,8 @@ export default function App() {
   const [syncing, setSyncing] = useState<string | null>(null);
   const [syncTask, setSyncTask] = useState<TaskSnapshot | null>(null);
   const syncBusyRef = useRef(false);
+  const repoPathRef = useRef<string | null>(null);
+  const refreshSeqRef = useRef(0);
   const [rollbackReceipt, setRollbackReceipt] = useState<RollbackReceipt | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
@@ -74,6 +76,7 @@ export default function App() {
     setToasts((current) => [...current.slice(-3), { id, message, tone }]);
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), tone === 'error' ? 6500 : 4500);
   }, []);
+  repoPathRef.current = repo?.path ?? null;
   useEffect(() => {
     document.documentElement.dataset.theme = themeState;
     document.documentElement.style.colorScheme = themeState;
@@ -157,6 +160,8 @@ export default function App() {
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
   const handleOpened = useCallback((opened: RepoInfo) => {
+    refreshSeqRef.current += 1;
+    repoPathRef.current = opened.path;
     setRepo(opened);
     try { window.localStorage.setItem(LAST_REPO_KEY, opened.path); } catch {}
     setLandingNotice(null); setRollbackReceipt(readRollbackReceipt(opened.path)); setFocusCommit(null); setVersion((value) => value + 1);
@@ -168,6 +173,8 @@ export default function App() {
   }, []);
   const openLanding = useCallback(() => {
     try { window.localStorage.removeItem(LAST_REPO_KEY); } catch {}
+    refreshSeqRef.current += 1;
+    repoPathRef.current = null;
     setRepo(null); setModal(null); setPaletteOpen(false); setSidebarOpen(false); setRollbackReceipt(null); setLandingNotice(null);
     if (window.location.hash !== '#/welcome') window.location.hash = '#/welcome';
     void gitApi.bootstrap().then((info) => setBootstrapInfo(info)).catch(() => {});
@@ -175,12 +182,16 @@ export default function App() {
   const refresh = useCallback(async (): Promise<RepoInfo | null> => {
     const currentPath = repo?.path;
     if (!currentPath) return null;
+    const seq = ++refreshSeqRef.current;
     try {
       const result = await gitApi.repo(currentPath);
+      // A repository switch or newer refresh happened while this was in flight.
+      if (repoPathRef.current !== currentPath || seq !== refreshSeqRef.current) return null;
       setRepo(result.repo);
       setVersion((value) => value + 1);
       return result.repo;
     } catch (caught) {
+      if (repoPathRef.current !== currentPath || seq !== refreshSeqRef.current) return null;
       toast('刷新仓库状态失败：' + (caught instanceof Error ? caught.message : '未知错误'), 'error');
       return null;
     }
@@ -188,6 +199,8 @@ export default function App() {
   const switchRepo = useCallback(async (path: string) => {
     try {
       const result = await gitApi.openRepo(path);
+      refreshSeqRef.current += 1;
+      repoPathRef.current = result.repo.path;
       setRepo(result.repo);
       setRollbackReceipt(readRollbackReceipt(result.repo.path));
       try { window.localStorage.setItem(LAST_REPO_KEY, result.repo.path); } catch {}
@@ -205,16 +218,21 @@ export default function App() {
       const started = await gitApi.startSync(currentPath, action, remoteName);
       setSyncTask(started.task);
       const finished = await pollTask(started.taskId, started.task, (next) => setSyncTask(next));
-      if (finished.status === 'succeeded') {
-        toast(action === 'fetch' ? (remoteName ? remoteName + ' 的远程引用已更新' : '远程引用已更新') : action === 'pull' ? '已拉取远程更新' : (remoteName ? '当前分支已推送到 ' + remoteName : '当前分支已推送到远程'), 'success');
-      } else if (finished.status === 'cancelled') {
-        toast('已取消' + (action === 'fetch' ? '获取' : action === 'pull' ? '拉取' : '推送') + '，仓库未留下锁或半成品。', 'info');
-      } else {
-        toast(taskFailureMessage(finished), 'error');
+      const stillCurrent = repoPathRef.current === currentPath;
+      // If the user switched repositories while this ran, keep the new repo's state
+      // and don't surface a toast that appears to belong to the new repo.
+      if (stillCurrent) {
+        if (finished.status === 'succeeded') {
+          toast(action === 'fetch' ? (remoteName ? remoteName + ' 的远程引用已更新' : '远程引用已更新') : action === 'pull' ? '已拉取远程更新' : (remoteName ? '当前分支已推送到 ' + remoteName : '当前分支已推送到远程'), 'success');
+        } else if (finished.status === 'cancelled') {
+          toast('已取消' + (action === 'fetch' ? '获取' : action === 'pull' ? '拉取' : '推送') + '。', 'info');
+        } else {
+          toast(taskFailureMessage(finished), 'error');
+        }
       }
-    } catch (caught) { toast(caught instanceof Error ? caught.message : '同步失败', 'error'); }
+    } catch (caught) { if (repoPathRef.current === currentPath) toast(caught instanceof Error ? caught.message : '同步失败', 'error'); }
     finally { syncBusyRef.current = false; setSyncing(null); setSyncTask(null); }
-    await refresh();
+    if (repoPathRef.current === currentPath) await refresh();
   }, [repo?.path, refresh, toast]);
   const cancelSync = useCallback(async () => {
     const current = syncTask;

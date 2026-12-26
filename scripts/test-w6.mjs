@@ -7,10 +7,11 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { spawn as spawnChild, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { getRepoInfo, computeRepoCapabilities, getGitDir, syncRemote } from '../server/git.mjs';
+import { getRepoInfo, computeRepoCapabilities, getGitDir, getGitCommonDir, syncRemote } from '../server/git.mjs';
 import { addRemote } from '../server/git.mjs';
-import { TaskManager, snapshotGitArtifacts, cleanupGitArtifacts } from '../server/tasks.mjs';
+import { TaskManager, snapshotGitArtifacts, findNewGitArtifacts } from '../server/tasks.mjs';
 import { createRepoWatcher, isRelevantWatchPath } from '../server/watcher.mjs';
+import { EventEmitter } from 'node:events';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DEMO = path.join(ROOT, 'demo-repo');
@@ -31,6 +32,9 @@ function fresh(name) {
   fs.rmSync(dest, { recursive: true, force: true });
   fs.cpSync(DEMO, dest, { recursive: true });
   return dest;
+}
+function cloneStagingDirs() {
+  try { return fs.readdirSync(SANDBOX).filter((name) => name.startsWith('.gitrail-clone-')); } catch { return []; }
 }
 
 fs.rmSync(SANDBOX, { recursive: true, force: true });
@@ -58,8 +62,8 @@ console.log('1 · unified repo capability model');
   eq(caps.stash.enabled, true, 'stash enabled with changes');
 
   caps = computeRepoCapabilities({ ...base, counts: { ...base.counts, staged: 1, changed: 1 }, user: { name: '', email: '' } });
-  eq(caps.commit.enabled, false, 'commit disabled without git identity');
-  ok(caps.commit.reason.includes('用户名'), 'missing identity has a clear reason');
+  eq(caps.commit.enabled, true, 'missing config identity must not pre-disable commit (env/auto identity may work)');
+  eq(caps.amend.enabled, true, 'missing config identity must not pre-disable amend');
 
   caps = computeRepoCapabilities({ ...base, counts: { ...base.counts, staged: 1, changed: 1 }, writable: false });
   eq(caps.write.enabled, false, 'readonly blocks writes');
@@ -85,6 +89,7 @@ console.log('1 · unified repo capability model');
 
   caps = computeRepoCapabilities({ ...base, empty: true, branch: 'main', upstream: null });
   eq(caps.createBranch.enabled, false, 'empty repo cannot create a branch');
+  eq(caps.createTag.enabled, false, 'empty repo cannot create a tag targeting HEAD');
   eq(caps.push.enabled, false, 'empty repo cannot push');
 
   caps = computeRepoCapabilities({ ...base, operation: { type: 'merge', label: '合并进行中' } });
@@ -93,6 +98,10 @@ console.log('1 · unified repo capability model');
   eq(caps.continueOperation.enabled, true, 'continue available during merge');
   eq(caps.skipOperation.enabled, false, 'merge has no skip step');
   eq(caps.abortOperation.enabled, true, 'merge can be aborted');
+  eq(caps.amend.enabled, false, 'amend is not allowed during an unfinished operation');
+
+  caps = computeRepoCapabilities({ ...base, branch: null, detached: true });
+  ok(caps.pull.reason.includes('分离 HEAD'), 'detached HEAD gives the specific pull reason');
 
   const info = await getRepoInfo(DEMO);
   ok(info.capabilities && typeof info.capabilities.pull === 'object', 'getRepoInfo exposes capabilities');
@@ -140,8 +149,69 @@ console.log('2 · repo watcher debounce and filtering');
   await sleep(200);
   eq(events.length, 2, 'no events after unsubscribe');
 }
+{
+  // A continuous writer must not starve the trailing-only debounce forever.
+  const dir = path.join(SANDBOX, 'watch-maxwait');
+  fs.mkdirSync(dir, { recursive: true });
+  const watcher = createRepoWatcher({ debounceMs: 120, maxWaitMs: 320 });
+  const events = [];
+  const unsubscribe = watcher.subscribe(dir, (payload) => events.push(payload));
+  let stopWriter = false;
+  let writerFinished = false;
+  const writer = (async () => {
+    let i = 0;
+    while (!stopWriter) {
+      fs.writeFileSync(path.join(dir, 'continuous-' + (i % 3) + '.txt'), String(i++));
+      await sleep(45);
+    }
+    writerFinished = true;
+  })();
+  try {
+    await sleep(120);
+    await waitUntil(() => events.length >= 1, 2500, 'maxWait emits during continuous writes');
+    eq(writerFinished, false, 'maxWait emits while the writer is still active');
+    ok(events[0].paths.some((name) => name.includes('continuous-')), 'maxWait event carries path hints');
+  } finally { stopWriter = true; await writer; unsubscribe(); watcher.closeAll(); }
+}
+{
+  // Runtime fs.watch errors must be surfaced, retried, and followed by a catch-up refresh.
+  const dir = path.join(SANDBOX, 'watch-recovery');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'note.txt'), 'hello');
+  class FakeWatcher extends EventEmitter {
+    constructor(listener) { super(); this.listener = listener; this.closed = false; }
+    close() { this.closed = true; }
+    unref() {}
+  }
+  const created = [];
+  const watcher = createRepoWatcher({
+    debounceMs: 30, maxWaitMs: 200, restartBaseMs: 15, restartMaxMs: 40,
+    watch(root, options, listener) { const fake = new FakeWatcher(listener); created.push({ fake, recursive: options.recursive }); return fake; },
+  });
+  const events = []; const errors = []; let recoveredNotices = 0;
+  const unsubscribe = watcher.subscribe(dir, (payload) => events.push(payload), (message) => {
+    if (message) errors.push(message); else recoveredNotices += 1;
+  });
+  try {
+    eq(created.length, 1, 'initial watcher created once');
+    eq(created[0].recursive, true, 'prefers recursive watch');
+    created[0].fake.emit('error', new Error('simulated watch failure'));
+    ok(errors.length === 1 && errors[0].includes('simulated watch failure'), 'runtime watcher error is reported');
+    eq(watcher.status(dir).watching, false, 'failed watcher is not reported as watching');
+    ok(watcher.status(dir).restarting, 'watcher schedules a retry');
+    await waitUntil(() => created.length >= 2, 2500, 'watcher restart');
+    await sleep(80);
+    eq(watcher.status(dir).watching, true, 'watcher is watching again after retry');
+    eq(watcher.status(dir).error, null, 'watcher error clears after recovery');
+    eq(recoveredNotices, 1, 'recovered watcher notifies subscribers');
+    ok(events.length >= 1, 'recovered watcher emits one catch-up repo-changed');
+    const before = events.length;
+    created[1].fake.listener('change', 'note.txt');
+    await waitUntil(() => events.length > before, 2500, 'events flow after recovery');
+  } finally { unsubscribe(); eq(watcher.status(dir).watching, false, 'unsubscribe closes recovered watcher'); }
+}
 
-console.log('3 · cancellable task: process tree, lock and temp cleanup');
+console.log('3 · cancellable task: process tree and residual artifact reporting');
 async function processNamesMatching(marker) {
   if (process.platform !== 'win32') return [];
   const command = "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'git*' -and $_.CommandLine -like '*" + marker + "*' } | ForEach-Object { $_.ProcessId }";
@@ -163,13 +233,14 @@ async function processNamesMatching(marker) {
   const gitDir = await getGitDir(repo);
   fs.writeFileSync(path.join(gitDir, 'w6-keep.lock'), 'pre-existing');
   const manager = new TaskManager();
+  let residual = [];
   const created = manager.start({
     kind: 'sync', action: 'fetch', repo, label: 'hang fetch',
     run: (context) => {
       const artifactsPromise = snapshotGitArtifacts(gitDir);
       return artifactsPromise.then(async (artifacts) => {
         try { return await syncRemote(repo, 'fetch', marker, { signal: context.signal }); }
-        finally { await cleanupGitArtifacts(gitDir, artifacts); }
+        finally { residual = await findNewGitArtifacts(artifacts, gitDir); }
       });
     },
   });
@@ -180,17 +251,20 @@ async function processNamesMatching(marker) {
   if (process.platform === 'win32') {
     await waitUntil(async () => (await processNamesMatching(marker)).length > 0, 8000, 'git descendant processes exist before cancel');
   }
-  // Simulate files a killed git process typically leaves behind after snapshot.
+  // Simulate a concurrent Git writer creating lock/temp files after snapshot.
   fs.writeFileSync(path.join(gitDir, 'w6-new.lock'), 'stale lock');
   fs.writeFileSync(path.join(gitDir, 'objects', 'tmp_obj_w6'), 'stale object temp');
   fs.writeFileSync(path.join(gitDir, 'objects', 'pack', 'tmp_pack_w6'), 'stale pack temp');
   const settled = await manager.cancel(created.id);
   eq(settled.status, 'cancelled', 'cancel settles as cancelled');
   eq(settled.cancelRequested, true, 'cancelRequested flag is kept');
-  eq(fs.existsSync(path.join(gitDir, 'w6-new.lock')), false, 'newly appeared lock file is removed after cancel');
-  eq(fs.existsSync(path.join(gitDir, 'objects', 'tmp_obj_w6')), false, 'new temporary object file is removed after cancel');
-  eq(fs.existsSync(path.join(gitDir, 'objects', 'pack', 'tmp_pack_w6')), false, 'new temporary pack file is removed after cancel');
+  eq(fs.existsSync(path.join(gitDir, 'w6-new.lock')), true, 'newly appeared lock is preserved (ownership is not provable)');
+  eq(fs.existsSync(path.join(gitDir, 'objects', 'tmp_obj_w6')), true, 'new temporary object is preserved');
+  eq(fs.existsSync(path.join(gitDir, 'objects', 'pack', 'tmp_pack_w6')), true, 'new temporary pack is preserved');
   eq(fs.existsSync(path.join(gitDir, 'w6-keep.lock')), true, 'pre-existing lock is never touched');
+  ok(residual.some((file) => file.endsWith('w6-new.lock')), 'new lock is reported as a cleanup candidate');
+  ok(residual.some((file) => file.endsWith('tmp_obj_w6')), 'new object temp is reported as a cleanup candidate');
+  ok(!residual.some((file) => file.endsWith('w6-keep.lock')), 'pre-existing lock is not reported as new');
   await waitUntil(() => sockets.size === 0, 8000, 'remote connection closed after cancel');
   if (process.platform === 'win32') {
     await waitUntil(async () => (await processNamesMatching(marker)).length === 0, 8000, 'git process tree terminated after cancel');
@@ -199,12 +273,33 @@ async function processNamesMatching(marker) {
   const again = manager.get(created.id);
   eq(again.status, 'cancelled', 'task remains cancelled');
   fs.rmSync(path.join(gitDir, 'w6-keep.lock'), { force: true });
+  fs.rmSync(path.join(gitDir, 'w6-new.lock'), { force: true });
+  fs.rmSync(path.join(gitDir, 'objects', 'tmp_obj_w6'), { force: true });
+  fs.rmSync(path.join(gitDir, 'objects', 'pack', 'tmp_pack_w6'), { force: true });
   hang.closeAllConnections?.();
   await new Promise((resolve) => hang.close(resolve));
   // The repo must still be usable after the cancelled fetch.
   const info = await getRepoInfo(repo);
   eq(info.branch, 'main', 'repo state readable after cancel');
   ok(info.capabilities && info.capabilities.pull.enabled, 'repo remains fully usable after cancel');
+}
+{
+  // In a linked worktree the admin dir is under .git/worktrees but refs and
+  // objects live in the common dir. Artifact reporting must scan both.
+  const repo = fresh('artifact-linked-main');
+  const linked = path.join(SANDBOX, 'artifact-linked-worktree');
+  await execFileAsync('git', ['-C', repo, 'worktree', 'add', '--detach', linked, 'HEAD']);
+  const adminDir = await getGitDir(linked);
+  const commonDir = await getGitCommonDir(linked);
+  ok(path.resolve(adminDir) !== path.resolve(commonDir), 'linked worktree admin dir differs from common dir');
+  const before = await snapshotGitArtifacts(adminDir, commonDir);
+  const commonLock = path.join(commonDir, 'refs', 'heads', 'w6-artifact-probe.lock');
+  fs.mkdirSync(path.dirname(commonLock), { recursive: true });
+  fs.writeFileSync(commonLock, 'external lock');
+  const freshArtifacts = await findNewGitArtifacts(before, adminDir, commonDir);
+  ok(freshArtifacts.some((file) => path.resolve(file) === path.resolve(commonLock)), 'common-dir ref lock is reported for linked worktree');
+  eq(fs.existsSync(commonLock), true, 'artifact reporting never deletes the lock');
+  fs.rmSync(commonLock, { force: true });
 }
 
 console.log('4 · HTTP task API, cancel, clone cleanup and SSE');
@@ -261,8 +356,9 @@ try {
   fs.writeFileSync(lockPath, 'simulated killed-git lock');
   const cancelResult = await api(base, 'POST', '/api/tasks/' + started.data.taskId + '/cancel', {});
   eq(cancelResult.status, 200, 'cancel endpoint succeeds');
-  eq(cancelResult.data.task.status, 'cancelled', 'HTTP task is cancelled after cleanup');
-  eq(fs.existsSync(lockPath), false, 'HTTP cancel removes the lock that appeared during the task');
+  eq(cancelResult.data.task.status, 'cancelled', 'HTTP task is cancelled');
+  eq(fs.existsSync(lockPath), true, 'HTTP cancel must not delete a lock that may belong to another Git process');
+  fs.rmSync(lockPath, { force: true });
   const fetchedTask = await api(base, 'GET', '/api/tasks/' + started.data.taskId);
   eq(fetchedTask.status, 200, 'task lookup works');
   eq(fetchedTask.data.task.status, 'cancelled', 'cancelled task remains queryable');
@@ -271,7 +367,7 @@ try {
   eq((await api(base, 'POST', '/api/tasks/tsk_does_not_exist/cancel', {})).status, 404, 'unknown task cancel is 404');
   eq((await api(base, 'POST', '/api/sync', { path: repo, action: 'bogus' })).status, 400, 'invalid sync action stays a synchronous 400');
 
-  // Cancel a hanging clone: partial directory must disappear.
+  // Cancel a hanging clone: only the private staging dir is disposable; the target is untouched.
   const cloneTarget = path.join(SANDBOX, 'http-clone-cancelled');
   let cloneHitResolve; let cloneHit = new Promise((resolve) => { cloneHitResolve = resolve; });
   let cloneHitCount = 0;
@@ -280,13 +376,15 @@ try {
   const cloneStarted = await api(base, 'POST', '/api/repos/clone', { url: 'http://127.0.0.1:' + hangClone.address().port + '/slow.git', path: cloneTarget });
   eq(cloneStarted.status, 202, 'clone returns 202 with a task');
   await Promise.race([cloneHit, sleep(15000).then(() => { throw new Error('clone hang remote was not reached'); })]);
-  eq(fs.existsSync(cloneTarget), true, 'clone created target directory before cancellation');
+  eq(fs.existsSync(cloneTarget), false, 'clone does not create the public target while staging');
+  ok(cloneStagingDirs().length > 0, 'clone writes into a private staging directory');
   const cloneCancelled = await api(base, 'POST', '/api/tasks/' + cloneStarted.data.taskId + '/cancel', {});
   eq(cloneCancelled.data.task.status, 'cancelled', 'clone task cancels');
-  eq(fs.existsSync(cloneTarget), false, 'partial clone directory is removed after cancel');
+  eq(fs.existsSync(cloneTarget), false, 'cancelled clone leaves no target directory');
+  eq(cloneStagingDirs().length, 0, 'cancelled clone removes its private staging directory');
   hangClone.closeAllConnections?.(); await new Promise((resolve) => hangClone.close(resolve));
 
-  // A pre-existing empty directory is restored empty rather than deleted.
+  // A pre-existing empty directory is left untouched while staging.
   const existingTarget = path.join(SANDBOX, 'http-clone-existing');
   fs.mkdirSync(existingTarget, { recursive: true });
   let hit2Resolve; let hit2 = new Promise((resolve) => { hit2Resolve = resolve; });
@@ -296,8 +394,23 @@ try {
   await Promise.race([hit2, sleep(15000).then(() => { throw new Error('second clone hang remote not reached'); })]);
   await api(base, 'POST', '/api/tasks/' + started2.data.taskId + '/cancel', {});
   eq(fs.existsSync(existingTarget), true, 'pre-existing empty clone target still exists after cancel');
-  eq(fs.readdirSync(existingTarget).length, 0, 'pre-existing empty clone target is restored empty after cancel');
+  eq(fs.readdirSync(existingTarget).length, 0, 'pre-existing empty clone target stays empty after cancel');
   hangClone2.closeAllConnections?.(); await new Promise((resolve) => hangClone2.close(resolve));
+
+  // Files created in the target while a clone is in flight must never be deleted by cleanup.
+  const raceTarget = path.join(SANDBOX, 'http-clone-race-target');
+  let raceHitResolve; let raceHit = new Promise((resolve) => { raceHitResolve = resolve; });
+  const raceServer = http.createServer(() => { if (raceHitResolve) { raceHitResolve(); raceHitResolve = null; } });
+  await new Promise((resolve) => raceServer.listen(0, '127.0.0.1', resolve));
+  const raceStarted = await api(base, 'POST', '/api/repos/clone', { url: 'http://127.0.0.1:' + raceServer.address().port + '/slow.git', path: raceTarget });
+  await Promise.race([raceHit, sleep(15000).then(() => { throw new Error('race clone hang remote was not reached'); })]);
+  fs.mkdirSync(raceTarget, { recursive: true });
+  fs.writeFileSync(path.join(raceTarget, 'user-note.txt'), 'do not delete');
+  const raceCancelled = await api(base, 'POST', '/api/tasks/' + raceStarted.data.taskId + '/cancel', {});
+  eq(raceCancelled.data.task.status, 'cancelled', 'race clone cancels');
+  eq(fs.readFileSync(path.join(raceTarget, 'user-note.txt'), 'utf8'), 'do not delete', 'cancel cleanup preserves files created in target during clone');
+  eq(cloneStagingDirs().length, 0, 'race cancel removes only its staging directory');
+  raceServer.closeAllConnections?.(); await new Promise((resolve) => raceServer.close(resolve));
 
   // Successful clone completes as a task and exposes repo capabilities.
   const cloneOkTarget = path.join(SANDBOX, 'http-clone-ok');
@@ -305,6 +418,7 @@ try {
   eq(cloneOkStarted.status, 202, 'successful clone starts as a task');
   const cloneOkTask = await pollTask(base, cloneOkStarted.data.taskId, 60000);
   eq(cloneOkTask.status, 'succeeded', 'clone task succeeds');
+  eq(cloneStagingDirs().length, 0, 'successful clone renames its staging dir to the target');
   eq(cloneOkTask.result.repo.name, 'http-clone-ok', 'clone task returns the opened repo info');
   eq(cloneOkTask.result.repo.capabilities.pull.enabled, true, 'cloned repo info includes capabilities');
 

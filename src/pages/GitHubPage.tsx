@@ -1055,11 +1055,23 @@ export function GitHubPage() {
     setLoading(true); setError(null);
     gitApi.githubOverview(repo.path).then((result) => {
       if (!alive) return;
-      setData(result); setLoading(false);
+      setData((previous) => {
+        // A background refresh must not tear down an open PR/Release dialog.
+        // If GitHub reports a transient error, keep the last good payload and
+        // surface the error inline so local form state stays mounted. Permanent
+        // errors (missing repo, revoked access) still replace the old view.
+        const transientCode = result.error?.code;
+        const transient = typeof transientCode === 'string' && ['GITHUB_TIMEOUT', 'GITHUB_UNREACHABLE', 'GITHUB_BAD_RESPONSE', 'GITHUB_API_UNAVAILABLE', 'GITHUB_RATE_LIMITED'].includes(transientCode);
+        if (previous?.repository && result.remote && !result.repository && transient) {
+          return { ...previous, error: result.error, rateLimit: result.rateLimit ?? previous.rateLimit, fetchedAt: result.fetchedAt };
+        }
+        return result;
+      });
+      setLoading(false);
     }).catch((caught) => {
       if (!alive) return;
       setError(caught instanceof Error ? caught.message : '读取 GitHub 数据失败');
-      setData(null); setLoading(false);
+      setLoading(false);
     });
     return () => { alive = false; };
   }, [repo.path, version, tick]);
@@ -1102,13 +1114,13 @@ export function GitHubPage() {
           {canCreate ? <button type="button" className="btn btn--primary btn--small" onClick={() => setPrOpen(true)}><Plus size={15} />新建 Pull Request</button> : null}
         </>}
       />
-      {loading && !data ? <GitHubSkeleton /> : error ? (
+      {loading && !data ? <GitHubSkeleton /> : error && !data ? (
         <div className="state-block state-block--error" role="alert"><CircleAlert size={27} /><strong>无法读取 GitHub 数据</strong><span>{error}</span><button type="button" className="btn btn--secondary btn--small" onClick={reload}>重新加载</button></div>
       ) : data ? (
         <>
           <GitHubAccountCard data={data} disconnecting={disconnecting} onConnect={() => setAuthOpen(true)} onDisconnect={() => { void disconnect(); }} />
-          {!data.remote ? (dataError ? (
-            <GitHubMediaError message={dataError.message} code={dataError.code} onRetry={reload} />
+          {!data.remote ? (dataError || error ? (
+            <GitHubMediaError message={dataError?.message || error || '读取 GitHub 数据失败'} code={dataError?.code} onRetry={reload} />
           ) : (
             <div className="state-block github-empty">
               <span className="state-block__icon"><Github size={27} aria-hidden="true" /></span>
@@ -1128,7 +1140,7 @@ export function GitHubPage() {
               <code className="github-empty__command">git remote add origin https://github.com/&lt;owner&gt;/&lt;repo&gt;.git</code>
             </div>
           )) : !data.repository ? (
-            <GitHubMediaError message={dataError?.message || '未能读取这个 GitHub 仓库的信息。'} code={dataError?.code} onRetry={reload} />
+            <GitHubMediaError message={dataError?.message || error || '未能读取这个 GitHub 仓库的信息。'} code={dataError?.code} onRetry={reload} />
           ) : (
             <>
               <RepositoryCard repository={data.repository} />
@@ -1143,7 +1155,7 @@ export function GitHubPage() {
                   onNavigate={navigate}
                 />
               ) : null}
-              {dataError ? <div className="github-inline-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{dataError.message}</span><button type="button" className="text-link" onClick={reload}>重新获取</button></div> : null}
+              {dataError || error ? <div className="github-inline-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{dataError?.message || error}</span><button type="button" className="text-link" onClick={reload}>重新获取</button></div> : null}
               <GitHubReleaseList
                 releases={data.releases ?? []}
                 repository={data.repository}
