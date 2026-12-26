@@ -299,7 +299,9 @@ function runGitProcess(cwd, args, env, options) {
 
 export async function runGit(cwd, args, options = {}) {
   const bridgeDir = process.env.GITRAIL_GIT_BRIDGE_DIR;
-  const attrSource = await emptyAttrSource(cwd);
+  // git apply never runs repository attribute filters; setting an attribute source
+  // for it can crash some Git versions on --reverse. Keep the guard for all other commands.
+  const attrSource = args[0] === 'apply' ? null : await emptyAttrSource(cwd);
   const effectiveOptions = attrSource ? { ...options, env: { GIT_ATTR_SOURCE: attrSource, ...(options.env ?? {}) } } : options;
   if (bridgeDir) return runGitViaBridge(cwd, args, effectiveOptions, bridgeDir);
   const env = {
