@@ -1,0 +1,122 @@
+diff --git a/server/index.mjs b/server/index.mjs
+index 6024468..8a52e22 100644
+--- a/server/index.mjs
++++ b/server/index.mjs
+@@ -17,6 +17,7 @@ import {
+   listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
+   listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts,
+ } from './git.mjs';
++import { registerRecoveryRoutes, restoreRollback } from './recovery.mjs';
+ 
+ const github = createGitHubService();
+ const oauthStateReady = (async () => {
+@@ -244,7 +245,7 @@ app.post('/api/rollback', wrap(async (req, res) => {
+ }));
+ 
+ app.post('/api/rollback/undo', wrap(async (req, res) => {
+-  const result = await mutate(req, (root) => undoRollback(root, {
++  const result = await mutate(req, (root) => restoreRollback(root, {
+     backupRef: req.body?.backupRef, expectedHead: req.body?.expectedHead, previousBranch: req.body?.previousBranch,
+     mode: req.body?.mode, indexTree: req.body?.indexTree, autoStash: req.body?.autoStash, autoStashRef: req.body?.autoStashRef,
+   }));
+@@ -424,6 +425,8 @@ app.post('/api/stashes/action', wrap(async (req, res) => {
+   res.json({ ok: true, ...result });
+ }));
+ 
++registerRecoveryRoutes(app, { wrap, rootOf, mutate });
++
+ app.post('/api/repos/forget', wrap(async (req, res) => {
+   const recents = await forgetRepo(String(req.body?.path || ''));
+   res.json({ ok: true, recents });
+diff --git a/src/App.tsx b/src/App.tsx
+index 63158e8..2f56f72 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -22,12 +22,13 @@ import { StashesPage } from './pages/StashesPage';
+ import { RemotesPage } from './pages/RemotesPage';
+ import { GitHubPage } from './pages/GitHubPage';
+ import { ReflogPage } from './pages/ReflogPage';
++import { RecoveryPage } from './pages/RecoveryPage';
+ 
+ const LAST_REPO_KEY = 'gitrail.lastRepo';
+ const THEME_KEY = 'gitrail.theme';
+ const ROLLBACK_RECEIPT_KEY = 'gitrail.rollbackReceipt';
+-const PAGE_IDS: PageId[] = ['timeline', 'overview', 'changes', 'branches', 'tags', 'stashes', 'remotes', 'github', 'reflog'];
+-const PAGE_TITLES: Record<PageId, string> = { timeline: '时间线', overview: '工作台', changes: '变更', branches: '分支', tags: '标签', stashes: '储藏', remotes: '远程', github: 'GitHub 协作', reflog: '引用日志' };
++const PAGE_IDS: PageId[] = ['timeline', 'overview', 'changes', 'branches', 'tags', 'stashes', 'recovery', 'remotes', 'github', 'reflog'];
++const PAGE_TITLES: Record<PageId, string> = { timeline: '时间线', overview: '工作台', changes: '变更', branches: '分支', tags: '标签', stashes: '储藏', recovery: '恢复中心', remotes: '远程', github: 'GitHub 协作', reflog: '引用日志' };
+ 
+ function pageFromHash(): PageId | null {
+   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
+@@ -225,6 +226,7 @@ export default function App() {
+   else if (route === 'remotes') page = <RemotesPage />;
+   else if (route === 'github') page = <GitHubPage />;
+   else if (route === 'reflog') page = <ReflogPage />;
++  else if (route === 'recovery') page = <RecoveryPage />;
+   else page = <TimelinePage />;
+   return (
+     <AppContext.Provider value={value}>
+diff --git a/src/components/CommandPalette.tsx b/src/components/CommandPalette.tsx
+index 2ce4cac..fdf6ded 100644
+--- a/src/components/CommandPalette.tsx
++++ b/src/components/CommandPalette.tsx
+@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+ import { createPortal } from 'react-dom';
+ import {
+   Archive, ArrowDown, ArrowUp, Cloud, Command, CornerDownLeft, FileDiff, FolderOpen, GitBranch, Github,
+-  GitCommitHorizontal, History, LayoutDashboard, Moon, Plus, RefreshCw, Search, Sun, Tag, X,
++  GitCommitHorizontal, History, LayoutDashboard, Moon, Plus, RefreshCw, Search, ShieldCheck, Sun, Tag, X,
+   type LucideIcon,
+ } from 'lucide-react';
+ import { gitApi } from '../api';
+@@ -27,6 +27,7 @@ const PAGES: Array<{ id: PageId; label: string; icon: LucideIcon; keywords: stri
+   { id: 'branches', label: '分支', icon: GitBranch, keywords: 'branches merge switch 合并 切换' },
+   { id: 'tags', label: '标签', icon: Tag, keywords: 'tags release 版本' },
+   { id: 'stashes', label: '储藏', icon: Archive, keywords: 'stash 暂存' },
++  { id: 'recovery', label: '恢复中心', icon: ShieldCheck, keywords: 'recovery backup restore stash 恢复 备份 回退 撤销 自动储藏' },
+   { id: 'remotes', label: '远程', icon: Cloud, keywords: 'remote fetch push pull 同步' },
+   { id: 'github', label: 'GitHub', icon: Github, keywords: 'github pull request pr issue 协作 拉取请求 议题' },
+   { id: 'reflog', label: '引用日志', icon: History, keywords: 'reflog undo 恢复' },
+diff --git a/src/components/Sidebar.tsx b/src/components/Sidebar.tsx
+index 9f22197..d1a2924 100644
+--- a/src/components/Sidebar.tsx
++++ b/src/components/Sidebar.tsx
+@@ -1,7 +1,7 @@
+ import { useEffect, useRef } from 'react';
+ import {
+   Archive, ChevronDown, Cloud, Command, FileDiff, FolderGit2, FolderOpen, GitBranch, Github,
+-  GitCommitHorizontal, History, LayoutDashboard, Moon, Sun, Tag, X, type LucideIcon,
++  GitCommitHorizontal, History, LayoutDashboard, Moon, ShieldCheck, Sun, Tag, X, type LucideIcon,
+ } from 'lucide-react';
+ import { LogoMark, Wordmark } from './Logo';
+ import { Avatar } from './Avatar';
+@@ -23,6 +23,7 @@ const OBSERVE: NavDef[] = [
+ const LIBRARY: NavDef[] = [
+   { id: 'tags', label: '标签', icon: Tag },
+   { id: 'stashes', label: '储藏', icon: Archive },
++  { id: 'recovery', label: '恢复中心', icon: ShieldCheck },
+   { id: 'remotes', label: '远程', icon: Cloud },
+   { id: 'github', label: 'GitHub', icon: Github },
+   { id: 'reflog', label: '引用日志', icon: History },
+diff --git a/src/main.tsx b/src/main.tsx
+index f06ee94..36fd357 100644
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -11,6 +11,7 @@ import './styles/collections.css';
+ import './styles/palette.css';
+ import './styles/landing.css';
+ import './styles/github.css';
++import './styles/recovery.css';
+ import App from './App';
+ 
+ createRoot(document.getElementById('root')!).render(<App />);
+diff --git a/src/types.ts b/src/types.ts
+index 371fe6f..832df44 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -1,4 +1,4 @@
+-export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'remotes' | 'github' | 'reflog';
++export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'recovery' | 'remotes' | 'github' | 'reflog';
+ 
+ export interface OperationState {
+   type: 'rebase' | 'merge' | 'cherry-pick' | 'revert' | 'bisect' | string;

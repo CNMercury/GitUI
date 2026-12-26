@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Check, RotateCcw, Undo2, X } from 'lucide-react';
+import { Check, ShieldCheck, Undo2, X } from 'lucide-react';
 import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
+import { recoveryApi } from '../lib/recoveryApi';
 
 export function RollbackBanner() {
   const { repo, rollbackReceipt: receipt, setRollbackReceipt, toast, refresh } = useApp();
@@ -11,11 +12,25 @@ export function RollbackBanner() {
     if (!receipt) return;
     setBusy(true);
     try {
-      const result = await gitApi.undoRollback(repo.path, {
-        backupRef: receipt.backupRef, expectedHead: receipt.newHead, previousBranch: receipt.previousBranch,
-        mode: receipt.mode, indexTree: receipt.oldIndexTree, autoStash: receipt.autoStash, autoStashRef: receipt.autoStashRef ?? null,
-      });
-      toast(result.restoredAutoStash ? '已撤销回退，并恢复了回退前的未提交更改' : '已撤销回退，分支已回到 ' + receipt.oldShort, 'success');
+      let restoredAutoStash = false;
+      try {
+        const result = await recoveryApi.restoreBackup(repo.path, receipt.backupRef);
+        restoredAutoStash = result.restoredAutoStash;
+      } catch (error) {
+        // Backups created by older Gitrail versions have no server-side
+        // metadata; fall back to the original receipt payload for those, and
+        // for a host whose recovery routes are not wired yet.
+        if (error instanceof ApiError && (error.code === 'BACKUP_METADATA_MISSING' || error.code === 'UNKNOWN' || error.status === 404)) {
+          const legacy = await gitApi.undoRollback(repo.path, {
+            backupRef: receipt.backupRef, expectedHead: receipt.newHead, previousBranch: receipt.previousBranch,
+            mode: receipt.mode, indexTree: receipt.oldIndexTree, autoStash: receipt.autoStash, autoStashRef: receipt.autoStashRef ?? null,
+          });
+          restoredAutoStash = Boolean(legacy.restoredAutoStash);
+        } else {
+          throw error;
+        }
+      }
+      toast(restoredAutoStash ? '已撤销回退，并恢复了回退前的未提交更改' : '已撤销回退，分支已回到 ' + receipt.oldShort, 'success');
       setRollbackReceipt(null);
       await refresh();
     } catch (error) {
@@ -32,10 +47,11 @@ export function RollbackBanner() {
       <span className="rollback-banner__icon"><Check size={16} /></span>
       <div className="rollback-banner__copy">
         <strong>已回退到 <code>{receipt.newShort}</code>{receipt.previousBranch ? ' · ' + receipt.previousBranch : ''}</strong>
-        <span>原位置 <code>{receipt.oldShort}</code> 已安全备份{receipt.autoStash ? '，未提交的更改已存入「储藏」' : ''}。可以一键撤销这次回退。</span>
+        <span>原位置 <code>{receipt.oldShort}</code> 已安全备份{receipt.autoStash ? '，未提交的更改已存入「储藏」' : ''}。关闭这条提示也没关系，可以在「恢复中心」继续恢复。</span>
       </div>
       <button type="button" className="btn btn--small btn--primary" onClick={() => { void undo(); }} disabled={busy}><Undo2 size={14} />{busy ? '撤销中…' : '撤销回退'}</button>
-      <button type="button" className="icon-btn rollback-banner__close" aria-label="关闭回退提示" onClick={() => setRollbackReceipt(null)}><X size={16} /></button>
+      <button type="button" className="btn btn--ghost btn--small rollback-banner__recovery" onClick={() => { window.location.hash = '#/recovery'; }}><ShieldCheck size={14} />恢复中心</button>
+      <button type="button" className="icon-btn rollback-banner__close" aria-label="关闭回退提示（备份仍保留在恢复中心）" title="关闭提示；备份仍保留在恢复中心" onClick={() => { setRollbackReceipt(null); toast('已关闭提示条，备份仍保留在恢复中心', 'info'); }}><X size={16} /></button>
     </div>
   );
 }

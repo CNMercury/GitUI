@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { parseGitHubRemoteUrl } from './github-url.mjs';
+import { forgetBackup, rememberBackup } from './recovery-store.mjs';
 
 const execFileAsync = promisify(execFile);
 const BASE_ARGS = ['-c', 'core.quotepath=false', '-c', 'color.ui=false', '-c', 'core.pager=cat'];
@@ -863,7 +864,18 @@ export async function rollbackTo(repo, targetRev, mode = 'mixed') {
   const reset = await runGit(repo, ['reset', '--' + mode, target], { allowFail: true, timeout: 120000 });
   if (!reset.ok) throw gitErrorFromResult(reset);
   const newHeadRes = await gitOrThrow(repo, ['rev-parse', 'HEAD']);
-  return { backupRef, oldHead, oldShort: oldHead.slice(0, 7), newHead: newHeadRes.stdout.trim(), newShort: target.slice(0, 7), mode, previousBranch, oldIndexTree, autoStash, autoStashRef, stashMessage, at: new Date().toISOString() };
+  const newHead = newHeadRes.stdout.trim();
+  const nextIndexRes = await runGit(repo, ['write-tree'], { allowFail: true });
+  const receipt = { backupRef, oldHead, oldShort: oldHead.slice(0, 7), newHead, newShort: target.slice(0, 7), mode, previousBranch, oldIndexTree, newIndexTree: nextIndexRes.ok ? nextIndexRes.stdout.trim() : null, autoStash, autoStashRef, stashMessage, at: new Date().toISOString() };
+  // Persist the receipt outside the browser so the recovery centre can find the
+  // staging snapshot and the auto stash after a refresh, a repo switch or a
+  // dismissed banner. Rollback already succeeded: a metadata write failure must
+  // not turn it into an error, because the banner receipt still works.
+  try {
+    const gitDir = await getGitDir(repo);
+    await rememberBackup(gitDir, receipt);
+  } catch { /* best effort; the backup ref itself is still available */ }
+  return receipt;
 }
 
 export async function undoRollback(repo, payload = {}) {
@@ -911,6 +923,7 @@ export async function undoRollback(repo, payload = {}) {
     }
   }
   await runGit(repo, ['update-ref', '-d', backupRef]);
+  try { await forgetBackup(await getGitDir(repo), backupRef); } catch { /* stale metadata is ignored by the recovery listing */ }
   return { head: oldHead, short: oldHead.slice(0, 7), restoredAutoStash: Boolean(autoStashRef) };
 }
 
