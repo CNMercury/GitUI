@@ -20,7 +20,9 @@
     "test:ui:conflict": "node scripts/ui-dom-conflict.mjs",
     "test:ui:landing": "node scripts/ui-dom-landing.mjs",
     "test:ui:readonly": "node scripts/ui-dom-readonly.mjs",
-    "test:ui:github": "node scripts/ui-dom-github.mjs"
+    "test:ui:github": "node scripts/ui-dom-github.mjs",
+    "test:patch-ops": "node scripts/test-patch-ops.mjs",
+    "test:ui:w3": "node scripts/ui-dom-w3.mjs"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.2.6",
