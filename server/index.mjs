@@ -14,6 +14,7 @@ import {
   listBranches, createBranch, switchBranch, checkoutDetached, checkoutRemote, renameBranch, deleteBranch,
   mergeBranch, rebaseBranch, cherryPickCommit, revertCommit, continueOperation, abortOperation,
   skipOperation,
+  getRebaseRange, previewInteractiveRebase, startInteractiveRebase, recoverInteractiveRebase,
   listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
   listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts,
 } from './git.mjs';
@@ -288,6 +289,30 @@ app.post('/api/branches/merge', wrap(async (req, res) => {
 
 app.post('/api/branches/rebase', wrap(async (req, res) => {
   const result = await mutate(req, (root) => rebaseBranch(root, req.body?.onto));
+  res.json({ ok: true, ...result });
+}));
+
+app.get('/api/rebase/range', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await getRebaseRange(root, String(req.query.base || '')));
+}));
+
+app.post('/api/rebase/preview', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await previewInteractiveRebase(root, { base: req.body?.base, todo: req.body?.todo }));
+}));
+
+app.post('/api/rebase/start', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => startInteractiveRebase(root, { base: req.body?.base, todo: req.body?.todo }));
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/rebase/recover', wrap(async (req, res) => {
+  const result = await mutate(req, (root) => recoverInteractiveRebase(root, {
+    backupRef: req.body?.backupRef,
+    expectedHead: req.body?.expectedHead,
+    previousBranch: req.body?.previousBranch,
+  }));
   res.json({ ok: true, ...result });
 }));
 

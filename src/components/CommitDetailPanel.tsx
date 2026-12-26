@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Copy, FileCode2, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, LoaderCircle,
-  LocateFixed, MoreHorizontal, RotateCcw, Tag, Undo2, X,
+  ListOrdered, LocateFixed, MoreHorizontal, RotateCcw, Tag, Undo2, X,
 } from 'lucide-react';
 import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
@@ -53,6 +53,13 @@ export function CommitDetailPanel({
   function buildMenu(item: CommitDetail): MenuItem[] {
     const target: CommitTarget = { hash: item.hash, short: item.short, subject: item.subject, date: item.date };
     return [
+      {
+        label: '从此提交开始交互式变基',
+        description: item.parents.length === 1 ? '重排、合并、改词或删除此提交到 HEAD 的历史' : '仅支持线性历史中的非合并、非根提交',
+        icon: ListOrdered,
+        disabled: operationPending || item.parents.length !== 1,
+        onClick: () => openModal({ type: 'rebase', base: item.parents[0], startHash: item.hash }),
+      },
       {
         label: '拣选此提交', description: '把改动应用到当前分支', icon: GitPullRequest, disabled: operationPending,
         onClick: () => confirm({

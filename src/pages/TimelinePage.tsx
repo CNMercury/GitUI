@@ -1,7 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown, CircleAlert, Cloud, GitBranch, GitCommitHorizontal, GitMerge, LoaderCircle,
-  Plus, RefreshCw, Search, Tag, X,
+  ListOrdered, Plus, RefreshCw, Search, Tag, X,
 } from 'lucide-react';
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
@@ -156,6 +156,7 @@ export function TimelinePage() {
         description={description}
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={() => { setReloadTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
+          <button type="button" className="btn btn--secondary btn--small" onClick={() => openModal({ type: 'rebase' })} disabled={repo.empty || Boolean(repo.operation)} title={repo.operation ? '请先完成或中止当前操作' : '编辑提交历史：pick / reword / squash / fixup / drop'}><ListOrdered size={15} />交互式变基</button>
           <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><Plus size={15} />新建分支</button>
         </>}
       />

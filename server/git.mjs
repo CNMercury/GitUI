@@ -234,12 +234,71 @@ export async function getOperationState(repo) {
   async function exists(name) {
     try { await fs.access(path.join(dir, name)); return true; } catch { return false; }
   }
-  if (await exists('rebase-merge') || await exists('rebase-apply')) return { type: 'rebase', label: '变基进行中', command: 'rebase' };
+  if (await exists('rebase-merge') || await exists('rebase-apply')) {
+    const state = { type: 'rebase', label: '变基进行中', command: 'rebase' };
+    try {
+      state.interactive = (await fileExists(path.join(rebaseStateDir(dir), 'state.json')))
+        && (await fileExists(path.join(dir, 'rebase-merge', 'interactive')));
+      const progress = await readRebaseProgress(dir);
+      state.step = progress.step;
+      state.total = progress.total;
+      state.current = progress.current;
+      state.remaining = progress.remaining;
+      state.originalHead = progress.originalHead;
+      state.stoppedSha = progress.stoppedSha;
+    } catch { /* 进度信息是增强展示，读取失败不影响操作状态 */ }
+    return state;
+  }
   if (await exists('MERGE_HEAD')) return { type: 'merge', label: '合并进行中', command: 'merge' };
   if (await exists('CHERRY_PICK_HEAD')) return { type: 'cherry-pick', label: '拣选进行中', command: 'cherry-pick' };
   if (await exists('REVERT_HEAD')) return { type: 'revert', label: '还原进行中', command: 'revert' };
   if (await exists('BISECT_LOG')) return { type: 'bisect', label: '二分查找进行中', command: 'bisect' };
   return null;
+}
+
+const REBASE_ACTIONS = ['pick', 'reword', 'squash', 'fixup', 'drop'];
+const REBASE_STATE_NAME = 'gitrail-rebase';
+const REBASE_BACKUP_PREFIX = 'refs/gitrail/rebase-backups/';
+const REBASE_MAX_COMMITS = 120;
+
+function rebaseStateDir(gitDir) { return path.join(gitDir, REBASE_STATE_NAME); }
+
+function posixPath(value) { return String(value).replace(/\\/g, '/'); }
+
+async function fileExists(file) {
+  try { await fs.access(file); return true; } catch { return false; }
+}
+
+async function readTextOrEmpty(file) {
+  try { return await fs.readFile(file, 'utf8'); } catch { return ''; }
+}
+
+function parseRebaseTodoLine(line) {
+  const text = String(line || '').trim();
+  if (!text || text.startsWith('#')) return null;
+  const match = text.match(/^([A-Za-z-]+)\s+([0-9a-fA-F]{4,64})(?:\s+(.*))?$/);
+  if (!match) return null;
+  return { action: match[1].toLowerCase(), hash: match[2], subject: (match[3] || '').trim() };
+}
+
+async function readRebaseProgress(dir) {
+  const mergeDir = path.join(dir, 'rebase-merge');
+  const [msgnumText, endText, doneText, todoText, stoppedText, origHeadText] = await Promise.all([
+    readTextOrEmpty(path.join(mergeDir, 'msgnum')),
+    readTextOrEmpty(path.join(mergeDir, 'end')),
+    readTextOrEmpty(path.join(mergeDir, 'done')),
+    readTextOrEmpty(path.join(mergeDir, 'git-rebase-todo')),
+    readTextOrEmpty(path.join(mergeDir, 'stopped-sha')),
+    readTextOrEmpty(path.join(mergeDir, 'orig-head')),
+  ]);
+  const doneLines = doneText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const last = parseRebaseTodoLine(doneLines[doneLines.length - 1] || '');
+  const current = last ? { action: last.action, hash: last.hash, short: last.hash.slice(0, 7), subject: last.subject } : null;
+  const step = Number(msgnumText.trim()) || (doneLines.length || null);
+  const total = Number(endText.trim()) || null;
+  const remaining = todoText.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith('#')).length;
+  const stoppedSha = stoppedText.trim();
+  return { step, total, current, remaining, stoppedSha: stoppedSha || null, originalHead: origHeadText.trim() || null };
 }
 
 async function assertNoOperation(repo) {
@@ -663,6 +722,407 @@ export async function rebaseBranch(repo, onto) {
   throw gitErrorFromResult(r);
 }
 
+function normalizeRebaseMessage(value) {
+  return String(value ?? '').replace(/\r\n?/g, '\n').replace(/\s+$/, '');
+}
+
+function firstRebaseLine(message) {
+  return normalizeRebaseMessage(message).split('\n')[0].trim();
+}
+
+function rebaseTodoError(code, message, extra = {}) {
+  return { code, message, ...extra };
+}
+
+// Validate a user-supplied todo list against the commits in the rebase range and
+// predict the resulting history without touching the repository.
+export function planRebaseTodo(commits, todo) {
+  if (!Array.isArray(todo)) {
+    return { errors: [rebaseTodoError('INVALID_TODO', '待办列表格式无效。')], steps: [], result: [], summary: null };
+  }
+  const byHash = new Map(commits.map((commit) => [commit.hash, commit]));
+  const errors = [];
+  const seen = new Set();
+  const items = [];
+  todo.forEach((raw, index) => {
+    const hash = typeof raw?.hash === 'string' ? raw.hash.trim() : '';
+    const action = typeof raw?.action === 'string' ? raw.action : '';
+    const commit = byHash.get(hash) || null;
+    if (!commit) errors.push(rebaseTodoError('UNKNOWN_COMMIT', '待办列表中包含不属于该范围的提交。', { index, hash }));
+    if (commit && seen.has(hash)) errors.push(rebaseTodoError('DUPLICATE_COMMIT', '提交 ' + commit.short + ' 在待办列表中出现了多次。', { index, hash }));
+    if (commit) seen.add(hash);
+    if (!REBASE_ACTIONS.includes(action)) errors.push(rebaseTodoError('INVALID_ACTION', '未知的待办动作：' + (action || '(空)'), { index, hash }));
+    const message = normalizeRebaseMessage(raw?.message ?? '');
+    if (action === 'reword' && !message.trim()) errors.push(rebaseTodoError('REWORD_MESSAGE_REQUIRED', '改词（reword）需要填写新的提交信息' + (commit ? '：' + commit.short : '。'), { index, hash }));
+    if (message.length > 30000) errors.push(rebaseTodoError('MESSAGE_TOO_LONG', '提交信息过长（最多 30000 个字符）。', { index, hash }));
+    items.push({ index, hash, action, message, commit });
+  });
+  for (const commit of commits) {
+    if (!seen.has(commit.hash)) errors.push(rebaseTodoError('MISSING_COMMIT', '待办列表缺少提交 ' + commit.short + '（' + commit.subject + '）。如果要删除它，请把动作设为 drop。', { hash: commit.hash }));
+  }
+  let hasKept = false;
+  for (const item of items) {
+    if (item.action === 'drop') continue;
+    if ((item.action === 'squash' || item.action === 'fixup') && !hasKept) {
+      errors.push(rebaseTodoError('SQUASH_WITHOUT_PARENT', (item.action === 'squash' ? 'squash' : 'fixup') + ' 前面没有可以合并的提交。第一个保留的提交必须是 pick 或 reword。', { index: item.index, hash: item.hash }));
+    }
+    hasKept = true;
+  }
+  if (errors.length > 0) return { errors, steps: [], result: [], summary: null };
+
+  const steps = items.map((item) => ({
+    index: item.index,
+    action: item.action,
+    hash: item.hash,
+    short: item.commit.short,
+    subject: item.commit.subject,
+    resultSubject: null,
+    dropped: item.action === 'drop',
+  }));
+  const kept = items.filter((item) => item.action !== 'drop');
+  const result = [];
+  let cursor = 0;
+  let groupIndex = 0;
+  while (cursor < kept.length) {
+    const group = [kept[cursor]];
+    cursor += 1;
+    while (cursor < kept.length && (kept[cursor].action === 'squash' || kept[cursor].action === 'fixup')) {
+      group.push(kept[cursor]);
+      cursor += 1;
+    }
+    const leader = group[0];
+    const hasSquash = group.some((item) => item.action === 'squash');
+    const hasFixup = group.some((item) => item.action === 'fixup');
+    const leaderMessage = leader.action === 'reword' ? (leader.message || leader.commit.message) : leader.commit.message;
+    let override = '';
+    for (const member of group.slice(1)) {
+      if (member.message.trim()) override = member.message;
+    }
+    let message = leaderMessage;
+    if (hasSquash) {
+      if (override.trim()) message = override;
+      else {
+        const parts = [leaderMessage];
+        for (const member of group.slice(1)) if (member.action === 'squash') parts.push(member.commit.message);
+        message = parts.join('\n\n');
+      }
+    } else if (leader.action !== 'reword') {
+      message = leader.commit.message;
+    }
+    message = normalizeRebaseMessage(message);
+    const subject = firstRebaseLine(message) || leader.commit.subject;
+    const kind = hasSquash ? 'squash' : (hasFixup ? 'fixup' : (leader.action === 'reword' ? 'reword' : 'pick'));
+    result.push({
+      kind,
+      sources: group.map((item) => item.hash),
+      sourceShorts: group.map((item) => item.commit.short),
+      subject,
+      message,
+      originalSubject: leader.commit.subject,
+      group: groupIndex,
+    });
+    for (const member of group) {
+      steps[member.index].resultSubject = subject;
+      steps[member.index].group = groupIndex;
+    }
+    groupIndex += 1;
+  }
+  const counts = { pick: 0, reword: 0, squash: 0, fixup: 0, drop: 0 };
+  for (const item of items) counts[item.action] += 1;
+  const droppedHashes = new Set(items.filter((item) => item.action === 'drop').map((item) => item.hash));
+  const keptOrder = items.filter((item) => item.action !== 'drop').map((item) => item.hash);
+  const originalKeptOrder = commits.map((commit) => commit.hash).filter((hash) => !droppedHashes.has(hash));
+  const reordered = keptOrder.join(',') !== originalKeptOrder.join(',');
+  const summary = {
+    original: commits.length,
+    result: result.length,
+    pick: counts.pick,
+    reword: counts.reword,
+    squash: counts.squash,
+    fixup: counts.fixup,
+    drop: counts.drop,
+    reordered,
+    changed: counts.reword + counts.squash + counts.fixup + counts.drop > 0 || reordered,
+  };
+  return { errors, steps, result, summary };
+}
+
+export async function getRebaseRange(repo, baseRev) {
+  if (typeof baseRev !== 'string' || !baseRev.trim() || baseRev.startsWith('-')) {
+    throw new GitrailError('请选择一个变基基准提交。', { code: 'REBASE_BASE_REQUIRED' });
+  }
+  const base = await resolveCommit(repo, baseRev);
+  const headRes = await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (!headRes.ok) throw new GitrailError('当前仓库还没有提交，无法进行交互式变基。', { code: 'NO_HEAD' });
+  const head = headRes.stdout.trim();
+  if (base === head) throw new GitrailError('所选范围为空：基准提交已经是当前 HEAD。请选择要改写的提交。', { code: 'EMPTY_REBASE_RANGE' });
+  const mergeBaseRes = await runGit(repo, ['merge-base', base, head]);
+  const mergeBase = mergeBaseRes.ok ? mergeBaseRes.stdout.trim() : '';
+  if (!mergeBase) throw new GitrailError('所选基准与当前 HEAD 没有共同历史，无法交互式变基。', { code: 'REBASE_BASE_NOT_ANCESTOR' });
+
+  const fmt = '%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%b%x1e';
+  const logRes = await gitOrThrow(repo, ['log', '--reverse', '--topo-order', '--format=' + fmt, base + '..' + head], { maxBuffer: 64 * 1024 * 1024 });
+  const commits = [];
+  for (let part of logRes.stdout.split('\x1e')) {
+    part = part.replace(/^\r?\n/, '');
+    if (!part.trim()) continue;
+    const f = part.split('\x1f');
+    if (f.length < 7) continue;
+    const parents = f[1] ? f[1].split(' ').filter(Boolean) : [];
+    const subject = f[5].trim();
+    const body = f[6].replace(/\s+$/, '');
+    const message = normalizeRebaseMessage(body.trim() ? subject + '\n\n' + body.trim() : subject);
+    commits.push({ hash: f[0], short: f[0].slice(0, 7), parents, author: f[2], email: f[3], authorDate: f[4], subject, body: body.trim(), message });
+  }
+
+  const blockers = [];
+  const operation = await getOperationState(repo);
+  if (operation) blockers.push({ code: 'OPERATION_IN_PROGRESS', message: '当前有未完成的' + operation.label.replace('进行中', '') + '，请先继续或中止它。' });
+  const status = await getStatus(repo);
+  if (status.files.some((file) => !file.untracked)) blockers.push({ code: 'DIRTY_WORKTREE', message: '当前有未提交的更改。请先提交或储藏它们，再开始交互式变基。' });
+  if (commits.length === 0) blockers.push({ code: 'EMPTY_REBASE_RANGE', message: '所选范围内没有可改写的提交。' });
+  if (commits.length > REBASE_MAX_COMMITS) blockers.push({ code: 'RANGE_TOO_LARGE', message: '一次最多重写 ' + REBASE_MAX_COMMITS + ' 个提交，请选择更近的起始提交。' });
+  let nonLinear = commits.some((commit) => commit.parents.length !== 1);
+  if (!nonLinear) {
+    for (let i = 0; i < commits.length; i++) {
+      const expected = i === 0 ? mergeBase : commits[i - 1].hash;
+      if (commits[i].parents[0] !== expected) { nonLinear = true; break; }
+    }
+  }
+  if (nonLinear) blockers.push({ code: 'NON_LINEAR_HISTORY', message: '所选范围包含合并提交或非线性历史。交互式变基目前仅支持线性的提交序列。' });
+
+  const warnings = [];
+  const sym = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branch = sym.ok && sym.stdout.trim() ? sym.stdout.trim() : null;
+  if (!branch) warnings.push({ code: 'DETACHED_HEAD', message: '当前处于分离 HEAD 状态；变基完成后不会移动任何本地分支。' });
+  else {
+    const upstream = await runGit(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
+    if (upstream.ok && upstream.stdout.trim()) warnings.push({ code: 'UPSTREAM_BRANCH', message: '当前分支已有上游 ' + upstream.stdout.trim() + '。重写已推送的历史后需要强制推送，Gitrail 不提供强推。' });
+  }
+  if (status.files.some((file) => file.untracked)) warnings.push({ code: 'UNTRACKED_FILES', message: '工作区存在未跟踪文件，它们不会进入变基；若与重放的提交冲突，Git 会中止并保留现场。' });
+
+  const baseSubjectRes = await runGit(repo, ['show', '-s', '--format=%s', base]);
+  const headSubjectRes = await runGit(repo, ['show', '-s', '--format=%s', head]);
+  return {
+    base: { hash: base, short: base.slice(0, 7), subject: baseSubjectRes.ok ? baseSubjectRes.stdout.trim() : '' },
+    head: { hash: head, short: head.slice(0, 7), subject: headSubjectRes.ok ? headSubjectRes.stdout.trim() : '' },
+    branch,
+    detached: !branch,
+    mergeBase,
+    commits,
+    blockers,
+    warnings,
+  };
+}
+
+export async function previewInteractiveRebase(repo, { base, todo } = {}) {
+  const range = await getRebaseRange(repo, base);
+  const input = Array.isArray(todo) ? todo : range.commits.map((commit) => ({ action: 'pick', hash: commit.hash }));
+  const plan = planRebaseTodo(range.commits, input);
+  const warnings = [...range.warnings];
+  if (plan.summary && (plan.summary.reordered || plan.summary.drop > 0 || plan.summary.squash > 0 || plan.summary.fixup > 0)) {
+    warnings.push({ code: 'CONFLICT_POSSIBLE', message: '重排、合并或删除提交会改变补丁的上下文，可能产生冲突；若发生冲突，可在顶部横幅继续、跳过或中止。' });
+  }
+  return { ...range, ...plan, warnings, valid: range.blockers.length === 0 && plan.errors.length === 0 };
+}
+
+function rebaseEditorEnv(gitDir) {
+  const stateDir = rebaseStateDir(gitDir);
+  return {
+    GITRAIL_REBASE_DIR: posixPath(stateDir),
+    GITRAIL_REBASE_META: posixPath(path.join(gitDir, 'rebase-merge')),
+    GIT_SEQUENCE_EDITOR: 'sh "$GITRAIL_REBASE_DIR/seq-editor.sh"',
+    GIT_EDITOR: 'sh "$GITRAIL_REBASE_DIR/message-editor.sh"',
+  };
+}
+
+const REBASE_SEQ_EDITOR = [
+  '#!/bin/sh',
+  '# Gitrail interactive rebase sequence editor: replace the generated todo with the user plan.',
+  'if [ -f "$GITRAIL_REBASE_DIR/todo.txt" ]; then',
+  '  cat "$GITRAIL_REBASE_DIR/todo.txt" > "$1"',
+  'fi',
+  'exit 0',
+  '',
+].join('\n');
+
+const REBASE_MESSAGE_EDITOR = [
+  '#!/bin/sh',
+  '# Gitrail interactive rebase message editor: apply planned reword/squash messages.',
+  'if [ -n "$GITRAIL_REBASE_DIR" ] && [ -n "$GITRAIL_REBASE_META" ]; then',
+  '  line=$(tail -n 1 "$GITRAIL_REBASE_META/done" 2>/dev/null)',
+  "  sha=$(printf '%s\\n' \"$line\" | awk '{print $2}')",
+  '  if [ -n "$sha" ] && [ -f "$GITRAIL_REBASE_DIR/messages/$sha.txt" ]; then',
+  '    cat "$GITRAIL_REBASE_DIR/messages/$sha.txt" > "$1"',
+  '  fi',
+  'fi',
+  'exit 0',
+  '',
+].join('\n');
+
+async function interactiveRebaseEnv(repo, state) {
+  if (!state || state.type !== 'rebase' || !state.interactive) return {};
+  const gitDir = await getGitDir(repo);
+  if (!(await fileExists(path.join(rebaseStateDir(gitDir), 'state.json')))) return {};
+  return rebaseEditorEnv(gitDir);
+}
+
+async function cleanupInteractiveRebaseState(repo) {
+  try { const gitDir = await getGitDir(repo); await fs.rm(rebaseStateDir(gitDir), { recursive: true, force: true }); } catch { /* state cleanup is best effort */ }
+}
+
+async function restoreInterruptedRebase(repo, snapshot) {
+  try {
+    const headNow = (await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD'])).stdout.trim();
+    const sym = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    const branchNow = sym.ok ? sym.stdout.trim() : null;
+    if (headNow === snapshot.oldHead && branchNow === snapshot.branch) return false;
+    if (snapshot.branch) {
+      const branchRef = await runGit(repo, ['rev-parse', '--verify', '--quiet', 'refs/heads/' + snapshot.branch]);
+      if (branchRef.ok && branchRef.stdout.trim() === snapshot.oldHead) await runGit(repo, ['checkout', '-f', snapshot.branch], { allowFail: true, timeout: 60000 });
+      else await runGit(repo, ['checkout', '-f', '--detach', snapshot.oldHead], { allowFail: true, timeout: 60000 });
+    } else {
+      await runGit(repo, ['checkout', '-f', '--detach', snapshot.oldHead], { allowFail: true, timeout: 60000 });
+    }
+    await runGit(repo, ['reset', '--hard', snapshot.oldHead], { allowFail: true, timeout: 60000 });
+    return true;
+  } catch { return false; }
+}
+
+export async function startInteractiveRebase(repo, { base, todo } = {}) {
+  await assertNoOperation(repo);
+  const range = await getRebaseRange(repo, base);
+  if (range.blockers.length > 0) {
+    const first = range.blockers[0];
+    throw new GitrailError(first.message, { status: 409, code: first.code, detail: range.blockers.map((blocker) => blocker.message).join('\n') });
+  }
+  const plan = planRebaseTodo(range.commits, todo);
+  if (plan.errors.length > 0) {
+    const first = plan.errors[0];
+    throw new GitrailError(first.message, { status: 400, code: first.code, detail: plan.errors.map((error) => error.message).join('\n') });
+  }
+
+  const gitDir = await getGitDir(repo);
+  const stateDir = rebaseStateDir(gitDir);
+  await fs.rm(stateDir, { recursive: true, force: true });
+  await fs.mkdir(path.join(stateDir, 'messages'), { recursive: true });
+  const byHash = new Map(range.commits.map((commit) => [commit.hash, commit]));
+  const todoItems = todo.map((item) => ({
+    hash: item.hash,
+    action: item.action,
+    ...(typeof item.message === 'string' ? { message: normalizeRebaseMessage(item.message) } : {}),
+  }));
+  const todoText = todoItems.map((item) => item.action + ' ' + item.hash + ' ' + String(byHash.get(item.hash)?.subject || '').replace(/[\r\n]+/g, ' ')).join('\n') + '\n';
+  await fs.writeFile(path.join(stateDir, 'todo.txt'), todoText, 'utf8');
+
+  const messageFiles = new Map();
+  const kept = todoItems.filter((item) => item.action !== 'drop');
+  let cursor = 0;
+  while (cursor < kept.length) {
+    const group = [kept[cursor]];
+    cursor += 1;
+    while (cursor < kept.length && (kept[cursor].action === 'squash' || kept[cursor].action === 'fixup')) {
+      group.push(kept[cursor]);
+      cursor += 1;
+    }
+    const leader = group[0];
+    if (leader.action === 'reword') {
+      messageFiles.set(leader.hash, normalizeRebaseMessage(leader.message || byHash.get(leader.hash).message));
+    }
+    const hasSquash = group.some((item) => item.action === 'squash');
+    if (hasSquash && group.length > 1) {
+      let override = '';
+      for (const member of group.slice(1)) if (member.message && member.message.trim()) override = member.message;
+      if (override.trim()) messageFiles.set(group[group.length - 1].hash, normalizeRebaseMessage(override));
+    }
+  }
+  for (const [hash, text] of messageFiles) {
+    await fs.writeFile(path.join(stateDir, 'messages', hash + '.txt'), text + '\n', 'utf8');
+  }
+  await fs.writeFile(path.join(stateDir, 'seq-editor.sh'), REBASE_SEQ_EDITOR, 'utf8');
+  await fs.writeFile(path.join(stateDir, 'message-editor.sh'), REBASE_MESSAGE_EDITOR, 'utf8');
+
+  const oldHead = range.head.hash;
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 17);
+  const backupRef = REBASE_BACKUP_PREFIX + stamp + '-' + Math.random().toString(36).slice(2, 6);
+  const backup = await runGit(repo, ['update-ref', backupRef, oldHead]);
+  if (!backup.ok) {
+    await fs.rm(stateDir, { recursive: true, force: true }).catch(() => {});
+    throw gitErrorFromResult(backup);
+  }
+  const stateRecord = {
+    version: 1,
+    base: range.base.hash,
+    originalHead: oldHead,
+    branch: range.branch,
+    detached: range.detached,
+    backupRef,
+    startedAt: new Date().toISOString(),
+    todo: todoItems,
+    resultCount: plan.summary.result,
+  };
+  await fs.writeFile(path.join(stateDir, 'state.json'), JSON.stringify(stateRecord, null, 2), 'utf8');
+
+  const r = await runGit(repo, ['rebase', '-i', base], { allowFail: true, timeout: 180000, env: rebaseEditorEnv(gitDir) });
+  if (r.ok) {
+    const newHead = (await gitOrThrow(repo, ['rev-parse', '--verify', 'HEAD'])).stdout.trim();
+    await fs.rm(stateDir, { recursive: true, force: true }).catch(() => {});
+    return {
+      head: newHead,
+      short: newHead.slice(0, 7),
+      oldHead,
+      oldShort: oldHead.slice(0, 7),
+      previousBranch: range.branch,
+      backupRef,
+      summary: plan.summary,
+      result: plan.result,
+    };
+  }
+  const after = await getOperationState(repo);
+  if (after && after.type === 'rebase') {
+    const afterStatus = await getStatus(repo);
+    if (afterStatus.files.some((file) => file.conflicted)) throw conflictErrorFromResult(r);
+    const detail = [r.stdout, r.stderr].filter(Boolean).join('\n').trim();
+    if (/nothing to commit|nothing left to commit|No changes - did you forget|--skip/i.test(detail)) {
+      throw new GitrailError('当前步骤没有可提交的更改。可以跳过这个提交，或中止本次变基。', { status: 409, code: 'EMPTY_OPERATION', detail });
+    }
+    throw gitErrorFromResult(r);
+  }
+  const restored = await restoreInterruptedRebase(repo, { oldHead, branch: range.branch });
+  await fs.rm(stateDir, { recursive: true, force: true }).catch(() => {});
+  if (restored) {
+    throw new GitrailError('交互式变基意外中断，已自动恢复到操作前的 HEAD。', { code: 'REBASE_FAILED_RESTORED', detail: cleanOutput(r) });
+  }
+  throw gitErrorFromResult(r);
+}
+
+export async function recoverInteractiveRebase(repo, payload = {}) {
+  await assertNoOperation(repo);
+  const backupRef = String(payload.backupRef || '');
+  const backupTail = backupRef.startsWith(REBASE_BACKUP_PREFIX) ? backupRef.slice(REBASE_BACKUP_PREFIX.length) : '';
+  if (!backupTail || !/^[A-Za-z0-9._-]+$/.test(backupTail)) throw new GitrailError('无效的变基备份。', { code: 'INVALID_REBASE_BACKUP' });
+  const backup = await runGit(repo, ['rev-parse', '--verify', '--quiet', backupRef + '^{commit}']);
+  if (!backup.ok) throw new GitrailError('找不到变基前的备份，无法恢复。', { status: 404, code: 'REBASE_BACKUP_NOT_FOUND' });
+  const oldHead = backup.stdout.trim();
+  const headRes = await runGit(repo, ['rev-parse', '--verify', 'HEAD']);
+  const current = headRes.ok ? headRes.stdout.trim() : '';
+  if (!payload.expectedHead) throw new GitrailError('缺少当前 HEAD 校验值，请刷新后重试。', { code: 'EXPECTED_HEAD_REQUIRED' });
+  if (String(payload.expectedHead) !== current) throw new GitrailError('变基后 HEAD 又发生了变化，不能自动恢复到变基前。', { status: 409, code: 'HEAD_CHANGED' });
+  if (payload.previousBranch !== undefined) {
+    const sym = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    const nowBranch = sym.ok ? sym.stdout.trim() : null;
+    const expected = payload.previousBranch === null || payload.previousBranch === '' ? null : String(payload.previousBranch);
+    if (expected !== nowBranch) throw new GitrailError('当前所在分支已经改变，不能自动恢复到变基前。', { status: 409, code: 'BRANCH_CHANGED' });
+  }
+  const status = await getStatus(repo);
+  if (status.files.some((file) => !file.untracked)) throw new GitrailError('变基后还有未提交的更改。恢复会覆盖它们，请先提交或储藏。', { status: 409, code: 'RECOVER_WOULD_OVERWRITE' });
+  const reset = await runGit(repo, ['reset', '--hard', oldHead], { allowFail: true, timeout: 120000 });
+  if (!reset.ok) throw gitErrorFromResult(reset);
+  await runGit(repo, ['update-ref', '-d', backupRef]);
+  await cleanupInteractiveRebaseState(repo);
+  return { head: oldHead, short: oldHead.slice(0, 7), recovered: true };
+}
+
 async function commitParents(repo, hash) {
   const r = await gitOrThrow(repo, ['rev-list', '--parents', '-n', '1', hash]);
   return r.stdout.trim().split(/\s+/).slice(1).filter(Boolean);
@@ -705,14 +1165,23 @@ export async function continueOperation(repo) {
   else if (state.type === 'cherry-pick') args = ['cherry-pick', '--continue'];
   else if (state.type === 'revert') args = ['revert', '--continue'];
   else throw new GitrailError('暂不支持继续该类型的操作。', { code: 'UNSUPPORTED_OPERATION' });
-  const r = await runGit(repo, args, { allowFail: true, timeout: 60000 });
-  if (r.ok) return { output: cleanOutput(r) };
+  const rebaseEnv = await interactiveRebaseEnv(repo, state);
+  const options = { allowFail: true, timeout: 60000 };
+  if (Object.keys(rebaseEnv).length > 0) options.env = rebaseEnv;
+  const r = await runGit(repo, args, options);
+  if (r.ok) {
+    if (state.type === 'rebase') {
+      const left = await getOperationState(repo);
+      if (!left) await cleanupInteractiveRebaseState(repo);
+    }
+    return { output: cleanOutput(r) };
+  }
   const after = await getOperationState(repo);
   if (after) {
     const detail = [r.stdout, r.stderr].filter(Boolean).join('\n');
     const afterStatus = await getStatus(repo);
     if (afterStatus.files.some((file) => file.conflicted)) throw conflictErrorFromResult(r);
-    if (/previous cherry-pick is now empty|nothing to commit|No changes - did you forget|--skip/i.test(detail)) {
+    if (/previous cherry-pick is now empty|nothing (?:left )?to commit|No changes - did you forget|--skip/i.test(detail)) {
       throw new GitrailError('当前步骤没有可提交的更改。可以跳过这个提交，或中止本次操作。', { status: 409, code: 'EMPTY_OPERATION', detail });
     }
   }
@@ -727,8 +1196,17 @@ export async function skipOperation(repo) {
   else if (state.type === 'cherry-pick') args = ['cherry-pick', '--skip'];
   else if (state.type === 'revert') args = ['revert', '--skip'];
   else throw new GitrailError('当前操作不支持跳过提交，请继续或中止。', { code: 'UNSUPPORTED_OPERATION' });
-  const r = await runGit(repo, args, { allowFail: true, timeout: 120000 });
-  if (r.ok) return { output: cleanOutput(r) };
+  const rebaseEnv = await interactiveRebaseEnv(repo, state);
+  const options = { allowFail: true, timeout: 120000 };
+  if (Object.keys(rebaseEnv).length > 0) options.env = rebaseEnv;
+  const r = await runGit(repo, args, options);
+  if (r.ok) {
+    if (state.type === 'rebase') {
+      const left = await getOperationState(repo);
+      if (!left) await cleanupInteractiveRebaseState(repo);
+    }
+    return { output: cleanOutput(r) };
+  }
   const after = await getOperationState(repo);
   if (after) {
     const afterStatus = await getStatus(repo);
@@ -743,6 +1221,7 @@ export async function abortOperation(repo) {
   if (state.type === 'bisect') throw new GitrailError('暂不支持在此中止二分查找。', { code: 'UNSUPPORTED_OPERATION' });
   const r = await runGit(repo, [state.command, '--abort'], { allowFail: true, timeout: 60000 });
   if (!r.ok) throw gitErrorFromResult(r);
+  if (state.type === 'rebase') await cleanupInteractiveRebaseState(repo);
   return { output: cleanOutput(r) };
 }
 
