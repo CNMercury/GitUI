@@ -11,13 +11,12 @@
     "start": "node server/index.mjs",
     "demo": "node scripts/seed-demo.mjs",
     "build:exe": "node scripts/build-exe.mjs",
-    "test": "node scripts/test-backend.mjs && node scripts/test-github.mjs && node scripts/test-security.mjs",
+    "test": "node scripts/test-backend.mjs && node scripts/test-github.mjs && node scripts/test-security.mjs && node scripts/test-recovery.mjs && node scripts/test-recovery-auth.mjs && node scripts/test-patch-ops.mjs && node scripts/test-rebase.mjs && node scripts/test-w6.mjs && node scripts/test-w7-settings.mjs",
     "test:security": "node scripts/test-security.mjs",
     "test:recovery": "node scripts/test-recovery.mjs",
     "test:recovery:auth": "node scripts/test-recovery-auth.mjs",
     "test:w6": "node scripts/test-w6.mjs",
     "test:rebase": "node scripts/test-rebase.mjs",
-
     "test:ui": "node scripts/ui-dom-flow.mjs",
     "test:ui:recovery": "node scripts/ui-dom-recovery.mjs",
     "test:ui:history": "node scripts/ui-dom-long-history.mjs",
@@ -30,8 +29,10 @@
     "test:patch-ops": "node scripts/test-patch-ops.mjs",
     "test:ui:w3": "node scripts/ui-dom-w3.mjs",
     "test:ui:w6": "node scripts/ui-dom-w6.mjs",
-    "test:ui:rebase": "node scripts/ui-dom-rebase.mjs"
-
+    "test:ui:rebase": "node scripts/ui-dom-rebase.mjs",
+    "test:w7": "node scripts/test-w7-settings.mjs",
+    "test:ui:a11y": "node scripts/ui-browser-a11y.mjs",
+    "test:ui:all": "node scripts/ui-dom-flow.mjs && node scripts/ui-dom-mutate.mjs && node scripts/ui-dom-conflict.mjs && node scripts/ui-dom-landing.mjs && node scripts/ui-dom-long-history.mjs && node scripts/ui-dom-search.mjs && node scripts/ui-dom-github.mjs && node scripts/ui-dom-recovery.mjs && node scripts/ui-dom-w3.mjs && node scripts/ui-dom-rebase.mjs && node scripts/ui-dom-w6.mjs"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.2.6",

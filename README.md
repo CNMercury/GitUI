@@ -233,31 +233,20 @@ dist/                   已构建前端（npm start 直接读取）
 ## 验证
 
 ```bash
-npm test                    # 后端：读取、暂存/提交/丢弃、回退撤销、分支/合并冲突/变基、标签/储藏、远程/初始化/克隆 + GitHub 适配层（含 Releases / 产物上传 / 推送 / 发布 / OAuth 设备码）
-npm run test:security       # W1：会话令牌/读 body 前鉴权、hooks/fsmonitor 攻击夹具、流式上传、OAuth 竞态、state.json 并发写、Git bridge 凭据边界、错误脱敏、Vite 代理
-npm run test:w6            # W6：能力模型、监听防抖/最大等待/错误恢复、任务 ID/取消、子进程树、锁只报告不误删、克隆暂存、SSE
-# 先启动服务后：UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:w6   # W6 自动刷新、分叉拉取禁用、任务条取消
-
-npm run test:ui             # 界面只读流程（42 项）：时间线、键盘导航、图、筛选、详情、总览、变更、分支、标签、储藏、远程、reflog、命令面板、主题
-npm run test:ui:history     # 长历史定位（6 项）：从标签定位第 100 条之后的提交，自动分页直到命中
-npm run test:ui:search      # 全历史搜索与文件追溯（40 项）：100+ 提交仓库跨页定位旧提交 / 分支 / 标签 / 作者 / 路径，文件历史与 Blame，命令面板加载 / 空 / 错误状态
-npm run test:ui:mutate      # 界面写入流程（19 项）：撤销回退、新建分支、逐文件暂存、提交（在 .ui-sandbox 副本中）
-npm run test:ui:conflict    # 界面冲突流程（13 项）：采用 ours、手工标记已解决入口、暂存冲突解决、继续合并
-npm run test:patch-ops      # W3 后端回归（179 项）：hunk / 行级 stage·unstage·discard、新/删/重命名文件、三方冲突块与安全守卫
-npm run test:ui:w3          # W3 界面验收（75 项，需要已构建并启动当前服务的 UI_TEST_BASE）
-npm run test:ui:landing     # 起始页（10 项）：三个标签页、方向键切换、无效路径错误、载入演示仓库
-npm run test:ui:readonly    # 只读仓库横幅（4 项，在不可写的外部仓库上）
-npm run test:ui:github      # GitHub 界面流程（121 项）：版本列表与产物、发布 Release/追加产物/上传错误、OAuth 账号授权、推送状态、凭据连接/错误提示、发布新仓库、新建草稿 PR、断开、无远程与错误重试
- npm run test:rebase        # 交互式变基后端专项（173 项）：范围校验、Todo 预览、改词/压缩/删除/重排、冲突继续/跳过/中止、跳过组长保护、备份与恢复
- npm run test:ui:rebase     # 交互式变基界面流程（129 项）：Todo 编辑器、执行前预览、改词/压缩/删除/重排、冲突横幅继续/跳过/中止、跳过组长拒绝提示、恢复变基前状态
-node scripts/check-css.mjs  # PostCSS 解析全部样式文件
+npm test                    # 后端总回归：197 Git + 406 GitHub + 90 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置
+npm run build               # tsc --noEmit + 生产 UI 构建
+node scripts/check-css.mjs  # CSS 解析
+# 先启动当前源码构建的服务，然后：
+UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 11 条 happy-dom 界面流程，共 530 项
+UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项
 ```
 
-质量修复后的源码构建结果：`npm test` 的 143 项 Git 后端检查与 406 项 GitHub 适配层检查通过；GitHub 界面流程 121 项通过，界面只读 42 项、写入 19 项、冲突 13 项、起始页 10 项、长历史 6 项通过；只读仓库流程在当前可写环境中自动跳过。TypeScript、CSS 解析与生产构建通过。
-在隔离服务上验证了 Host / Origin 拒绝逻辑；真实 Chrome 在 1440 / 1180 / 1024 / 760 / 606 / 390 宽度下时间线均无横向溢出，隐藏侧栏不可聚焦，窄屏详情抽屉与命令面板的焦点进入、Escape 与回焦生效。
-**注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是质量修复前的构建，尚未重打包，不包含本轮源码修复。
-并已重建 `release/Gitrail.exe`（1.4.0，SHA-256 `f22fe6e3…802a`）：`--version`、健康接口（`bundled:true`）、内嵌资源、SPA 路由与 GitHub OAuth/Release 新接口的冒烟检查通过；`release/SHA256SUMS.txt` 与便携 ZIP（`Gitrail-v1.4.0-win-x64.zip`）已同步更新。另在真实 Chrome 中检查了 Release 弹窗（浅/深色、606px 窄屏）、OAuth 授权界面与产物列表：无横向溢出、无页面异常。
-`test:ui*` 需要 `http://127.0.0.1:4173`（可用 `UI_TEST_BASE` 覆盖）已启动；GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
+2026-12-26 在 Windows 源码环境：以上 `npm test` 通过；`npm run test:ui:all` 的 11 条流程（42+19+13+10+6+40+129+51+75+129+16 项）通过；`test:ui:readonly` 在可写环境自动跳过；`npm run test:ui:a11y` 的真实 Chrome E2E 174 项通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
+
+**尚未完成的质量债：** OAuth scope/授权提示与最新流代次校验、状态文件损坏清空、Git bridge URL 凭据、`pull` 本地快进临界阶段取消、拖拽排序、自动刷新部分边界仍待后续处理。
+**注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含本分支的安全与工作流修复，尚未重打包。
+
+`test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 
 ### 在受限宿主中运行（可选）
 

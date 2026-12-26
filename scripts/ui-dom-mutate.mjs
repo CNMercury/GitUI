@@ -97,7 +97,8 @@ try {
   equal(afterRollback.head.hash, targetRow.getAttribute('data-commit'), 'branch moved to target');
   ok(afterRollback.counts.changed > 0, 'mixed rollback preserved changes');
   ok(document.querySelector('.rollback-banner').textContent.includes('撤销回退'), 'undo affordance');
-  document.querySelector('.rollback-banner .btn').click();
+  await waitFor(() => { const button = document.querySelector('.rollback-banner .btn--primary'); return Boolean(button) && !button.disabled; }, 10000, 'rollback undo enabled after capability refresh');
+  document.querySelector('.rollback-banner .btn--primary').click();
   await waitFor(() => !document.querySelector('.rollback-banner'), 30000, 'rollback undone');
   await waitFor(() => document.querySelectorAll('.commit-row').length === 22, 30000, 'timeline back after undo');
   let info = await repoInfo();
