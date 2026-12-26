@@ -9,6 +9,8 @@ import type { DiffResponse, StatusFile, StatusResponse } from '../types';
 import { basename, cn, dirname, fileStatusCode, fileStatusLabel } from '../lib/format';
 import { parsePatch } from '../lib/diff';
 import { applyPatchSelection, getConflictWorkbench, type ConflictKind, type HunkLineSelection, type PatchAction, type PatchScope } from '../lib/patchOps';
+import { capabilityOf } from '../lib/capabilities';
+
 import { Avatar } from '../components/Avatar';
 import { ConflictWorkbench } from '../components/ConflictWorkbench';
 import { DiffView, diffLineKey, type DiffViewSelection } from '../components/DiffView';
@@ -23,9 +25,9 @@ function makeSelection(file: StatusFile, group: ChangeGroup): ChangeSelection {
 }
 
 function FileRow({
-  file, group, selected, onSelect, onAction, pending, actionLabel, actionIcon,
+  file, group, selected, onSelect, onAction, pending, actionLabel, actionIcon, blocked, blockedReason,
 }: {
-  file: StatusFile; group: ChangeGroup; selected: boolean; onSelect: () => void; onAction?: () => void; pending?: boolean; actionLabel?: string; actionIcon?: 'plus' | 'minus' | 'check';
+  file: StatusFile; group: ChangeGroup; selected: boolean; onSelect: () => void; onAction?: () => void; pending?: boolean; actionLabel?: string; actionIcon?: 'plus' | 'minus' | 'check'; blocked?: boolean; blockedReason?: string;
 }) {
   const code = fileStatusCode(file);
   const label = fileStatusLabel(file);
@@ -39,7 +41,7 @@ function FileRow({
         <span className="file-row__label">{label}</span>
       </button>
       {onAction ? (
-        <button type="button" className="file-row__action" onClick={(event) => { event.stopPropagation(); onAction(); }} aria-label={(actionLabel || '暂存文件') + ' ' + file.path} title={actionLabel} disabled={pending}>
+        <button type="button" className="file-row__action" onClick={(event) => { event.stopPropagation(); onAction(); }} aria-label={(actionLabel || '暂存文件') + ' ' + file.path} title={blocked ? blockedReason : actionLabel} disabled={pending || blocked}>
           {pending ? <LoaderCircle size={14} className="spin" /> : <ActionIcon size={15} />}
         </button>
       ) : null}
@@ -140,7 +142,11 @@ export function ChangesPage() {
   const stagedCount = stagedFiles.length;
   const unstagedCount = unstagedFiles.length;
   const branchLabel = repo.detached ? 'HEAD 分离' : (repo.branch || '未命名分支');
-  const canCommit = amend ? (stagedCount > 0 || title.trim().length > 0) : (stagedCount > 0 && title.trim().length > 0);
+  const writeCap = capabilityOf(repo, 'write');
+  const commitCap = capabilityOf(repo, amend ? 'amend' : 'commit');
+  const composeValid = amend ? (stagedCount > 0 || title.trim().length > 0) : (stagedCount > 0 && title.trim().length > 0);
+  const canCommit = composeValid && commitCap.enabled;
+  const commitReason = !commitCap.enabled ? (commitCap.reason || '当前不能提交。') : !composeValid ? (amend ? '请暂存更改或填写新的提交信息。' : stagedCount === 0 ? '暂存区为空，请先暂存要提交的更改。' : '请填写提交标题。') : null;
 
   async function stage(paths: string[], message: string) {
     const key = 'stage:' + (paths[0] || '*');
@@ -380,7 +386,7 @@ export function ChangesPage() {
           <section className="paper-panel file-panel" aria-label="变更文件列表">
             <header className="file-panel__head">
               <div><span className="section-label">WORKTREE</span><h2>工作区变更</h2></div>
-              <button type="button" className="btn btn--secondary btn--tiny" onClick={() => { void stage([], '已暂存全部更改'); }} disabled={unstagedFiles.length === 0 || pending !== null}>全部暂存</button>
+              <button type="button" className="btn btn--secondary btn--tiny" onClick={() => { void stage([], '已暂存全部更改'); }} disabled={unstagedFiles.length === 0 || pending !== null || !writeCap.enabled} title={writeCap.reason || '暂存所有未暂存的更改'}>全部暂存</button>
             </header>
             {files.length === 0 ? (
               <div className="file-panel__clean"><span className="clean-mark"><CheckCircle2 size={25} /></span><strong>工作区干净</strong><span>没有待处理的更改。把想记录的改动留到下一次吧。</span></div>
@@ -389,16 +395,17 @@ export function ChangesPage() {
                 {conflicts.length > 0 ? (
                   <div className="file-section">
                     <div className="file-section__head"><span className="file-section__title file-section__title--danger"><TriangleAlert size={13} />冲突<span>{conflicts.length}</span></span></div>
-                    {conflicts.map((file) => { const selectionItem = makeSelection(file, 'conflict'); return <FileRow key={selectionItem.key} file={file} group="conflict" selected={selection?.key === selectionItem.key} onSelect={() => setSelection(selectionItem)} onAction={() => { void markConflictResolved(file); }} pending={pending === 'stage:' + file.path} actionLabel="标记已解决" actionIcon="check" />; })}
+                    {conflicts.map((file) => { const selectionItem = makeSelection(file, 'conflict'); return <FileRow key={selectionItem.key} file={file} group="conflict" selected={selection?.key === selectionItem.key} onSelect={() => setSelection(selectionItem)} onAction={() => { void markConflictResolved(file); }} pending={pending === 'stage:' + file.path} blocked={!writeCap.enabled} blockedReason={writeCap.reason || undefined} actionLabel="标记已解决" actionIcon="check" />; })}
+
                   </div>
                 ) : null}
                 <div className="file-section">
-                  <div className="file-section__head"><span className="file-section__title"><span className="file-section__dot file-section__dot--staged" />已暂存<span>{stagedFiles.length}</span></span>{stagedFiles.length > 0 ? <button type="button" className="text-link file-section__link" onClick={() => { void unstage([], '已取消暂存全部更改'); }} disabled={pending !== null}>全部取消</button> : null}</div>
-                  {stagedFiles.length === 0 ? <p className="file-section__empty">还没有暂存的文件。点击文件右侧的 + 将它放入暂存区。</p> : stagedFiles.map((file) => { const selectionItem = makeSelection(file, 'staged'); return <FileRow key={selectionItem.key} file={file} group="staged" selected={selection?.key === selectionItem.key} onSelect={() => setSelection(selectionItem)} onAction={() => { void unstage([file.path], '已取消暂存 ' + basename(file.path)); }} pending={pending === 'unstage:' + file.path} actionLabel="取消暂存" actionIcon="minus" />; })}
+                  <div className="file-section__head"><span className="file-section__title"><span className="file-section__dot file-section__dot--staged" />已暂存<span>{stagedFiles.length}</span></span>{stagedFiles.length > 0 ? <button type="button" className="text-link file-section__link" onClick={() => { void unstage([], '已取消暂存全部更改'); }} disabled={pending !== null || !writeCap.enabled} title={writeCap.reason || '取消暂存所有文件'}>全部取消</button> : null}</div>
+                  {stagedFiles.length === 0 ? <p className="file-section__empty">还没有暂存的文件。点击文件右侧的 + 将它放入暂存区。</p> : stagedFiles.map((file) => { const selectionItem = makeSelection(file, 'staged'); return <FileRow key={selectionItem.key} file={file} group="staged" selected={selection?.key === selectionItem.key} onSelect={() => setSelection(selectionItem)} onAction={() => { void unstage([file.path], '已取消暂存 ' + basename(file.path)); }} pending={pending === 'unstage:' + file.path} blocked={!writeCap.enabled} blockedReason={writeCap.reason || undefined} actionLabel="取消暂存" actionIcon="minus" />; })}
                 </div>
                 <div className="file-section">
                   <div className="file-section__head"><span className="file-section__title"><span className="file-section__dot file-section__dot--unstaged" />未暂存<span>{unstagedFiles.length}</span></span></div>
-                  {unstagedFiles.length === 0 ? <p className="file-section__empty">没有未暂存的改动。</p> : unstagedFiles.map((file) => { const selectionItem = makeSelection(file, 'unstaged'); return <FileRow key={selectionItem.key} file={file} group="unstaged" selected={selection?.key === selectionItem.key} onSelect={() => setSelection(selectionItem)} onAction={() => { void stage([file.path], '已暂存 ' + basename(file.path)); }} pending={pending === 'stage:' + file.path} actionLabel={file.untracked ? '暂存新文件' : '暂存更改'} />; })}
+                  {unstagedFiles.length === 0 ? <p className="file-section__empty">没有未暂存的改动。</p> : unstagedFiles.map((file) => { const selectionItem = makeSelection(file, 'unstaged'); return <FileRow key={selectionItem.key} file={file} group="unstaged" selected={selection?.key === selectionItem.key} onSelect={() => setSelection(selectionItem)} onAction={() => { void stage([file.path], '已暂存 ' + basename(file.path)); }} pending={pending === 'stage:' + file.path} blocked={!writeCap.enabled} blockedReason={writeCap.reason || undefined} actionLabel={file.untracked ? '暂存新文件' : '暂存更改'} />; })}
                 </div>
               </div>
             )}
@@ -410,16 +417,16 @@ export function ChangesPage() {
                   <div className="diff-panel__path"><FileText size={17} aria-hidden="true" /><div><strong title={selection.path}>{basename(selection.path)}</strong><small>{dirname(selection.path) || '仓库根目录'}</small></div></div>
                   <span className={'diff-group-badge diff-group-badge--' + selection.group}>{groupLabel}</span>
                   <div className="diff-panel__actions">
-                    {selection.group === 'staged' ? <button type="button" className="btn btn--secondary btn--tiny" onClick={() => { void unstage([selection.path], '已取消暂存 ' + basename(selection.path)); }} disabled={pending !== null}><Minus size={14} />取消暂存</button> : null}
-                    {selection.group === 'unstaged' ? (<><button type="button" className="btn btn--secondary btn--tiny" onClick={() => { void stage([selection.path], '已暂存 ' + basename(selection.path)); }} disabled={pending !== null}><Plus size={14} />暂存文件</button><button type="button" className="btn btn--ghost btn--tiny diff-discard" onClick={() => discard(selection)} disabled={pending !== null}>丢弃</button></>) : null}
+                    {selection.group === 'staged' ? <button type="button" className="btn btn--secondary btn--tiny" onClick={() => { void unstage([selection.path], '已取消暂存 ' + basename(selection.path)); }} disabled={pending !== null || !writeCap.enabled} title={writeCap.reason || '取消暂存此文件'}><Minus size={14} />取消暂存</button> : null}
+                    {selection.group === 'unstaged' ? (<><button type="button" className="btn btn--secondary btn--tiny" onClick={() => { void stage([selection.path], '已暂存 ' + basename(selection.path)); }} disabled={pending !== null || !writeCap.enabled} title={writeCap.reason || '暂存此文件'}><Plus size={14} />暂存文件</button><button type="button" className="btn btn--ghost btn--tiny diff-discard" onClick={() => discard(selection)} disabled={pending !== null || !writeCap.enabled} title={writeCap.reason || '丢弃此文件的未暂存更改'}>丢弃</button></>) : null}
                   </div>
                 </header>
                 {selection.group === 'conflict' ? (
                   <div className="conflict-banner">
                     <div className="conflict-banner__copy"><TriangleAlert size={17} /><span><strong>需要解决冲突</strong> 文件里保留了冲突标记。可在下方工作台对照 base / ours / theirs 逐块选择，或采用整侧版本；手动编辑后请重新检查残留标记。</span></div>
                     <div className="conflict-banner__actions">
-                      <button type="button" className="btn btn--secondary btn--small" onClick={() => resolve('ours')} disabled={pending !== null}>采用当前分支版本 <small>ours</small></button>
-                      <button type="button" className="btn btn--secondary btn--small" onClick={() => resolve('theirs')} disabled={pending !== null}>采用传入版本 <small>theirs</small></button>
+                      <button type="button" className="btn btn--secondary btn--small" onClick={() => resolve('ours')} disabled={pending !== null || !writeCap.enabled} title={writeCap.reason || '采用当前分支版本'}>采用当前分支版本 <small>ours</small></button>
+                      <button type="button" className="btn btn--secondary btn--small" onClick={() => resolve('theirs')} disabled={pending !== null || !writeCap.enabled} title={writeCap.reason || '采用传入版本'}>采用传入版本 <small>theirs</small></button>
                     </div>
                     {repo.operation?.type === 'rebase' ? <p className="conflict-banner__note">变基时，ours 指正在变基到的分支，theirs 指被重放的提交。</p> : null}
                   </div>
@@ -476,7 +483,7 @@ export function ChangesPage() {
               <div className="field"><label htmlFor="commit-description">详细描述 <span>可选</span></label><textarea id="commit-description" rows={4} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="为什么做这次改动？补充背景、取舍或后续计划…" disabled={commitBusy} /></div>
               <label className="checkbox-row commit-amend"><input type="checkbox" checked={amend} onChange={(event) => setAmend(event.target.checked)} disabled={commitBusy} /><span><strong>修补上一次提交（amend）</strong><small>会改写最近一次提交并产生新的哈希，请谨慎使用。</small></span></label>
               {commitError ? <div className="form-error form-error--inline" role="alert"><CircleAlert size={16} /><div className="form-error__copy"><strong>{commitError}</strong></div></div> : null}
-              <button type="submit" className="btn btn--primary commit-submit" disabled={commitBusy || !canCommit}><GitCommitHorizontal size={17} />{commitBusy ? '正在提交…' : '提交到 ' + branchLabel}<span className="commit-shortcut">Ctrl ↵</span></button>
+              <button type="submit" className="btn btn--primary commit-submit" disabled={commitBusy || !canCommit} title={commitReason || '创建一次新的提交'}><GitCommitHorizontal size={17} />{commitBusy ? '正在提交…' : '提交到 ' + branchLabel}<span className="commit-shortcut">Ctrl ↵</span></button>
             </form>
             <div className="commit-footnote"><ShieldCheck size={14} /><span>提交只发生在你的本地仓库，确认无误后再推送到远程。</span></div>
           </aside>

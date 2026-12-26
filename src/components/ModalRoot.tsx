@@ -4,6 +4,7 @@ import { ApiError, gitApi } from '../api';
 import { useApp, type ConfirmOptions, type ModalSpec } from '../context/AppContext';
 import type { CommitTarget } from '../types';
 import { absoluteTime, cn, relativeTime } from '../lib/format';
+import { capabilityOf } from '../lib/capabilities';
 import { ModalShell } from './Modal';
 import { BlameModal, FileHistoryModal } from './FileViews';
 
@@ -78,7 +79,8 @@ function RollbackModal({ target, onClose }: { target: CommitTarget; onClose: () 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const atHead = repo.head?.hash === target.hash;
-  const blocked = Boolean(repo.operation) || atHead;
+  const rollbackCap = capabilityOf(repo, 'rollback');
+  const blocked = !rollbackCap.enabled || atHead;
   const modes: Array<{ value: 'soft' | 'mixed' | 'hard'; title: string; description: string; tag?: string }> = [
     { value: 'mixed', title: '保留更改到工作区', description: '移动当前分支指针，把目标之后的变化留作未暂存文件，推荐先检查再重新提交。', tag: '推荐' },
     { value: 'soft', title: '仅移动分支指针', description: '目标版本之后的更改会完整保留在暂存区，适合想重新整理提交的情况。' },
@@ -149,7 +151,7 @@ function RollbackModal({ target, onClose }: { target: CommitTarget; onClose: () 
         {blocked ? (
           <div className="inline-warning">
             <AlertTriangle size={16} aria-hidden="true" />
-            <span>{repo.operation ? '当前有未完成的操作，请先完成或中止它，再回退版本。' : '这里已经是当前版本，无需回退。'}</span>
+            <span>{atHead ? '这里已经是当前版本，无需回退。' : rollbackCap.reason || '当前状态下不能回退。'}</span>
           </div>
         ) : (
           <div className="modal-info"><ShieldCheck size={16} aria-hidden="true" /><span>当前 HEAD 会先保存为内部安全引用。回退成功后，页面顶部会出现一键“撤销回退”。</span></div>
@@ -172,9 +174,12 @@ function BranchCreateModal({ startPoint, startLabel, initialName, onClose }: { s
   const [checkout, setCheckout] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  const createBranchCap = capabilityOf(repo, 'createBranch');
+  const blocked = !createBranchCap.enabled;
   const displayStart = startLabel || (startPoint && startPoint !== 'HEAD' ? startPoint.slice(0, 7) : '当前 HEAD');
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (blocked) return;
     if (!name.trim()) { setError(new Error('请输入分支名称。')); return; }
     setBusy(true); setError(null);
     try {
@@ -190,17 +195,18 @@ function BranchCreateModal({ startPoint, startLabel, initialName, onClose }: { s
       <form className="modal-form" onSubmit={(event) => { void submit(event); }}>
         <div className="field">
           <label htmlFor="new-branch-name">分支名称</label>
-          <input id="new-branch-name" autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 feature/reader-mode" autoComplete="off" disabled={busy} />
+          <input id="new-branch-name" autoFocus value={name} onChange={(event) => setName(event.target.value)} placeholder="例如 feature/reader-mode" autoComplete="off" disabled={busy || blocked} />
           <small>不能包含空格。推荐使用 <code>feature/…</code> 或 <code>fix/…</code> 前缀。</small>
         </div>
         <label className="checkbox-row">
-          <input type="checkbox" checked={checkout} onChange={(event) => setCheckout(event.target.checked)} disabled={busy} />
+          <input type="checkbox" checked={checkout} onChange={(event) => setCheckout(event.target.checked)} disabled={busy || blocked} />
           <span><strong>创建后立即切换到此分支</strong><small>切换时未提交的更改如果会被覆盖，Git 会自动阻止并提示。</small></span>
         </label>
+        {blocked ? <div className="inline-warning"><AlertTriangle size={16} /><span>{createBranchCap.reason || '当前状态下不能创建分支。'}</span></div> : null}
         <ErrorCallout error={error} />
         <div className="modal__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button>
-          <button type="submit" className="btn btn--primary" disabled={busy}>{busy ? <Spinner /> : null}{busy ? '创建中…' : '创建分支'}</button>
+          <button type="submit" className="btn btn--primary" disabled={busy || blocked || !name.trim()} title={createBranchCap.reason || '创建分支'}>{busy ? <Spinner /> : null}{busy ? '创建中…' : '创建分支'}</button>
         </div>
       </form>
     </ModalShell>
@@ -219,9 +225,12 @@ function TagCreateModal({ target, targetLabel, initialName, onClose }: { target?
   const [error, setError] = useState<Error | null>(null);
   const targetValue = target || repo.head?.hash || 'HEAD';
   const targetSub = targetLabel || repo.head?.short || '当前 HEAD';
-  const empty = repo.empty && !target;
+  const createTagCap = capabilityOf(repo, 'createTag');
+  const noTarget = repo.empty && !target;
+  const empty = noTarget || !createTagCap.enabled;
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (empty) return;
     if (!name.trim()) { setError(new Error('请输入标签名称。')); return; }
     setBusy(true); setError(null);
     try {
@@ -248,11 +257,11 @@ function TagCreateModal({ target, targetLabel, initialName, onClose }: { target?
           <textarea id="new-tag-message" rows={3} value={message} onChange={(event) => setMessage(event.target.value)} placeholder="写下这个版本的意义。留空则创建轻量标签。" disabled={busy || empty} />
           <small>填写附注会创建带说明的 annotated tag（附注标签）；留空则是 lightweight tag（轻量标签）。</small>
         </div>
-        {empty ? <div className="inline-warning"><AlertTriangle size={16} /><span>这个仓库还没有提交，先在“变更”页完成第一次提交再打标签吧。</span></div> : null}
+        {empty ? <div className="inline-warning"><AlertTriangle size={16} /><span>{noTarget ? '这个仓库还没有提交，先在“变更”页完成第一次提交再打标签吧。' : createTagCap.reason || '当前状态下不能创建标签。'}</span></div> : null}
         <ErrorCallout error={error} />
         <div className="modal__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button>
-          <button type="submit" className="btn btn--primary" disabled={busy || empty}>{busy ? <Spinner /> : null}{busy ? '创建中…' : '创建标签'}</button>
+          <button type="submit" className="btn btn--primary" disabled={busy || empty || !name.trim()} title={createTagCap.reason || '创建标签'}>{busy ? <Spinner /> : null}{busy ? '创建中…' : '创建标签'}</button>
         </div>
       </form>
     </ModalShell>
@@ -265,9 +274,11 @@ function StashCreateModal({ onClose }: { onClose: () => void }) {
   const [includeUntracked, setIncludeUntracked] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
-  const nothing = repo.counts.changed === 0;
+  const stashCap = capabilityOf(repo, 'stash');
+  const nothing = !stashCap.enabled;
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (nothing) return;
     setBusy(true); setError(null);
     try {
       await gitApi.createStash(repo.path, { message: message.trim(), includeUntracked });
@@ -288,11 +299,11 @@ function StashCreateModal({ onClose }: { onClose: () => void }) {
           <input type="checkbox" checked={includeUntracked} onChange={(event) => setIncludeUntracked(event.target.checked)} disabled={busy || nothing} />
           <span><strong>包含未跟踪文件</strong><small>新建但还没被 Git 跟踪的文件也会一起收进储藏。</small></span>
         </label>
-        {nothing ? <div className="inline-warning"><AlertTriangle size={16} /><span>当前工作区没有可储藏的更改。</span></div> : <div className="modal-info"><ShieldCheck size={16} /><span>储藏会记录已暂存和未暂存的改动，之后可以随时应用或恢复。</span></div>}
+        {nothing ? <div className="inline-warning"><AlertTriangle size={16} /><span>{stashCap.reason || '当前工作区没有可储藏的更改。'}</span></div> : <div className="modal-info"><ShieldCheck size={16} /><span>储藏会记录已暂存和未暂存的改动，之后可以随时应用或恢复。</span></div>}
         <ErrorCallout error={error} />
         <div className="modal__actions">
           <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button>
-          <button type="submit" className="btn btn--primary" disabled={busy || nothing}>{busy ? <Spinner /> : <Undo2 size={15} />}{busy ? '储藏中…' : '储藏更改'}</button>
+          <button type="submit" className="btn btn--primary" disabled={busy || nothing} title={stashCap.reason || '储藏更改'}>{busy ? <Spinner /> : <Undo2 size={15} />}{busy ? '储藏中…' : '储藏更改'}</button>
         </div>
       </form>
     </ModalShell>
@@ -308,8 +319,11 @@ function RenameBranchModal({ oldName, onClose }: { oldName: string; onClose: () 
   const [name, setName] = useState(oldName);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  const writeCap = capabilityOf(repo, 'write');
+  const blocked = !writeCap.enabled;
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (blocked) return;
     if (!name.trim() || name.trim() === oldName) { setError(new Error(name.trim() === oldName ? '新名称与原名称相同。' : '请输入新的分支名称。')); return; }
     setBusy(true); setError(null);
     try {
@@ -323,9 +337,10 @@ function RenameBranchModal({ oldName, onClose }: { oldName: string; onClose: () 
   return (
     <ModalShell title="重命名分支" description={'将 ' + oldName + ' 改为一个更清晰的名字。'} onClose={() => { if (!busy) onClose(); }} icon={<GitBranchIcon />}>
       <form className="modal-form" onSubmit={(event) => { void submit(event); }}>
-        <div className="field"><label htmlFor="rename-branch">新的分支名称</label><input id="rename-branch" autoFocus value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" disabled={busy} /></div>
+        <div className="field"><label htmlFor="rename-branch">新的分支名称</label><input id="rename-branch" autoFocus value={name} onChange={(event) => setName(event.target.value)} autoComplete="off" disabled={busy || blocked} /></div>
+        {blocked ? <div className="inline-warning"><AlertTriangle size={16} /><span>{writeCap.reason || '当前状态下不能重命名分支。'}</span></div> : null}
         <ErrorCallout error={error} />
-        <div className="modal__actions"><button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button><button type="submit" className="btn btn--primary" disabled={busy}>{busy ? <Spinner /> : null}{busy ? '重命名中…' : '重命名分支'}</button></div>
+        <div className="modal__actions"><button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button><button type="submit" className="btn btn--primary" disabled={busy || blocked || !name.trim() || name.trim() === oldName} title={writeCap.reason || '重命名分支'}>{busy ? <Spinner /> : null}{busy ? '重命名中…' : '重命名分支'}</button></div>
       </form>
     </ModalShell>
   );

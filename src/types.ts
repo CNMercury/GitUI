@@ -42,6 +42,39 @@ export interface RepoInfo {
   remoteCount: number;
   user: { name: string; email: string };
   operation: OperationState | null;
+  /** Server-computed availability model for repo-level actions. */
+  capabilities?: RepoCapabilities;
+}
+
+export interface Capability {
+  enabled: boolean;
+  reason: string | null;
+}
+
+export interface RepoCapabilities {
+  write: Capability;
+  commit: Capability;
+  amend: Capability;
+  stash: Capability;
+  fetch: Capability;
+  pull: Capability;
+  push: Capability;
+  createBranch: Capability;
+  merge: Capability;
+  rebase: Capability;
+  cherryPick: Capability;
+  revert: Capability;
+  checkoutDetached: Capability;
+  rollback: Capability;
+  continueOperation: Capability;
+  skipOperation: Capability;
+  abortOperation: Capability;
+  createTag: Capability;
+  deleteTag: Capability;
+  stage: Capability;
+  unstage: Capability;
+  discard: Capability;
+  resolveConflict: Capability;
 }
 
 export interface RecentRepo { path: string; name: string; lastOpened: string | null; }
@@ -370,6 +403,8 @@ export interface GitHubOverview {
 
 export interface GitHubConnectResponse { ok: true; auth: GitHubAuthState; rateLimit: GitHubRateLimit | null; }
 export interface GitHubDisconnectResponse { ok: true; auth: GitHubAuthState; rateLimit: GitHubRateLimit | null; clearedSession: boolean; }
+export interface GitHubRemoteBranch { name: string; sha: string | null; protected: boolean; }
+export interface GitHubBranchesResponse { remote: GitHubRemote; branches: GitHubRemoteBranch[]; defaultBranch: string; rateLimit: GitHubRateLimit | null; }
 export interface GitHubCreatePullRequestInput { title: string; body: string; head: string; base: string; draft: boolean; }
 export interface GitHubCreatePullRequestResponse { ok: true; pullRequest: GitHubPullRequest; rateLimit: GitHubRateLimit | null; }
 export interface GitHubPushResponse { ok: true; branch: string; remoteName: string; upstream: string; ahead: number; behind: number; output: string; }
@@ -438,3 +473,26 @@ export interface CommitTarget { hash: string; short: string; subject: string; da
 
 export type ToastTone = 'success' | 'error' | 'info';
 export interface ToastItem { id: number; message: string; tone: ToastTone; }
+
+export type TaskStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+export interface TaskError { message: string; code: string; status: number | null; detail: string | null; }
+
+export interface TaskSnapshot {
+  id: string;
+  kind: string;
+  action: string | null;
+  repo: string | null;
+  remoteName: string | null;
+  label: string;
+  status: TaskStatus;
+  createdAt: number;
+  startedAt: number;
+  endedAt: number | null;
+  cancelRequested: boolean;
+  progress: string | null;
+  error: TaskError | null;
+  result: Record<string, unknown> | null;
+}
+
+export interface TaskStartedResponse { ok: true; taskId: string; task: TaskSnapshot; }

@@ -6,7 +6,9 @@ import { spawn } from 'node:child_process';
 import { APP_ROOT, DATA_DIR, DEMO_REPO, IS_SEA, seaModule } from './paths.mjs';
 import { APP_VERSION } from './version.mjs';
 import { loadState, rememberRepo, forgetRepo, rememberOAuthClientId } from './state.mjs';
-import { initRepository, cloneRepository } from './repos.mjs';
+import { initRepository, cloneRepository, validateCloneRequest } from './repos.mjs';
+import { TaskManager, cancelledError, snapshotGitArtifacts, findNewGitArtifacts } from './tasks.mjs';
+import { createRepoWatcher } from './watcher.mjs';
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from './github.mjs';
 import { createSessionToken, sessionTokenMatches, sanitizeErrorText } from './security.mjs';
 import {
@@ -16,8 +18,9 @@ import {
   mergeBranch, rebaseBranch, cherryPickCommit, revertCommit, continueOperation, abortOperation,
   skipOperation,
   listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
-  listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts,
+  listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts, getGitDir, getGitCommonDir,
   searchRepository, getFileHistory, getBlame,
+
 } from './git.mjs';
 import { registerPatchRoutes } from './patch-ops.mjs';
 import { registerRecoveryRoutes, restoreRollback } from './recovery.mjs';
@@ -114,6 +117,51 @@ function withLock(key, task) {
   return run;
 }
 
+// Same per-repo serialization as withLock, but waiting callers can be aborted
+// (for example a queued sync task the user cancels before it starts). Once the
+// task itself is running, cancellation is handled by the task signal and its
+// cleanup; this wrapper waits for that cleanup before settling.
+function withLockAbortable(key, signal, task) {
+  if (signal?.aborted) return Promise.reject(cancelledError());
+  const previous = locks.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const tail = previous.catch(() => {}).then(() => gate);
+  locks.set(key, tail);
+  tail.finally(() => { if (locks.get(key) === tail) locks.delete(key); }).catch(() => {});
+  return new Promise((resolve, reject) => {
+    let started = false;
+    let finished = false;
+    const settle = (fn, value) => {
+      if (finished) return;
+      finished = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      fn(value);
+    };
+    const onAbort = () => {
+      if (started) return; // the running task will settle after its process cleanup
+      settle(reject, cancelledError());
+      release();
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    previous.catch(() => {}).then(async () => {
+      if (finished || signal?.aborted) { release(); settle(reject, cancelledError()); return; }
+      started = true;
+      try { const value = await task(); release(); settle(resolve, value); }
+      catch (error) { release(); settle(reject, error); }
+    }).catch((error) => { release(); settle(reject, error); });
+  });
+}
+
+const tasks = new TaskManager();
+const repoWatcher = createRepoWatcher({ debounceMs: 250 });
+
+function syncTaskLabel(action, remoteName) {
+  if (action === 'fetch') return remoteName ? '获取 ' + remoteName + ' 的远程更新' : '获取所有远程更新';
+  if (action === 'pull') return '快进拉取远程更新';
+  return remoteName ? '推送当前分支到 ' + remoteName : '推送当前分支';
+}
+
 // Release 产物以原始二进制上传，必须在 express.json 之前注册，避免 3 MB JSON 限制。
 // This route never buffers the upload: validation and auth resolution happen
 // first, then req is handed to fetch as a counted, bounded byte stream.
@@ -158,6 +206,68 @@ async function mutate(req, handler) {
 
 registerPatchRoutes(app, { wrap, mutate, rootOf });
 
+app.get('/api/tasks', wrap(async (req, res) => {
+  let repo = null;
+  if (typeof req.query.path === 'string' && req.query.path.trim()) {
+    try { repo = await findRepoRoot(req.query.path); } catch { repo = req.query.path; }
+  }
+  const active = req.query.active === '1' ? true : req.query.active === '0' ? false : undefined;
+  res.json({ tasks: tasks.list({ repo, active, limit: req.query.limit }) });
+}));
+
+app.get('/api/tasks/:id', wrap(async (req, res) => {
+  const task = tasks.get(String(req.params.id || ''));
+  if (!task) throw new GitrailError('找不到该任务，可能已过期。', { status: 404, code: 'TASK_NOT_FOUND' });
+  res.json({ task });
+}));
+
+app.post('/api/tasks/:id/cancel', wrap(async (req, res) => {
+  if (!tasks.has(String(req.params.id || ''))) throw new GitrailError('找不到该任务，可能已过期。', { status: 404, code: 'TASK_NOT_FOUND' });
+  const task = await tasks.cancel(String(req.params.id || ''));
+  if (!task) throw new GitrailError('找不到该任务，可能已过期。', { status: 404, code: 'TASK_NOT_FOUND' });
+  res.json({ ok: true, task });
+}));
+
+// Server-Sent Events: emitted after a debounced repository change. Clients
+// receive an initial ready event with the current revision and reconnect
+// automatically through EventSource. Heartbeat comments keep proxies awake.
+app.get('/api/events', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof res.flushHeaders === 'function') res.flushHeaders();
+  let closed = false;
+  const write = (chunk) => { if (!closed) { try { res.write(chunk); } catch { close(); } } };
+  const send = (event, data) => write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
+  write('retry: 1500\n\n');
+  let unsubscribe = () => {};
+  const heartbeat = setInterval(() => write(': keep-alive ' + Date.now() + '\n\n'), 15000);
+  if (typeof heartbeat.unref === 'function') heartbeat.unref();
+  function close() {
+    if (closed) return;
+    closed = true;
+    clearInterval(heartbeat);
+    unsubscribe();
+  }
+  try {
+    unsubscribe = repoWatcher.subscribe(root, (payload) => send('repo-changed', payload), (message) => {
+      if (message) send('watch-error', { message, at: Date.now() });
+      else send('watch-ready', { at: Date.now(), ...repoWatcher.status(root) });
+    });
+    const watchStatus = repoWatcher.status(root);
+    send('ready', { revision: repoWatcher.revision(root), at: Date.now(), watching: watchStatus.watching, error: watchStatus.error });
+  } catch (error) {
+    send('watch-error', { message: String(error?.message || error) });
+  }
+  req.on('close', close);
+  res.on('close', close);
+  res.on('error', close);
+}));
+
+
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, name: 'Gitrail', version: APP_VERSION, bundled: IS_SEA, dataDir: DATA_DIR, time: new Date().toISOString() });
 });
@@ -184,10 +294,17 @@ app.post('/api/repos/init', wrap(async (req, res) => {
 }));
 
 app.post('/api/repos/clone', wrap(async (req, res) => {
-  const { root } = await cloneRepository(req.body?.url, req.body?.path);
-  const repo = await getRepoInfo(root);
-  await rememberRepo(root, repo.name);
-  res.json({ repo });
+  const { remote, target } = await validateCloneRequest(req.body?.url, req.body?.path);
+  const task = tasks.start({
+    kind: 'clone', action: 'clone', repo: target, label: '克隆远程仓库到 ' + target,
+    run: async (context) => {
+      const result = await cloneRepository(remote, target, { signal: context.signal });
+      const repo = await getRepoInfo(result.root);
+      await rememberRepo(result.root, repo.name);
+      return { repo, root: result.root, output: result.output };
+    },
+  });
+  res.status(202).json({ ok: true, taskId: task.id, task });
 }));
 
 app.post('/api/repos/demo', wrap(async (req, res) => {
@@ -398,8 +515,36 @@ app.post('/api/remotes/remove', wrap(async (req, res) => {
 }));
 
 app.post('/api/sync', wrap(async (req, res) => {
-  const result = await mutate(req, (root) => syncRemote(root, req.body?.action, req.body?.remoteName ?? null));
-  res.json({ ok: true, ...result });
+  const root = await rootOf(req);
+  const action = req.body?.action;
+  if (!['fetch', 'pull', 'push'].includes(action)) throw new GitrailError('未知的同步操作。', { code: 'INVALID_SYNC_ACTION' });
+  const remoteName = req.body?.remoteName ?? null;
+  const task = tasks.start({
+    kind: 'sync', action, repo: root, remoteName: remoteName ? String(remoteName) : null,
+    label: syncTaskLabel(action, remoteName),
+    run: async (context) => withLockAbortable(root, context.signal, async () => {
+      context.throwIfCancelled();
+      const gitDir = await getGitDir(root);
+      const commonDir = await getGitCommonDir(root);
+      const artifacts = await snapshotGitArtifacts(gitDir, commonDir);
+      try {
+        context.setProgress(action === 'fetch' ? '正在获取远程引用…' : action === 'pull' ? '正在拉取远程更新…' : '正在推送提交…');
+        return await syncRemote(root, action, remoteName, { signal: context.signal });
+      } catch (error) {
+        // Record-only: another Git process (terminal, IDE, linked worktree)
+        // does not know about our in-memory lock. Never unlink files just
+        // because they appeared during this task.
+        try {
+          const residual = await findNewGitArtifacts(artifacts, gitDir, commonDir);
+          if (residual.length > 0) {
+            console.warn('[gitrail] 同步任务结束后发现可能残留的 Git 锁/临时文件（未自动删除）：\n' + residual.join('\n'));
+          }
+        } catch {}
+        throw error;
+      }
+    }),
+  });
+  res.status(202).json({ ok: true, taskId: task.id, task });
 }));
 
 app.get('/api/github/overview', wrap(async (req, res) => {
@@ -416,6 +561,12 @@ app.post('/api/github/session', wrap(async (req, res) => {
 app.post('/api/github/disconnect', wrap(async (req, res) => {
   const result = await github.disconnect();
   res.json({ ok: true, ...result });
+}));
+
+app.get('/api/github/branches', wrap(async (req, res) => {
+  await oauthStateReady;
+  const root = await rootOf(req);
+  res.json(await github.listRemoteBranches(root));
 }));
 
 app.post('/api/github/pulls', wrap(async (req, res) => {

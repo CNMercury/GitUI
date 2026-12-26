@@ -786,6 +786,38 @@ export function createGitHubService(options = {}) {
     return { status: flow.status };
   }
 
+  /**
+   * List branches that actually exist on the GitHub remote. The Create Pull
+   * Request dialog uses this instead of local branches (which may not be pushed).
+   */
+  async function listRemoteBranches(repo) {
+    const remote = await detectGitHubRemote(repo);
+    if (!remote) throw new GitrailError('这个仓库还没有关联 GitHub 远程仓库。请先在“远程”页添加一个 GitHub 地址。', { code: 'GITHUB_REMOTE_NOT_FOUND' });
+    const context = await resolveAuth();
+    let rateLimit = context.rateLimit;
+    const branches = [];
+    for (let page = 1; page <= 10; page++) {
+      const result = await apiRequest(context.token, repoApiPath(remote) + '/branches?per_page=100&page=' + page, {
+        notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
+        forbiddenMessage: '当前 GitHub 凭据没有读取这个仓库分支列表的权限。',
+      });
+      rateLimit = mergeRateLimit(rateLimit, result.rateLimit);
+      if (!Array.isArray(result.data)) break;
+      for (const item of result.data) {
+        const name = typeof item?.name === 'string' ? item.name : '';
+        if (name) branches.push({ name, sha: stringOrNull(item?.commit?.sha), protected: Boolean(item?.protected) });
+      }
+      if (result.data.length < 100) break;
+    }
+    let defaultBranch = '';
+    try {
+      const repoResult = await apiRequest(context.token, repoApiPath(remote), { notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。' });
+      defaultBranch = stringOrNull(repoResult.data?.default_branch) || '';
+      rateLimit = mergeRateLimit(rateLimit, repoResult.rateLimit);
+    } catch { /* default can also come from the overview payload */ }
+    return { remote, branches, defaultBranch, rateLimit };
+  }
+
   async function createPullRequest(repo, input = {}) {
     const remote = await detectGitHubRemote(repo);
     if (!remote) throw new GitrailError('这个仓库还没有关联 GitHub 远程仓库。请先在“远程”页添加一个 GitHub 地址。', { code: 'GITHUB_REMOTE_NOT_FOUND' });
@@ -1023,7 +1055,7 @@ export function createGitHubService(options = {}) {
   }
 
   return {
-    overview, connect, disconnect, createPullRequest, pushCurrentBranch, publishRepository,
+    overview, connect, disconnect, createPullRequest, listRemoteBranches, pushCurrentBranch, publishRepository,
     createRelease, uploadReleaseAsset,
     oauthInfo, configureOAuth, startDeviceAuthorization, pollDeviceAuthorization, cancelDeviceAuthorization,
   };

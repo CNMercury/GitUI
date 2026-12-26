@@ -15,6 +15,8 @@
     "test:security": "node scripts/test-security.mjs",
     "test:recovery": "node scripts/test-recovery.mjs",
     "test:recovery:auth": "node scripts/test-recovery-auth.mjs",
+    "test:w6": "node scripts/test-w6.mjs",
+
     "test:ui": "node scripts/ui-dom-flow.mjs",
     "test:ui:recovery": "node scripts/ui-dom-recovery.mjs",
     "test:ui:history": "node scripts/ui-dom-long-history.mjs",
@@ -25,7 +27,8 @@
     "test:ui:readonly": "node scripts/ui-dom-readonly.mjs",
     "test:ui:github": "node scripts/ui-dom-github.mjs",
     "test:patch-ops": "node scripts/test-patch-ops.mjs",
-    "test:ui:w3": "node scripts/ui-dom-w3.mjs"
+    "test:ui:w3": "node scripts/ui-dom-w3.mjs",
+    "test:ui:w6": "node scripts/ui-dom-w6.mjs"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.2.6",

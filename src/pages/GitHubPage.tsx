@@ -7,8 +7,8 @@ import {
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type {
-  BranchesResponse, GitHubAuthState, GitHubIssue, GitHubOAuthInfo, GitHubOAuthStartResponse, GitHubOverview,
-  GitHubPublishResponse, GitHubPullRequest, GitHubRelease, GitHubRemote, GitHubRepository, PageId, RepoInfo,
+  GitHubAuthState, GitHubIssue, GitHubOAuthInfo, GitHubOAuthStartResponse, GitHubOverview,
+  GitHubPublishResponse, GitHubPullRequest, GitHubRelease, GitHubRemote, GitHubRemoteBranch, GitHubRepository, PageId, RepoInfo,
 } from '../types';
 import { absoluteTime, cn, formatBytes, relativeTime, timeOnly } from '../lib/format';
 import { Avatar } from '../components/Avatar';
@@ -925,14 +925,15 @@ function PublishReleaseModal({
 }
 
 function CreatePullRequestModal({
-  repoPath, currentBranch, defaultBranch, remoteName, repository, onClose, onCreated,
+  repoPath, currentBranch, defaultBranch, repository, onClose, onCreated,
 }: {
-  repoPath: string; currentBranch: string | null; defaultBranch: string; remoteName: string;
+  repoPath: string; currentBranch: string | null; defaultBranch: string;
   repository: GitHubRepository; onClose: () => void; onCreated: (pr: GitHubPullRequest) => void;
 }) {
   const { toast } = useApp();
-  const [branches, setBranches] = useState<BranchesResponse | null>(null);
+  const [remoteBranches, setRemoteBranches] = useState<GitHubRemoteBranch[] | null>(null);
   const [branchNote, setBranchNote] = useState<string | null>(null);
+  const [branchTick, setBranchTick] = useState(0);
   const [head, setHead] = useState('');
   const [base, setBase] = useState('');
   const [title, setTitle] = useState('');
@@ -942,42 +943,43 @@ function CreatePullRequestModal({
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
-    gitApi.branches(repoPath).then((result) => {
+    setBranchNote(null);
+    setRemoteBranches(null);
+    gitApi.githubBranches(repoPath).then((result) => {
       if (!alive) return;
-      setBranches(result);
-      const locals = result.local.map((branch) => branch.name);
-      const preferred = currentBranch && currentBranch !== defaultBranch && locals.includes(currentBranch)
+      const names = result.branches.map((branch) => branch.name);
+      setRemoteBranches(result.branches);
+      const fallbackBase = names.includes(defaultBranch) ? defaultBranch
+        : (result.defaultBranch && names.includes(result.defaultBranch) ? result.defaultBranch : names[0] || '');
+      const preferredHead = currentBranch && currentBranch !== fallbackBase && names.includes(currentBranch)
         ? currentBranch
-        : locals.find((name) => name !== defaultBranch) || currentBranch || locals[0] || '';
-      setHead((previous) => previous || preferred);
-      setBase((previous) => previous || defaultBranch || 'main');
+        : names.find((name) => name !== fallbackBase) || (currentBranch && names.includes(currentBranch) ? currentBranch : names[0] || '');
+      setHead((previous) => (previous && names.includes(previous) ? previous : preferredHead));
+      setBase((previous) => (previous && names.includes(previous) ? previous : fallbackBase));
     }).catch((caught) => {
       if (!alive) return;
-      setBranchNote(caught instanceof Error ? caught.message : '无法读取本地分支建议');
-      setHead((previous) => previous || currentBranch || '');
-      setBase((previous) => previous || defaultBranch || 'main');
+      setRemoteBranches([]);
+      setBranchNote(caught instanceof Error ? caught.message : '无法读取 GitHub 远端分支');
     });
     return () => { alive = false; };
-  }, [repoPath, currentBranch, defaultBranch]);
-  const headNames = useMemo(() => {
-    const names = (branches?.local || []).map((branch) => branch.name);
-    if (currentBranch && !names.includes(currentBranch)) names.unshift(currentBranch);
-    return names;
-  }, [branches, currentBranch]);
+  }, [repoPath, currentBranch, defaultBranch, branchTick]);
+  const remoteNames = useMemo(() => (remoteBranches ?? []).map((branch) => branch.name), [remoteBranches]);
+  const headNames = remoteNames;
   const baseNames = useMemo(() => {
-    const names = [defaultBranch];
-    for (const branch of branches?.remote || []) if (branch.remote === remoteName) names.push(branch.branch);
-    return Array.from(new Set(names.filter(Boolean)));
-  }, [branches, defaultBranch, remoteName]);
-  const sameBranch = head.trim() !== '' && base.trim() !== '' && head.trim() === base.trim();
-  const canSubmit = !busy && title.trim().length > 0 && head.trim().length > 0 && base.trim().length > 0 && !sameBranch;
+    const names = [...remoteNames];
+    return names.includes(defaultBranch)
+      ? [defaultBranch, ...names.filter((name) => name !== defaultBranch)]
+      : names;
+  }, [remoteNames, defaultBranch]);
+  const sameBranch = head !== '' && base !== '' && head === base;
+  const canSubmit = !busy && title.trim().length > 0 && remoteNames.includes(head) && remoteNames.includes(base) && !sameBranch;
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!canSubmit) return;
     setBusy(true); setError(null);
     try {
       const result = await gitApi.createGitHubPullRequest(repoPath, {
-        title: title.trim(), body, head: head.trim(), base: base.trim(), draft,
+        title: title.trim(), body, head, base, draft,
       });
       toast('已创建 Pull Request #' + result.pullRequest.number, 'success');
       onCreated(result.pullRequest);
@@ -995,18 +997,23 @@ function CreatePullRequestModal({
       <form className="modal-form github-pr-form" onSubmit={(event) => { void submit(event); }}>
         <div className="github-pr-target">
           <div className="field">
-            <label htmlFor="github-pr-head">源分支 <span>需要先推送到 GitHub</span></label>
-            <input id="github-pr-head" list="github-pr-head-options" value={head} onChange={(event) => { setHead(event.target.value); setError(null); }} placeholder="feature/export" autoComplete="off" spellCheck={false} disabled={busy} />
-            <datalist id="github-pr-head-options">{headNames.map((name) => <option key={name} value={name} />)}</datalist>
+            <label htmlFor="github-pr-head">源分支 <span>仅列出 GitHub 远端已存在的分支</span></label>
+            <select id="github-pr-head" value={head} onChange={(event) => { setHead(event.target.value); setError(null); }} disabled={busy || remoteBranches === null || remoteNames.length === 0}>
+              {remoteNames.length === 0 ? <option value="">{remoteBranches === null ? '正在读取 GitHub 远端分支…' : '远端没有可用分支'}</option> : null}
+              {headNames.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
           </div>
           <span className="github-pr-target__arrow" aria-hidden="true"><ArrowRight size={18} /></span>
           <div className="field">
             <label htmlFor="github-pr-base">目标分支 <span>合并到这里</span></label>
-            <input id="github-pr-base" list="github-pr-base-options" value={base} onChange={(event) => { setBase(event.target.value); setError(null); }} placeholder="main" autoComplete="off" spellCheck={false} disabled={busy} />
-            <datalist id="github-pr-base-options">{baseNames.map((name) => <option key={name} value={name} />)}</datalist>
+            <select id="github-pr-base" value={base} onChange={(event) => { setBase(event.target.value); setError(null); }} disabled={busy || remoteBranches === null || remoteNames.length === 0}>
+              {remoteNames.length === 0 ? <option value="">{remoteBranches === null ? '正在读取 GitHub 远端分支…' : '远端没有可用分支'}</option> : null}
+              {baseNames.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
           </div>
         </div>
-        {branchNote ? <div className="modal-info github-pr-note" role="status"><CircleAlert size={16} aria-hidden="true" /><span>未能读取本地分支建议（{branchNote}），仍可直接输入分支名称。</span></div> : null}
+        {branchNote ? <div className="modal-info github-pr-note" role="alert"><CircleAlert size={16} aria-hidden="true" /><span>无法读取 GitHub 远端分支（{branchNote}）。<button type="button" className="text-link" onClick={() => setBranchTick((value) => value + 1)}>重新读取</button></span></div> : null}
+        {remoteBranches !== null && remoteNames.length === 0 && !branchNote ? <div className="github-form-warning" role="alert"><CircleAlert size={16} aria-hidden="true" /><span>这个 GitHub 仓库在远端还没有分支。请先把本地分支推送到 GitHub。</span></div> : null}
         {sameBranch ? <div className="github-form-warning" role="alert"><CircleAlert size={16} aria-hidden="true" /><span>源分支与目标分支不能相同。请选择功能分支，或修改其中一个分支名称。</span></div> : null}
         <div className="field">
           <label htmlFor="github-pr-title">标题 <span>{title.length}/256</span></label>
@@ -1048,11 +1055,23 @@ export function GitHubPage() {
     setLoading(true); setError(null);
     gitApi.githubOverview(repo.path).then((result) => {
       if (!alive) return;
-      setData(result); setLoading(false);
+      setData((previous) => {
+        // A background refresh must not tear down an open PR/Release dialog.
+        // If GitHub reports a transient error, keep the last good payload and
+        // surface the error inline so local form state stays mounted. Permanent
+        // errors (missing repo, revoked access) still replace the old view.
+        const transientCode = result.error?.code;
+        const transient = typeof transientCode === 'string' && ['GITHUB_TIMEOUT', 'GITHUB_UNREACHABLE', 'GITHUB_BAD_RESPONSE', 'GITHUB_API_UNAVAILABLE', 'GITHUB_RATE_LIMITED'].includes(transientCode);
+        if (previous?.repository && result.remote && !result.repository && transient) {
+          return { ...previous, error: result.error, rateLimit: result.rateLimit ?? previous.rateLimit, fetchedAt: result.fetchedAt };
+        }
+        return result;
+      });
+      setLoading(false);
     }).catch((caught) => {
       if (!alive) return;
       setError(caught instanceof Error ? caught.message : '读取 GitHub 数据失败');
-      setData(null); setLoading(false);
+      setLoading(false);
     });
     return () => { alive = false; };
   }, [repo.path, version, tick]);
@@ -1095,13 +1114,13 @@ export function GitHubPage() {
           {canCreate ? <button type="button" className="btn btn--primary btn--small" onClick={() => setPrOpen(true)}><Plus size={15} />新建 Pull Request</button> : null}
         </>}
       />
-      {loading && !data ? <GitHubSkeleton /> : error ? (
+      {loading && !data ? <GitHubSkeleton /> : error && !data ? (
         <div className="state-block state-block--error" role="alert"><CircleAlert size={27} /><strong>无法读取 GitHub 数据</strong><span>{error}</span><button type="button" className="btn btn--secondary btn--small" onClick={reload}>重新加载</button></div>
       ) : data ? (
         <>
           <GitHubAccountCard data={data} disconnecting={disconnecting} onConnect={() => setAuthOpen(true)} onDisconnect={() => { void disconnect(); }} />
-          {!data.remote ? (dataError ? (
-            <GitHubMediaError message={dataError.message} code={dataError.code} onRetry={reload} />
+          {!data.remote ? (dataError || error ? (
+            <GitHubMediaError message={dataError?.message || error || '读取 GitHub 数据失败'} code={dataError?.code} onRetry={reload} />
           ) : (
             <div className="state-block github-empty">
               <span className="state-block__icon"><Github size={27} aria-hidden="true" /></span>
@@ -1121,7 +1140,7 @@ export function GitHubPage() {
               <code className="github-empty__command">git remote add origin https://github.com/&lt;owner&gt;/&lt;repo&gt;.git</code>
             </div>
           )) : !data.repository ? (
-            <GitHubMediaError message={dataError?.message || '未能读取这个 GitHub 仓库的信息。'} code={dataError?.code} onRetry={reload} />
+            <GitHubMediaError message={dataError?.message || error || '未能读取这个 GitHub 仓库的信息。'} code={dataError?.code} onRetry={reload} />
           ) : (
             <>
               <RepositoryCard repository={data.repository} />
@@ -1136,7 +1155,7 @@ export function GitHubPage() {
                   onNavigate={navigate}
                 />
               ) : null}
-              {dataError ? <div className="github-inline-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{dataError.message}</span><button type="button" className="text-link" onClick={reload}>重新获取</button></div> : null}
+              {dataError || error ? <div className="github-inline-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{dataError?.message || error}</span><button type="button" className="text-link" onClick={reload}>重新获取</button></div> : null}
               <GitHubReleaseList
                 releases={data.releases ?? []}
                 repository={data.repository}
@@ -1162,7 +1181,6 @@ export function GitHubPage() {
               repoPath={repo.path}
               currentBranch={repo.branch}
               defaultBranch={data.repository.defaultBranch}
-              remoteName={data.remote?.remoteName || 'origin'}
               repository={data.repository}
               onClose={() => setPrOpen(false)}
               onCreated={() => { setPrOpen(false); reload(); }}

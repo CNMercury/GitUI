@@ -3,11 +3,16 @@ import { Check, ShieldCheck, Undo2, X } from 'lucide-react';
 import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import { recoveryApi } from '../lib/recoveryApi';
+import { capabilityOf } from '../lib/capabilities';
+
 
 export function RollbackBanner() {
   const { repo, rollbackReceipt: receipt, setRollbackReceipt, toast, refresh } = useApp();
   const [busy, setBusy] = useState(false);
+  const writeCap = capabilityOf(repo, 'write');
   if (!receipt) return null;
+  const undoBlocked = !writeCap.enabled || Boolean(repo.operation) || repo.head?.hash !== receipt.newHead || (receipt.previousBranch !== null && receipt.previousBranch !== undefined && repo.branch !== receipt.previousBranch);
+  const undoReason = !writeCap.enabled ? writeCap.reason : repo.operation ? '当前有未完成的操作，请先继续或中止它。' : repo.head?.hash !== receipt.newHead ? '回退后又有了新的历史变动，不能再自动撤销。' : '当前分支已经改变，不能再自动撤销这次回退。';
   async function undo() {
     if (!receipt) return;
     setBusy(true);
@@ -57,9 +62,10 @@ export function RollbackBanner() {
         <strong>已回退到 <code>{receipt.newShort}</code>{receipt.previousBranch ? ' · ' + receipt.previousBranch : ''}</strong>
         {metadataFailed ? <span className="rollback-banner__warning" role="alert"><strong>恢复元数据未保存：</strong>{metadataWarning}</span> : <span>原位置 <code>{receipt.oldShort}</code> 已安全备份{receipt.autoStash ? '，未提交的更改已存入「储藏」' : ''}。关闭这条提示也没关系，可以在「恢复中心」继续恢复。</span>}
       </div>
-      <button type="button" className="btn btn--small btn--primary" onClick={() => { void undo(); }} disabled={busy}><Undo2 size={14} />{busy ? '撤销中…' : '撤销回退'}</button>
+      <button type="button" className="btn btn--small btn--primary" onClick={() => { void undo(); }} disabled={busy || undoBlocked} title={undoBlocked ? (undoReason || undefined) : '撤销这次回退并恢复原位置'}><Undo2 size={14} />{busy ? '撤销中…' : '撤销回退'}</button>
       <button type="button" className="btn btn--ghost btn--small rollback-banner__recovery" onClick={() => { window.location.hash = '#/recovery'; }}><ShieldCheck size={14} />恢复中心</button>
       <button type="button" className="icon-btn rollback-banner__close" aria-label={metadataFailed ? '关闭回退提示（恢复元数据未保存）' : '关闭回退提示（备份仍保留在恢复中心）'} title={metadataFailed ? '恢复元数据未保存；关闭后可能无法从恢复中心完整恢复' : '关闭提示；备份仍保留在恢复中心'} onClick={closeBanner}><X size={16} /></button>
+
     </div>
   );
 }

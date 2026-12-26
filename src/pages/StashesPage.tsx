@@ -4,6 +4,7 @@ import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type { StashDiff, StashInfo } from '../types';
 import { cn, relativeTime } from '../lib/format';
+import { capabilityOf } from '../lib/capabilities';
 import { DiffView } from '../components/DiffView';
 import { Dropdown, type MenuItem } from '../components/Dropdown';
 import { PageHeader } from '../components/PageHeader';
@@ -26,6 +27,8 @@ export function StashesPage() {
   const [diffError, setDiffError] = useState<string | null>(null);
   const [diffTick, setDiffTick] = useState(0);
   const [pending, setPending] = useState<string | null>(null);
+  const writeCap = capabilityOf(repo, 'write');
+  const stashCap = capabilityOf(repo, 'stash');
   useEffect(() => {
     let alive = true; setLoading(true); setError(null);
     gitApi.stashes(repo.path).then((result) => { if (!alive) return; setStashes(result.stashes); setLoading(false); }).catch((caught) => { if (!alive) return; setError(caught instanceof Error ? caught.message : '读取储藏失败'); setStashes(null); setLoading(false); });
@@ -65,8 +68,8 @@ export function StashesPage() {
   function menu(stash: StashInfo): MenuItem[] {
     return [
       { label: expanded === stash.ref ? '收起改动对比' : '查看改动对比', description: '检查储藏里的统一差异', icon: Archive, onClick: () => { setExpanded(expanded === stash.ref ? null : stash.ref); setDiffTick((value) => value + 1); } },
-      { label: '仅应用（保留储藏）', description: '应用后这条记录仍然留在列表中', icon: Undo2, disabled: pending !== null, onClick: () => { void stashAction(stash, 'apply'); } },
-      { label: '删除储藏', description: '永久丢弃保存的改动', icon: Trash2, danger: true, separatorBefore: true, onClick: () => drop(stash) },
+      { label: '仅应用（保留储藏）', description: !writeCap.enabled ? writeCap.reason || '当前不可用' : '应用后这条记录仍然留在列表中', icon: Undo2, disabled: pending !== null || Boolean(repo.operation) || !writeCap.enabled, onClick: () => { void stashAction(stash, 'apply'); } },
+      { label: '删除储藏', description: writeCap.enabled ? '永久丢弃保存的改动' : writeCap.reason || '当前不可用', icon: Trash2, danger: true, separatorBefore: true, disabled: !writeCap.enabled, onClick: () => drop(stash) },
     ];
   }
   const list = stashes ?? [];
@@ -78,7 +81,7 @@ export function StashesPage() {
         description={stashes ? '共 ' + list.length + ' 条储藏。把尚未完成的改动暂存到一旁，换一条思路再回来。' : '把尚未完成的改动暂存到一旁，换一条思路再回来。'}
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'stash-create' })} disabled={repo.counts.changed === 0} title={repo.counts.changed === 0 ? '当前没有可储藏的更改' : '把当前更改收进储藏'}><Plus size={15} />储藏当前更改</button>
+          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'stash-create' })} disabled={!stashCap.enabled} title={stashCap.reason || '把当前更改收进储藏'}><Plus size={15} />储藏当前更改</button>
         </>}
       />
       {loading && !stashes ? (
@@ -86,7 +89,7 @@ export function StashesPage() {
       ) : error ? (
         <div className="state-block state-block--error"><CircleAlert size={26} /><strong>无法读取储藏</strong><span>{error}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setTick((value) => value + 1)}>重新加载</button></div>
       ) : stashes && stashes.length === 0 ? (
-        <div className="state-block stashes-empty"><span className="state-block__icon"><Archive size={27} /></span><strong>储藏架是空的</strong><span>当你在两件事之间切换，或想暂时收起未完成的改动时，把工作区收进这里。</span><button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'stash-create' })} disabled={repo.counts.changed === 0}><Plus size={15} />储藏当前更改</button>{repo.counts.changed === 0 ? <small>当前工作区很干净，先去修改一些文件吧。</small> : null}</div>
+        <div className="state-block stashes-empty"><span className="state-block__icon"><Archive size={27} /></span><strong>储藏架是空的</strong><span>当你在两件事之间切换，或想暂时收起未完成的改动时，把工作区收进这里。</span><button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'stash-create' })} disabled={!stashCap.enabled} title={stashCap.reason || '把当前更改收进储藏'}><Plus size={15} />储藏当前更改</button>{repo.counts.changed === 0 ? <small>当前工作区很干净，先去修改一些文件吧。</small> : null}</div>
       ) : stashes ? (
         <div className="stash-list">
           {stashes.map((stash) => {
@@ -102,8 +105,8 @@ export function StashesPage() {
                     <small>{stash.author} · {relativeTime(stash.date)} · <code>{stash.hash.slice(0, 7)}</code></small>
                   </div>
                   <div className="stash-card__actions">
-                    <button type="button" className="btn btn--primary btn--small" onClick={() => { void stashAction(stash, 'pop'); }} disabled={pending !== null || Boolean(repo.operation)} title="恢复更改并从储藏列表移除">{pending === 'pop:' + stash.ref ? <LoaderCircle size={14} className="spin" /> : <Undo2 size={14} />}恢复并移除</button>
-                    <button type="button" className="btn btn--secondary btn--small" onClick={() => { void stashAction(stash, 'apply'); }} disabled={pending !== null || Boolean(repo.operation)} title="应用后保留这条储藏">{pending === 'apply:' + stash.ref ? <LoaderCircle size={14} className="spin" /> : null}应用</button>
+                    <button type="button" className="btn btn--primary btn--small" onClick={() => { void stashAction(stash, 'pop'); }} disabled={pending !== null || Boolean(repo.operation) || !writeCap.enabled} title={writeCap.reason || '恢复更改并从储藏列表移除'}>{pending === 'pop:' + stash.ref ? <LoaderCircle size={14} className="spin" /> : <Undo2 size={14} />}恢复并移除</button>
+                    <button type="button" className="btn btn--secondary btn--small" onClick={() => { void stashAction(stash, 'apply'); }} disabled={pending !== null || Boolean(repo.operation) || !writeCap.enabled} title={writeCap.reason || '应用后保留这条储藏'}>{pending === 'apply:' + stash.ref ? <LoaderCircle size={14} className="spin" /> : null}应用</button>
                     <button type="button" className="btn btn--ghost btn--small stash-toggle" onClick={() => { setExpanded(isExpanded ? null : stash.ref); setDiffTick((value) => value + 1); }} aria-expanded={isExpanded}>{isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}改动</button>
                     <Dropdown label={'储藏 ' + stash.ref + ' 的更多操作'} className="icon-btn icon-btn--bordered" trigger={<MoreHorizontal size={18} />} items={menu(stash)} />
                   </div>

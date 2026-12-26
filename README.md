@@ -214,7 +214,9 @@ dist/                   已构建前端（npm start 直接读取）
 
 均为同源 `/api` JSON 接口，错误统一返回 `{ error, code, detail }`。`GET /api/bootstrap` 额外返回本次进程的 `sessionToken`；所有非 GET/HEAD/OPTIONS 的 `/api` 请求都需要带 `X-Gitrail-Token` 请求头（未带或错误返回 403 `SESSION_TOKEN_INVALID`）。
 
-- 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；
+- 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；`GET /api/repo` 同时返回 `capabilities`（统一的按钮可用性模型：每个动作是否可用及不可用原因）；
+- 异步任务：`POST /api/sync` 与 `POST /api/repos/clone` 返回 `202 { taskId, task }`；`GET /api/tasks/:id` 查询结果，`POST /api/tasks/:id/cancel` 取消并等待子进程树结束；拉取的网络 fetch 阶段可取消，已进入本地 fast-forward 的临界阶段会完成并如实记为 succeeded；克隆先写入同目录的私有 `.gitrail-clone-*` 暂存目录，成功才发布到目标路径；`GET /api/tasks?path=…` 列出最近任务。任务状态为 `running | succeeded | failed | cancelled`；同步失败/取消后新出现的 Git 锁与临时对象只记录为待检查候选，不自动删除（不能证明属于本任务）；
+- 自动刷新：`GET /api/events?path=…` 是 SSE 流，文件监听经 250ms 尾沿防抖、1200ms 最大等待后推送 `repo-changed` 事件；运行期监听错误会发送 `watch-error` 并带退避重启，恢复后补发一次刷新；前端再以 300ms 防抖合并刷新；
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
 - 全历史搜索与文件追溯：`GET /api/search`（`q`、`scope=all|current`、`limit`、`skip`，返回提交、分支、标签、作者、路径命中与分页信息）、`GET /api/file-history`（`file`、`rev` 或 `all=1`、`follow`、`limit`、`skip`；默认跟随重命名）、`GET /api/blame`（`file`、`rev`，逐行返回提交、作者、时间与内容）；
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
@@ -227,6 +229,9 @@ dist/                   已构建前端（npm start 直接读取）
 ```bash
 npm test                    # 后端：读取、暂存/提交/丢弃、回退撤销、分支/合并冲突/变基、标签/储藏、远程/初始化/克隆 + GitHub 适配层（含 Releases / 产物上传 / 推送 / 发布 / OAuth 设备码）
 npm run test:security       # W1：会话令牌/读 body 前鉴权、hooks/fsmonitor 攻击夹具、流式上传、OAuth 竞态、state.json 并发写、Git bridge 凭据边界、错误脱敏、Vite 代理
+npm run test:w6            # W6：能力模型、监听防抖/最大等待/错误恢复、任务 ID/取消、子进程树、锁只报告不误删、克隆暂存、SSE
+# 先启动服务后：UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:w6   # W6 自动刷新、分叉拉取禁用、任务条取消
+
 npm run test:ui             # 界面只读流程（42 项）：时间线、键盘导航、图、筛选、详情、总览、变更、分支、标签、储藏、远程、reflog、命令面板、主题
 npm run test:ui:history     # 长历史定位（6 项）：从标签定位第 100 条之后的提交，自动分页直到命中
 npm run test:ui:search      # 全历史搜索与文件追溯（40 项）：100+ 提交仓库跨页定位旧提交 / 分支 / 标签 / 作者 / 路径，文件历史与 Blame，命令面板加载 / 空 / 错误状态

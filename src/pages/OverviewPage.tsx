@@ -8,6 +8,7 @@ import { useApp } from '../context/AppContext';
 import type { BranchesResponse, HistoryResponse } from '../types';
 import { cn, relativeTime } from '../lib/format';
 import { layoutGraph } from '../lib/graph';
+import { capabilityOf } from '../lib/capabilities';
 import { Avatar } from '../components/Avatar';
 import { CommitGraph, graphMetrics } from '../components/CommitGraph';
 import { PageHeader } from '../components/PageHeader';
@@ -31,6 +32,10 @@ export function OverviewPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const pullCap = capabilityOf(repo, 'pull');
+  const createBranchCap = capabilityOf(repo, 'createBranch');
+  const createTagCap = capabilityOf(repo, 'createTag');
+  const stashCap = capabilityOf(repo, 'stash');
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -99,7 +104,7 @@ export function OverviewPage() {
             <div className="hero-copy">
               <span className="hero-kicker"><GitBranch size={14} />CURRENT BRANCH</span>
               <div className="hero-branch"><h2>{branchLabel}</h2>{repo.upstream ? <span className="hero-upstream">→ {repo.upstream}</span> : null}</div>
-              <div className="hero-sync"><span className={cn('hero-sync__dot', (behind > 0 || ahead > 0 || repo.upstreamGone) && 'is-warm')} /><span>{syncLabel ? syncLabel + ' · ' : ''}{syncState}</span>{behind > 0 ? <button type="button" className="hero-sync__action" onClick={() => { void runSync('pull'); }} disabled={syncing !== null}>{syncing === 'pull' ? '拉取中…' : '快进拉取 ' + behind + ' 个提交'}</button> : null}</div>
+              <div className="hero-sync"><span className={cn('hero-sync__dot', (behind > 0 || ahead > 0 || repo.upstreamGone) && 'is-warm')} /><span>{syncLabel ? syncLabel + ' · ' : ''}{syncState}</span>{behind > 0 ? <button type="button" className="hero-sync__action" onClick={() => { void runSync('pull'); }} disabled={syncing !== null || !pullCap.enabled} title={pullCap.reason || '快进拉取远程更新'}>{syncing === 'pull' ? '拉取中…' : '快进拉取 ' + behind + ' 个提交'}</button> : null}</div>
               {heroHeadline ? <div className="hero-alert">{heroHeadline}</div> : null}
               <div className="hero-head">
                 {repo.head ? (
@@ -181,9 +186,9 @@ export function OverviewPage() {
               <section className="paper-panel quick-card" aria-labelledby="quick-heading">
                 <header className="panel-head"><div><span className="section-label">SHORTCUTS</span><h2 id="quick-heading">快捷动作</h2></div></header>
                 <div className="quick-grid">
-                  <button type="button" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><GitBranch size={17} /><span>新建分支</span><Plus size={13} /></button>
-                  <button type="button" onClick={() => openModal({ type: 'tag-create', target: repo.head?.hash || 'HEAD', targetLabel: repo.head?.short || 'HEAD' })} disabled={repo.empty}><Tag size={17} /><span>创建标签</span><Plus size={13} /></button>
-                  <button type="button" onClick={() => openModal({ type: 'stash-create' })} disabled={repo.counts.changed === 0}><Archive size={17} /><span>储藏更改</span><Plus size={13} /></button>
+                  <button type="button" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={!createBranchCap.enabled} title={createBranchCap.reason || '新建分支'}><GitBranch size={17} /><span>新建分支</span><Plus size={13} /></button>
+                  <button type="button" onClick={() => openModal({ type: 'tag-create', target: repo.head?.hash || 'HEAD', targetLabel: repo.head?.short || 'HEAD' })} disabled={repo.empty || !createTagCap.enabled} title={repo.empty ? '完成首次提交后才能创建标签' : createTagCap.reason || '创建标签'}><Tag size={17} /><span>创建标签</span><Plus size={13} /></button>
+                  <button type="button" onClick={() => openModal({ type: 'stash-create' })} disabled={!stashCap.enabled} title={stashCap.reason || '储藏更改'}><Archive size={17} /><span>储藏更改</span><Plus size={13} /></button>
                   <button type="button" onClick={() => navigate('remotes')}><Cloud size={17} /><span>管理远程</span><ArrowRight size={13} /></button>
                 </div>
               </section>

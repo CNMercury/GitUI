@@ -4,8 +4,9 @@ import type {
   GitHubOverview, GitHubConnectResponse, GitHubDisconnectResponse, GitHubCreatePullRequestInput,
   GitHubCreatePullRequestResponse, GitHubPublishInput, GitHubPublishResponse, GitHubPushResponse,
   GitHubOAuthStartResponse, GitHubOAuthPollResponse, GitHubCreateReleaseInput, GitHubCreateReleaseResponse,
-  GitHubReleaseAssetResponse,
+  GitHubReleaseAssetResponse, GitHubBranchesResponse, TaskSnapshot, TaskStartedResponse,
   SearchResponse, FileHistoryResponse, BlameResponse,
+
 } from './types';
 
 export class ApiError extends Error {
@@ -144,7 +145,10 @@ export const gitApi = {
   bootstrap: () => get<Bootstrap>('/bootstrap'),
   openRepo: (path: string) => post<{ repo: RepoInfo }>('/repos/open', { path }),
   initRepo: (path: string, initialBranch = 'main') => post<{ repo: RepoInfo }>('/repos/init', { path, initialBranch }),
-  cloneRepo: (url: string, path: string) => post<{ repo: RepoInfo }>('/repos/clone', { url, path }),
+  cloneRepo: (url: string, path: string) => post<TaskStartedResponse>('/repos/clone', { url, path }),
+  task: (taskId: string) => get<{ task: TaskSnapshot }>('/tasks/' + encodeURIComponent(taskId)),
+  cancelTask: (taskId: string) => post<{ ok: true; task: TaskSnapshot }>('/tasks/' + encodeURIComponent(taskId) + '/cancel', {}),
+  tasks: (path?: string) => get<{ tasks: TaskSnapshot[] }>('/tasks', path ? { path } : {}),
   loadDemo: (reset = false) => post<{ repo: RepoInfo }>('/repos/demo', { reset }),
   repo: (path: string) => get<{ repo: RepoInfo }>('/repo', { path }),
   history: (path: string, options: { limit?: number; skip?: number; scope?: 'all' | 'current' } = {}) => get<HistoryResponse>('/history', { path, limit: options.limit ?? 100, skip: options.skip ?? 0, scope: options.scope ?? 'all' }),
@@ -184,10 +188,11 @@ export const gitApi = {
   deleteTag: (path: string, name: string) => post<ActionResponse>('/tags/delete', { path, name }),
   addRemote: (path: string, name: string, url: string) => post<ActionResponse>('/remotes/add', { path, name, url }),
   removeRemote: (path: string, name: string) => post<ActionResponse>('/remotes/remove', { path, name }),
-  sync: (path: string, action: 'fetch' | 'pull' | 'push', remoteName?: string) => post<ActionResponse>('/sync', { path, action, ...(remoteName ? { remoteName } : {}) }),
+  startSync: (path: string, action: 'fetch' | 'pull' | 'push', remoteName?: string) => post<TaskStartedResponse>('/sync', { path, action, ...(remoteName ? { remoteName } : {}) }),
   githubOverview: (path: string) => get<GitHubOverview>('/github/overview', { path }),
   connectGitHub: (token: string) => post<GitHubConnectResponse>('/github/session', { token }),
   disconnectGitHub: () => post<GitHubDisconnectResponse>('/github/disconnect', {}),
+  githubBranches: (path: string) => get<GitHubBranchesResponse>('/github/branches', { path }),
   createGitHubPullRequest: (path: string, payload: GitHubCreatePullRequestInput) => post<GitHubCreatePullRequestResponse>('/github/pulls', { path, ...payload }),
   pushGitHubBranch: (path: string) => post<GitHubPushResponse>('/github/push', { path }),
   publishGitHubRepository: (path: string, payload: GitHubPublishInput) => post<GitHubPublishResponse>('/github/publish', { path, ...payload }),

@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react';
-import type { CommitTarget, PageId, RecentRepo, RepoInfo, RollbackReceipt, ToastTone } from '../types';
+import type { CommitTarget, PageId, RecentRepo, RepoInfo, RollbackReceipt, TaskSnapshot, ToastTone } from '../types';
 
 export interface ConfirmOptions {
   title: string;
@@ -40,6 +40,8 @@ export interface AppContextValue {
   openPalette: () => void;
   runSync: (action: 'fetch' | 'pull' | 'push', remoteName?: string) => Promise<void>;
   syncing: string | null;
+  syncTask: TaskSnapshot | null;
+  cancelSync: () => Promise<void>;
   recents: RecentRepo[];
   switchRepo: (path: string) => Promise<void>;
   openLanding: () => void;

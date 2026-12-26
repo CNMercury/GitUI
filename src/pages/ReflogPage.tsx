@@ -4,6 +4,7 @@ import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type { ReflogEntry } from '../types';
 import { absoluteTime, relativeTime } from '../lib/format';
+import { capabilityOf } from '../lib/capabilities';
 import { PageHeader } from '../components/PageHeader';
 
 const KIND_LABEL: Record<string, string> = {
@@ -28,6 +29,7 @@ export function ReflogPage() {
     return () => { alive = false; };
   }, [repo.path, version, tick]);
   const list = entries ?? [];
+  const rollbackCap = capabilityOf(repo, 'rollback');
   return (
     <div className="page reflog-page">
       <PageHeader
@@ -57,7 +59,7 @@ export function ReflogPage() {
                     <div className="reflog-row__head"><code className="reflog-selector">{entry.selector}</code><span className="reflog-kind">{kind}</span><strong>{parsed.text}</strong></div>
                     <div className="reflog-row__meta"><button type="button" className="short-hash" onClick={() => viewCommit(entry.hash)} title="在时间线中查看这个提交">{entry.short}</button><span>{entry.author}</span><span className="meta-dot">·</span><time title={absoluteTime(entry.date, { seconds: true })}>{relativeTime(entry.date)}</time></div>
                   </div>
-                  <div className="reflog-row__actions">{isCurrent ? <span className="reflog-current">当前 HEAD</span> : <button type="button" className="btn btn--secondary btn--small" onClick={() => openModal({ type: 'rollback', target: { hash: entry.hash, short: entry.short, subject: parsed.text, date: entry.date } })} disabled={Boolean(repo.operation)} title={repo.operation ? '请先完成或中止当前操作' : '把这个状态设为当前版本'}><RotateCcw size={14} />回到此状态</button>}</div>
+                  <div className="reflog-row__actions">{isCurrent ? <span className="reflog-current">当前 HEAD</span> : <button type="button" className="btn btn--secondary btn--small" onClick={() => openModal({ type: 'rollback', target: { hash: entry.hash, short: entry.short, subject: parsed.text, date: entry.date } })} disabled={!rollbackCap.enabled} title={rollbackCap.reason || '把这个状态设为当前版本'}><RotateCcw size={14} />回到此状态</button>}</div>
                 </div>
               );
             })}
