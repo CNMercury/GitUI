@@ -15,7 +15,9 @@ function equal(actual, expected, message) { assert.equal(actual, expected, messa
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 const realFetch = globalThis.fetch.bind(globalThis);
 async function apiGet(endpoint) { const response = await realFetch(BASE + '/api' + endpoint); const data = await response.json(); if (!response.ok) throw new Error(data.error || 'API GET failed'); return data; }
-async function apiPost(endpoint, body) { const response = await realFetch(BASE + '/api' + endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); const data = await response.json(); return { status: response.status, data }; }
+let uiSessionToken = null;
+async function writeToken() { if (!uiSessionToken) { try { const response = await realFetch(BASE + '/api/bootstrap'); if (response.ok) uiSessionToken = (await response.json()).sessionToken || null; } catch {} } return uiSessionToken; }
+async function apiPost(endpoint, body) { const token = await writeToken(); const response = await realFetch(BASE + '/api' + endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { 'X-Gitrail-Token': token } : {}) }, body: JSON.stringify(body) }); const data = await response.json(); return { status: response.status, data }; }
 const enc = encodeURIComponent(repoPath);
 
 fs.rmSync(SANDBOX, { recursive: true, force: true });
@@ -122,5 +124,5 @@ try {
   console.error('CAPTURED ERRORS', errors.slice(0, 8));
   process.exitCode = 1;
 } finally {
-  try { await realFetch(BASE + '/api/repos/forget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: repoPath }) }); } catch {}
+  try { await apiPost('/repos/forget', { path: repoPath }); } catch {}
 }

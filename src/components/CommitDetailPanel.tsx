@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Copy, FileCode2, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, LoaderCircle,
+  Copy, FileClock, FileCode2, FileSearch, GitBranch, GitCommitHorizontal, GitMerge, GitPullRequest, LoaderCircle,
   LocateFixed, MoreHorizontal, RotateCcw, Tag, Undo2, X,
 } from 'lucide-react';
 import { ApiError, gitApi } from '../api';
@@ -151,9 +151,15 @@ export function CommitDetailPanel({
             <div className="detail-files" aria-label="改动的文件">
               {detail.files.map((file) => (
                 <div className="detail-file" key={file.path}>
-                  <FileCode2 size={14} aria-hidden="true" />
-                  <span title={file.path}>{file.path}</span>
-                  <small>{file.binary ? '二进制' : '+' + (file.additions ?? 0) + '  −' + (file.deletions ?? 0)}</small>
+                  <div className="detail-file__main">
+                    <FileCode2 size={14} aria-hidden="true" />
+                    <span className="detail-file__path" title={file.path}>{file.path}</span>
+                    <small>{file.binary ? '二进制' : '+' + (file.additions ?? 0) + '  −' + (file.deletions ?? 0)}</small>
+                  </div>
+                  <div className="detail-file__actions">
+                    <button type="button" className="detail-file__action" title={'查看 ' + file.path + ' 的文件历史'} onClick={() => openModal({ type: 'file-history', file: file.path, rev: detail.hash, revLabel: detail.short })}><FileClock size={11} aria-hidden="true" />文件历史</button>
+                    <button type="button" className="detail-file__action" title={'查看 ' + file.path + ' 的逐行 Blame'} onClick={() => openModal({ type: 'blame', file: file.path, rev: detail.hash, revLabel: detail.short })}><FileSearch size={11} aria-hidden="true" />Blame</button>
+                  </div>
                 </div>
               ))}
             </div>

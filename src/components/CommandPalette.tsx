@@ -1,24 +1,26 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Archive, ArrowDown, ArrowUp, Cloud, Command, CornerDownLeft, FileDiff, FolderOpen, GitBranch, Github,
-  GitCommitHorizontal, History, LayoutDashboard, Moon, Plus, RefreshCw, Search, Sun, Tag, X,
+  Archive, ArrowDown, ArrowUp, CircleAlert, Cloud, Command, CornerDownLeft, FileDiff, FolderOpen, GitBranch, Github,
+  GitCommitHorizontal, History, LayoutDashboard, LoaderCircle, Moon, Plus, RefreshCw, Search, Sun, Tag, X,
   type LucideIcon,
 } from 'lucide-react';
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
-import type { Commit, PageId } from '../types';
+import type { Commit, PageId, SearchResponse } from '../types';
 import { cn, relativeTime } from '../lib/format';
 
 interface PaletteItem {
   key: string;
-  group: '页面' | '操作' | '提交';
+  group: '页面' | '操作' | '分支' | '标签' | '提交';
   label: string;
   sub?: string;
   icon: LucideIcon;
   keywords?: string;
   run: () => void;
 }
+
+type SearchPhase = 'idle' | 'loading' | 'ready' | 'error';
 
 const PAGES: Array<{ id: PageId; label: string; icon: LucideIcon; keywords: string }> = [
   { id: 'timeline', label: '时间线', icon: GitCommitHorizontal, keywords: 'history commits 提交 历史' },
@@ -34,10 +36,14 @@ const PAGES: Array<{ id: PageId; label: string; icon: LucideIcon; keywords: stri
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const app = useApp();
-  const { repo, navigate, viewCommit, openModal, runSync, setTheme, theme } = app;
+  const { repo, version, navigate, viewCommit, openModal, runSync, setTheme, theme } = app;
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [commits, setCommits] = useState<Commit[]>([]);
+  const [recentCommits, setRecentCommits] = useState<Commit[]>([]);
+  const [searchState, setSearchState] = useState<SearchPhase>('idle');
+  const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchTick, setSearchTick] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
@@ -46,10 +52,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     if (!open) return;
     setQuery('');
     setSelectedIndex(0);
+    setSearchState('idle');
+    setSearchResult(null);
+    setSearchError(null);
+    setRecentCommits([]);
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
     let alive = true;
-    gitApi.history(repo.path, { limit: 80 }).then((result) => { if (alive) setCommits(result.commits); }).catch(() => { if (alive) setCommits([]); });
+    gitApi.history(repo.path, { limit: 20 }).then((result) => { if (alive) setRecentCommits(result.commits); }).catch(() => { if (alive) setRecentCommits([]); });
     document.body.classList.add('has-palette');
     function onWindowKey(event: globalThis.KeyboardEvent) {
       if (event.key === 'Escape') { onClose(); return; }
@@ -72,6 +82,27 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       if (!document.querySelector('dialog[open]')) previousFocusRef.current?.focus?.();
     };
   }, [open, repo.path, onClose]);
+  useEffect(() => {
+    if (!open) return;
+    const q = query.trim();
+    if (!q) { setSearchState('idle'); setSearchResult(null); setSearchError(null); return; }
+    let alive = true;
+    setSearchState('loading');
+    setSearchError(null);
+    const timer = window.setTimeout(() => {
+      gitApi.search(repo.path, { q, limit: 30 }).then((result) => {
+        if (!alive) return;
+        setSearchResult(result);
+        setSearchState('ready');
+      }).catch((caught) => {
+        if (!alive) return;
+        setSearchResult(null);
+        setSearchError(caught instanceof Error ? caught.message : '搜索失败，请稍后重试。');
+        setSearchState('error');
+      });
+    }, 180);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [open, query, repo.path, version, searchTick]);
   const normalized = query.trim().toLowerCase();
   const sections = useMemo(() => {
     if (!open) return [];
@@ -94,20 +125,43 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     rawActions.push({ key: 'act-theme', group: '操作', label: theme === 'light' ? '切换到深色外观' : '切换到浅色外观', sub: '外观偏好', icon: theme === 'light' ? Moon : Sun, run: () => setTheme(theme === 'light' ? 'dark' : 'light') });
     rawActions.push({ key: 'act-landing', group: '操作', label: '打开其他仓库', sub: '返回仓库选择页', icon: FolderOpen, run: app.openLanding });
     const actions = rawActions.filter((item) => match(item.label, item.sub));
-    const commitItems: PaletteItem[] = commits
-      .filter((commit) => !normalized || match(commit.subject, commit.body, commit.author, commit.short, commit.hash))
-      .slice(0, normalized ? 10 : 4)
-      .map((commit) => ({
-        key: 'commit-' + commit.hash, group: '提交', label: commit.subject, sub: commit.short + ' · ' + commit.author + ' · ' + relativeTime(commit.date), icon: GitCommitHorizontal, run: () => viewCommit(commit.hash),
-      }));
+    const searchReady = searchState === 'ready' && searchResult !== null;
+    const branchItems: PaletteItem[] = searchReady ? searchResult.branches.slice(0, 6).map((branch) => ({
+      key: 'branch-' + (branch.remote ? 'remote-' : 'local-') + branch.name,
+      group: '分支',
+      label: branch.name,
+      sub: [branch.current ? '当前分支' : branch.remote ? '远程分支' : '本地分支', branch.hash.slice(0, 7), branch.subject].filter(Boolean).join(' · '),
+      icon: branch.remote ? Cloud : GitBranch,
+      run: () => viewCommit(branch.hash),
+    })) : [];
+    const tagItems: PaletteItem[] = searchReady ? searchResult.tags.slice(0, 6).map((tag) => ({
+      key: 'tag-' + tag.name + '-' + tag.hash,
+      group: '标签',
+      label: tag.name,
+      sub: [tag.annotated ? '附注标签' : '轻量标签', tag.hash.slice(0, 7), tag.targetSubject || tag.message].filter(Boolean).join(' · '),
+      icon: Tag,
+      run: () => viewCommit(tag.hash),
+    })) : [];
+    const commitSource = searchReady ? searchResult.commits.slice(0, 10) : (normalized ? [] : recentCommits.slice(0, 4));
+    const commitItems: PaletteItem[] = commitSource.map((commit) => ({
+      key: 'commit-' + commit.hash,
+      group: '提交',
+      label: commit.subject,
+      sub: commit.short + ' · ' + commit.author + ' · ' + relativeTime(commit.date) + ('matchedPaths' in commit && (commit as { matchedPaths?: string[] }).matchedPaths?.length ? ' · 路径 ' + (commit as { matchedPaths?: string[] }).matchedPaths![0] : ''),
+      icon: GitCommitHorizontal,
+      run: () => viewCommit(commit.hash),
+    }));
     return [
       { label: '页面', items: pages },
-      { label: '操作', items: actions as PaletteItem[] },
+      { label: '操作', items: actions },
+      { label: '分支', items: branchItems },
+      { label: '标签', items: tagItems },
       { label: '提交', items: commitItems },
     ].filter((section) => section.items.length > 0);
-  }, [open, normalized, commits, repo, theme, navigate, openModal, runSync, setTheme, viewCommit, app.openLanding]);
+  }, [open, normalized, recentCommits, searchState, searchResult, repo, theme, navigate, openModal, runSync, setTheme, viewCommit, app.openLanding]);
   const flat = useMemo(() => sections.flatMap((section) => section.items), [sections]);
   useEffect(() => { setSelectedIndex(0); }, [normalized, open]);
+  useEffect(() => { if (selectedIndex > flat.length - 1) setSelectedIndex(0); }, [flat.length, selectedIndex]);
   useEffect(() => {
     const node = listRef.current?.querySelector<HTMLElement>('[data-index="' + selectedIndex + '"]');
     node?.scrollIntoView({ block: 'nearest' });
@@ -127,7 +181,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   let runningIndex = -1;
   return createPortal(
     <div className="palette-layer" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section ref={dialogRef} className="palette" role="dialog" aria-modal="true" aria-label="命令面板">
+      <section ref={dialogRef} className="palette" role="dialog" aria-modal="true" aria-label="命令面板" data-search-state={searchState}>
         <header className="palette__header">
           <Search size={19} aria-hidden="true" />
           <input
@@ -135,8 +189,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="搜索提交、分支或操作…"
-            aria-label="搜索提交、分支或操作"
+            placeholder="搜索提交、分支、标签或操作…"
+            aria-label="搜索提交、分支、标签或操作"
             role="combobox"
             aria-expanded="true"
             aria-controls="palette-results"
@@ -146,9 +200,23 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           <button type="button" className="palette__esc" onClick={onClose} aria-label="关闭命令面板"><kbd>Esc</kbd><X size={14} /></button>
         </header>
         <div className="palette__body" id="palette-results" ref={listRef} role="listbox" aria-label="搜索结果">
-          {flat.length === 0 ? (
-            <div className="palette__empty"><Search size={22} /><strong>没有找到匹配项</strong><span>试试提交标题、作者、短哈希，或“分支”“标签”。</span></div>
-          ) : sections.map((section) => (
+          {searchState === 'loading' ? (
+            <div className="palette__state palette__state--loading" role="status" aria-live="polite"><LoaderCircle size={15} className="spin" aria-hidden="true" /><span>正在搜索全部引用与历史提交…</span></div>
+          ) : null}
+          {searchState === 'error' ? (
+            <div className="palette__state palette__state--error" role="alert">
+              <CircleAlert size={17} aria-hidden="true" />
+              <span><strong>搜索失败</strong><small>{searchError || '读取搜索结果失败。'}</small></span>
+              <button type="button" onClick={() => setSearchTick((value) => value + 1)}><RefreshCw size={12} />重试</button>
+            </div>
+          ) : null}
+          {searchState === 'ready' && flat.length === 0 ? (
+            <div className="palette__empty"><Search size={22} /><strong>没有找到匹配项</strong><span>没有提交、分支或标签匹配“{query.trim()}”。试试提交标题、作者、短哈希或文件路径。</span></div>
+          ) : null}
+          {searchState === 'ready' && flat.length > 0 && (searchResult?.totals.commits ?? 0) + (searchResult?.totals.branches ?? 0) + (searchResult?.totals.tags ?? 0) === 0 ? (
+            <div className="palette__state palette__state--muted"><Search size={14} aria-hidden="true" /><span>没有匹配的提交、分支或标签，上方只显示匹配的页面与操作。</span></div>
+          ) : null}
+          {sections.map((section) => (
             <div className="palette__group" role="group" aria-label={section.label} key={section.label}>
               <div className="palette__group-title">{section.label}<span>{section.items.length}</span></div>
               {section.items.map((item) => {
@@ -163,6 +231,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                     role="option"
                     tabIndex={-1}
                     data-index={index}
+                    data-group={item.group}
                     aria-selected={index === selectedIndex}
                     className={cn('palette__item', index === selectedIndex && 'is-selected')}
                     onMouseMove={() => setSelectedIndex(index)}

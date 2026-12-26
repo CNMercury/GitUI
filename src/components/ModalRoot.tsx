@@ -5,6 +5,7 @@ import { useApp, type ConfirmOptions, type ModalSpec } from '../context/AppConte
 import type { CommitTarget } from '../types';
 import { absoluteTime, cn, relativeTime } from '../lib/format';
 import { ModalShell } from './Modal';
+import { BlameModal, FileHistoryModal } from './FileViews';
 
 function asError(value: unknown): Error {
   if (value instanceof Error) return value;
@@ -337,5 +338,7 @@ export function ModalRoot({ modal, onClose }: { modal: ModalSpec | null; onClose
   if (modal.type === 'tag-create') return <TagCreateModal target={modal.target} targetLabel={modal.targetLabel} initialName={modal.initialName} onClose={onClose} />;
   if (modal.type === 'stash-create') return <StashCreateModal onClose={onClose} />;
   if (modal.type === 'rename-branch') return <RenameBranchModal oldName={modal.oldName} onClose={onClose} />;
+  if (modal.type === 'file-history') return <FileHistoryModal file={modal.file} rev={modal.rev} revLabel={modal.revLabel} all={modal.all} onClose={onClose} />;
+  if (modal.type === 'blame') return <BlameModal file={modal.file} rev={modal.rev} revLabel={modal.revLabel} onClose={onClose} />;
   return null;
 }

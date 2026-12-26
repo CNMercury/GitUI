@@ -368,5 +368,101 @@ console.log('6 · sync, init, clone');
 }
 }
 
+console.log('7 · full-refs search, file history and blame (100+ commits)');
+{
+  const repo = await fresh('w4-search-history');
+  const baseHead = (await g.getRepoInfo(repo)).head.hash;
+  const tree = (await g.gitOrThrow(repo, ['rev-parse', baseHead + '^{tree}'])).stdout.trim();
+  let parent = baseHead;
+  for (let index = 1; index <= 110; index += 1) {
+    const env = index === 105
+      ? { GIT_AUTHOR_NAME: 'W4 检索作者', GIT_AUTHOR_EMAIL: 'w4-author@example.invalid' }
+      : { GIT_AUTHOR_NAME: 'W4 回归机器人', GIT_AUTHOR_EMAIL: 'w4-bot@example.invalid' };
+    const subject = index === 5 ? 'W4 深层提交线索' : '全历史回归样本 ' + index;
+    parent = (await g.gitOrThrow(repo, ['commit-tree', tree, '-p', parent, '-m', subject], { env })).stdout.trim();
+  }
+  await g.gitOrThrow(repo, ['reset', '--hard', parent]);
+  await g.gitOrThrow(repo, ['checkout', '--detach', baseHead]);
+  await write(repo, 'docs/w4-search-path.md', '# W4 路径检索\n');
+  await g.stageFiles(repo, ['docs/w4-search-path.md']);
+  await g.gitOrThrow(repo, ['commit', '--no-verify', '-m', 'W4 路径检索目标提交'], {
+    env: {
+      GIT_AUTHOR_NAME: 'W4路径作者', GIT_AUTHOR_EMAIL: 'w4-path@example.invalid',
+      GIT_COMMITTER_NAME: 'W4路径作者', GIT_COMMITTER_EMAIL: 'w4-path@example.invalid',
+      GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z',
+    },
+  });
+  const refCommit = (await g.gitOrThrow(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+  await g.gitOrThrow(repo, ['branch', 'feature/w4branch', refCommit]);
+  await g.gitOrThrow(repo, ['tag', 'w4tag-2026', refCommit]);
+  await g.gitOrThrow(repo, ['switch', 'main']);
+  ok(Number((await g.gitOrThrow(repo, ['rev-list', '--count', '--all'])).stdout.trim()) > 100, 'search fixture has more than 100 commits');
+
+  const firstPage = await g.getHistory(repo, { limit: 100 });
+  eq(firstPage.commits.length, 100, 'history first page is capped at 100');
+  ok(firstPage.total > 100 && firstPage.hasMore, 'history knows about commits beyond the first page');
+  ok(!firstPage.commits.some((commit) => commit.hash === baseHead), 'v0.3.0 is beyond the first loaded page');
+  ok(!firstPage.commits.some((commit) => commit.hash === refCommit), 'the old-dated branch commit is beyond the first loaded page');
+
+  const bySubject = await g.searchRepository(repo, { q: '发布 v0.3.0：打磨写作与键盘体验' });
+  const subjectHit = bySubject.commits.find((commit) => commit.hash === baseHead);
+  ok(subjectHit && subjectHit.matchedFields.includes('message'), 'subject search finds a commit beyond the load cap');
+  const byDeep = await g.searchRepository(repo, { q: 'W4 深层提交线索' });
+  eq(byDeep.total, 1, 'deep-chain commit is searchable by its exact subject');
+  ok((await g.searchRepository(repo, { q: baseHead.slice(0, 8) })).commits.some((commit) => commit.hash === baseHead), 'hash prefix search works');
+  const byAuthor = await g.searchRepository(repo, { q: 'W4 检索作者' });
+  eq(byAuthor.total, 1, 'author search finds the one commit by that author');
+  ok(byAuthor.authors.some((author) => author.name === 'W4 检索作者' && author.count === 1), 'authors facet is returned');
+  const byPath = await g.searchRepository(repo, { q: 'w4-search-path' });
+  const pathHit = byPath.commits.find((commit) => commit.hash === refCommit);
+  ok(pathHit && pathHit.matchedPaths.includes('docs/w4-search-path.md'), 'path search finds a branch-only commit');
+  ok(byPath.paths.some((entry) => entry.path === 'docs/w4-search-path.md' && entry.count === 1), 'paths facet is returned');
+  const byBranch = await g.searchRepository(repo, { q: 'feature/w4branch' });
+  ok(byBranch.branches.some((branch) => branch.name === 'feature/w4branch' && branch.hash === refCommit), 'branch name search returns the branch');
+  ok(byBranch.commits.some((commit) => commit.hash === refCommit), 'branch name also matches its tip commit');
+  const byTag = await g.searchRepository(repo, { q: 'w4tag-2026' });
+  ok(byTag.tags.some((tag) => tag.name === 'w4tag-2026' && tag.hash === refCommit), 'tag name search returns the tag');
+  eq((await g.searchRepository(repo, { q: 'W4 路径检索目标提交', scope: 'current' })).total, 0, 'current scope excludes a branch-only commit');
+  eq((await g.searchRepository(repo, { q: 'W4 路径检索目标提交', scope: 'all' })).total, 1, 'all refs scope includes a branch-only commit');
+  const paged = await g.searchRepository(repo, { q: '全历史回归样本', limit: 25 });
+  eq(paged.commits.length, 25, 'search results paginate');
+  ok(paged.total > 100 && paged.hasMore, 'search total is not capped by the page size');
+  const pagedNext = await g.searchRepository(repo, { q: '全历史回归样本', limit: 25, skip: 25 });
+  eq(pagedNext.commits.length, 25, 'second search page is returned');
+  ok(pagedNext.commits.every((commit) => !paged.commits.some((first) => first.hash === commit.hash)), 'search pages do not overlap');
+  eq((await g.searchRepository(repo, { q: '   ' })).totals.commits, 0, 'blank search returns nothing');
+
+  const stylesHistory = await g.getFileHistory(repo, 'src/styles.css', { limit: 100 });
+  ok(stylesHistory.total >= 5, 'file history returns all commits touching the file');
+  eq(stylesHistory.commits[0].subject, '发布 v0.3.0：打磨写作与键盘体验', 'file history is newest first');
+  ok(stylesHistory.commits.every((commit) => commit.hash && commit.subject && commit.author), 'file history entries carry commit metadata');
+  ok((await g.getFileHistory(repo, 'src/styles.css', { rev: baseHead, limit: 100 })).total >= 5, 'file history accepts an explicit revision');
+  eq((await g.getFileHistory(repo, 'definitely-missing.txt')).total, 0, 'unknown file history is empty');
+
+  const renameRepo = await fresh('w4-file-history-rename');
+  const beforeRename = await g.getFileHistory(renameRepo, 'src/styles.css', { limit: 100 });
+  await g.gitOrThrow(renameRepo, ['mv', 'src/styles.css', 'src/styles-renamed.css']);
+  await g.commitChanges(renameRepo, { message: 'W4 rename styles for follow test' });
+  const afterRename = await g.getFileHistory(renameRepo, 'src/styles-renamed.css', { limit: 100 });
+  ok(afterRename.total >= beforeRename.total + 1, 'file history follows the rename into the old file name');
+  ok(afterRename.commits.some((commit) => commit.subject === '初始化 Aster Notes 项目骨架'), 'rename follow reaches the original file history');
+  eq((await g.getFileHistory(renameRepo, 'src/styles-renamed.css', { limit: 100, follow: false })).total, 1, 'follow can be turned off');
+
+  const blame = await g.getBlame(repo, 'src/styles.css', { rev: baseHead });
+  const shown = (await g.gitOrThrow(repo, ['show', baseHead + ':src/styles.css'])).stdout;
+  const expectedLines = shown.replace(/\n$/, '').split('\n');
+  eq(blame.lineCount, expectedLines.length, 'blame covers every line of the file');
+  eq(blame.lines.length, expectedLines.length, 'blame lines are returned');
+  eq(blame.lines[0].content, expectedLines[0], 'blame line content matches the file');
+  eq(blame.lines[0].line, 1, 'blame line numbers start at 1');
+  eq(blame.lines[blame.lines.length - 1].line, expectedLines.length, 'blame line numbers are sequential');
+  ok(blame.lines.every((line) => /^[0-9a-f]{40,64}$/.test(line.commit) && line.author && line.short), 'blame lines carry commit and author metadata');
+  ok(blame.contributors.length >= 2, 'blame groups lines by contributing commit');
+  eq(blame.contributors.reduce((sum, entry) => sum + entry.lines, 0), blame.lineCount, 'contributor line counts add up');
+  const missingBlame = await expectReject(g.getBlame(repo, 'missing-file.txt'), 'FILE_NOT_FOUND');
+  eq(missingBlame.status, 404, 'missing blame file is a 404');
+  await expectReject(g.getBlame(repo, '../outside.txt'), 'INVALID_PATH');
+}
+
 console.log('BACK-END CHECKS PASSED: ' + checks);
 console.log('Sandbox preserved at ' + SANDBOX);

@@ -10,6 +10,7 @@ release/
 .gitrail-bridge/
 .test-sandbox/
 .test-github-sandbox/
+.test-security-sandbox/
 .ui-sandbox/
 .exe-test-data/
 .exe-test-data-sea/

@@ -92,7 +92,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 | 页面 | 能做什么 |
 | --- | --- |
-| **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、筛选已加载提交、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、逐行 diff、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本 |
+| **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、跨全部引用的全历史搜索（提交标题 / 说明 / 作者 / 短哈希 / 文件路径 / 分支 / 标签）、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、逐行 diff、文件历史与逐行 Blame（从文件行进入）、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本 |
 | **工作台** | 当前分支与同步状态、HEAD 摘要、最近航线缩略图；**Git 数据流** 把 工作区 → 暂存区 → 本地版本 → 远程仓库 的状态连成一条可点击的路径；最近提交、活跃分支与快捷动作 |
 | **变更** | 冲突 / 已暂存 / 未暂存分组，单文件与全部暂存/取消暂存，未跟踪文件，暂存前后 diff，丢弃未暂存改动或删除未跟踪文件，采用 ours / theirs 解决冲突，提交标题 + 详情 + amend，Ctrl+Enter 提交 |
 | **分支** | 本地 / 远程分支卡片，切换、合并到当前、变基当前到目标、重命名、安全或强制删除、从远程跟踪分支创建本地分支；领先 / 落后 / 已合并状态 |
@@ -101,7 +101,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
 | **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request，并在 GitHub 打开详情 |
 | **引用日志** | HEAD 的提交、切换、重置等移动记录；可把任意旧状态设为当前版本（同样有备份与撤销） |
-| **命令面板** | `Ctrl + K` 打开，搜索页面、操作和提交（含提交说明 / 作者 / 短哈希），方向键选择、Enter 执行、Esc 关闭 |
+| **命令面板** | `Ctrl + K` 打开，搜索页面、操作、提交（标题 / 说明 / 作者 / 短哈希 / 路径）、分支与标签（走全历史搜索，不受已加载的 80/100 条提交限制），方向键选择、Enter 执行、Esc 关闭；加载中、无结果与失败三种状态清晰可辨 |
 | **外观** | 浅色 / 深色主题切换并记住偏好；窄屏下侧栏变抽屉，提交详情变右侧抽屉；支持 `prefers-reduced-motion` |
 
 ### 更多能力
@@ -134,12 +134,17 @@ submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force p
 ## 安全边界
 
 - 服务只监听 `127.0.0.1`，并校验 Host、Origin 与 Sec-Fetch-Site，拒绝跨站和伪装域名的请求；没有 Gitrail 账号系统、联网遥测或 Gitrail 云端存储；最近仓库写在 `.gitrail/state.json`（EXE 为 `%APPDATA%\Gitrail\state.json`），主题偏好、回退回执写在浏览器 `localStorage`；
+- 写接口使用每次启动随机生成的本地会话令牌：`GET /api/bootstrap` 同源返回 `sessionToken`，所有非 GET/HEAD/OPTIONS 的 `/api` 请求必须携带 `X-Gitrail-Token`（或 `Authorization: Bearer`）；校验发生在任何 JSON/原子上传解析之前，缺少或错误令牌返回 403 `SESSION_TOKEN_INVALID`，令牌只驻留进程内存；
 - GitHub 协作是可选功能：只有打开 GitHub 页、连接账号、创建或查看 Pull Request / 版本发布，或确认推送、发布时，服务端才会请求 `api.github.com` 或 `github.com`；公开仓库可以匿名读取，要写入 GitHub 必须由用户提供凭据；
-- 普通 Node / SEA 模式下，Gitrail 不会把 GitHub 令牌写入磁盘或日志：`GITHUB_TOKEN` / `GH_TOKEN` 来自环境，`gh` 凭据由 GitHub CLI 管理，弹窗中的令牌与 OAuth 设备码换取的访问令牌只驻留当前 Node 进程内存；仅 OAuth App 的 Client ID（公开信息）保存在本机状态。调用 REST API 时通过 `Authorization` 头发送，推送到 github.com 的 HTTPS 仓库时仅通过子进程环境临时传递 Basic 认证头，不写入 Git 配置、URL 或命令参数；但可选的 Git 文件桥调试模式（`GITRAIL_GIT_BRIDGE_DIR`）会把临时子进程环境通过请求文件交给 worker（读取后删除），仅应在可信的受限宿主中使用；
+- 普通 Node / SEA 模式下，Gitrail 不会把 GitHub 令牌写入磁盘或日志：`GITHUB_TOKEN` / `GH_TOKEN` 来自环境，`gh` 凭据由 GitHub CLI 管理，弹窗中的令牌与 OAuth 设备码换取的访问令牌只驻留当前 Node 进程内存；仅 OAuth App 的 Client ID（公开信息）保存在本机状态。调用 REST API 时通过 `Authorization` 头发送，推送到 github.com 的 HTTPS 仓库时仅通过子进程环境临时传递 Basic 认证头，不写入 Git 配置、URL 或命令参数；可选的 Git 文件桥（`GITRAIL_GIT_BRIDGE_DIR`）不接受认证凭据：桥接模式不生成令牌 Git 配置、拒绝凭据类环境变量，推送回退到本机 Git 凭据，请求文件中不会出现明文令牌；
 - OAuth 授权按 GitHub Device Flow 进行：在 GitHub 的授权页面确认用户码后，访问令牌只保存在当前服务进程内存中；断开连接不会在 GitHub 端撤销授权，可到 GitHub 设置 → Applications 中撤销；
+- OAuth 设备流按 `flowId` 独立跟踪：同一流的并发轮询会合并为一次令牌交换，取消、断开连接或另一条流先完成时，迟到的令牌响应不会再安装或覆盖当前会话；`state.json` 的读改写在进程内串行并用独占锁跨进程串行，经唯一临时文件原子替换；
 - Release 产物以原始二进制请求体上传到 GitHub 的 `uploads.github.com`，不经过第三方服务，单个文件上限 512 MB；
+- Release 产物上传在读 body 前完成令牌与大小校验，`req` 作为有界的字节流直接交给 `fetch` 转发（不再用 `express.raw` 整段缓冲）；已知超限的 `Content-Length` 在未读取 body 时即返回 413；
 - `/api/diff` 只读取当前变更列表中的文件，拒绝 `.git` 内部路径、符号链接与指向仓库外的实际路径；
 - 所有 Git 调用使用参数数组（`execFile`）或等价的 spawn 参数传递，不拼接 shell 字符串；
+- 所有 Git 调用都在命令级覆盖 `core.hooksPath`（指向不存在的位置）与 `core.fsmonitor=false`，并给提交详情 diff 加 `--no-ext-diff --no-textconv`：即使仓库本地配置了恶意 hooks、fsmonitor 或 textconv 命令，Gitrail 也不会执行；
+- 错误响应不返回内部堆栈；未预期异常统一为通用 500，Git 错误和 API 错误中的 URL 凭据、Authorization/Bearer 头与 GitHub 令牌会被脱敏后再返回；
 - 写入型操作按仓库串行排队，减少多个按钮并发导致的索引锁冲突；
 - 危险动作（丢弃改动、删除未跟踪文件、删除分支/标签/远程、中止冲突操作）都要求确认；
 - 拉取固定 `--ff-only`，不会在背后制造合并提交；推送在落后于远程时被禁用；不提供强推，GitHub 页拒绝非快进更新；
@@ -182,6 +187,7 @@ server/                 Express 5 + 原生 ESM
   github-url.mjs        GitHub 远程 URL 解析（HTTPS / SSH / SCP 形式）
   repos.mjs             初始化 / 克隆仓库
   state.mjs             最近仓库状态与 OAuth Client ID 持久化
+  security.mjs          启动会话令牌、常量时间比较与错误文本脱敏
   index.mjs             本地 REST API、嵌入式静态资源、端口回退、启动器
   paths.mjs / version.mjs  源码与 SEA 模式路径适配 / 版本号
 scripts/
@@ -193,6 +199,7 @@ scripts/
   make-icon.py          Pillow 生成 256px 图标与多尺寸 .ico
   test-backend.mjs      后端 Git 行为测试（在 .test-sandbox 副本中运行）
   test-github.mjs       GitHub 适配层测试（模拟 REST 响应，不触网）
+  test-security.mjs     W1 安全边界：令牌/流式上传/hooks/fsmonitor/OAuth 并发/state 并发/bridge/脱敏/Vite 代理
   ui-dom-*.mjs          以 happy-dom 驱动真实构建产物的界面交互测试
   git-worker.ps1        可选：Node 无法创建子进程的受限宿主使用的 Git 文件桥 worker
 assets/                 浏览器/Windows 图标源文件
@@ -205,10 +212,11 @@ dist/                   已构建前端（npm start 直接读取）
 
 ### 后端接口概览
 
-均为同源 `/api` JSON 接口，错误统一返回 `{ error, code, detail }`。
+均为同源 `/api` JSON 接口，错误统一返回 `{ error, code, detail }`。`GET /api/bootstrap` 额外返回本次进程的 `sessionToken`；所有非 GET/HEAD/OPTIONS 的 `/api` 请求都需要带 `X-Gitrail-Token` 请求头（未带或错误返回 403 `SESSION_TOKEN_INVALID`）。
 
 - 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
+- 全历史搜索与文件追溯：`GET /api/search`（`q`、`scope=all|current`、`limit`、`skip`，返回提交、分支、标签、作者、路径命中与分页信息）、`GET /api/file-history`（`file`、`rev` 或 `all=1`、`follow`、`limit`、`skip`；默认跟随重命名）、`GET /api/blame`（`file`、`rev`，逐行返回提交、作者、时间与内容）；
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）。
 
@@ -218,8 +226,10 @@ dist/                   已构建前端（npm start 直接读取）
 
 ```bash
 npm test                    # 后端：读取、暂存/提交/丢弃、回退撤销、分支/合并冲突/变基、标签/储藏、远程/初始化/克隆 + GitHub 适配层（含 Releases / 产物上传 / 推送 / 发布 / OAuth 设备码）
+npm run test:security       # W1：会话令牌/读 body 前鉴权、hooks/fsmonitor 攻击夹具、流式上传、OAuth 竞态、state.json 并发写、Git bridge 凭据边界、错误脱敏、Vite 代理
 npm run test:ui             # 界面只读流程（42 项）：时间线、键盘导航、图、筛选、详情、总览、变更、分支、标签、储藏、远程、reflog、命令面板、主题
 npm run test:ui:history     # 长历史定位（6 项）：从标签定位第 100 条之后的提交，自动分页直到命中
+npm run test:ui:search      # 全历史搜索与文件追溯（40 项）：100+ 提交仓库跨页定位旧提交 / 分支 / 标签 / 作者 / 路径，文件历史与 Blame，命令面板加载 / 空 / 错误状态
 npm run test:ui:mutate      # 界面写入流程（19 项）：撤销回退、新建分支、逐文件暂存、提交（在 .ui-sandbox 副本中）
 npm run test:ui:conflict    # 界面冲突流程（13 项）：采用 ours、手工标记已解决入口、暂存冲突解决、继续合并
 npm run test:ui:landing     # 起始页（10 项）：三个标签页、方向键切换、无效路径错误、载入演示仓库
@@ -248,6 +258,7 @@ node server/index.mjs
 
 桥接模式对本地 Git 读写、状态、提交、回退、合并冲突等生效；其中依赖 Git 命名管道的远程 helper
 （例如本地裸仓库上的 fetch/push）仍应在普通终端中验证。设置 `GITRAIL_TEST_SKIP_SYNC=1` 可在该模式下跳过后端远程测试组。
+文件桥不接收认证凭据：`buildGitHubAuthEnv` 在桥接模式返回空，`runGit` 会拒绝包含凭据的桥接环境变量，推送回退到本机 Git 凭据；请求文件不再包含 Token/Authorization 头。
 这是受限环境的调试/验证方式；**普通用户请直接使用 release\Gitrail.exe**。
 
 ## 常见问题

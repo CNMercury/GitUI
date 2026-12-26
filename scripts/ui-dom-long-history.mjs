@@ -80,5 +80,5 @@ try {
   console.error('CAPTURED ERRORS', errors.slice(0, 8));
   process.exitCode = 1;
 } finally {
-  try { await realFetch(BASE + '/api/repos/forget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: repoPath }) }); } catch {}
+  try { const boot = await (await realFetch(BASE + '/api/bootstrap')).json(); await realFetch(BASE + '/api/repos/forget', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(boot.sessionToken ? { 'X-Gitrail-Token': boot.sessionToken } : {}) }, body: JSON.stringify({ path: repoPath }) }); } catch {}
 }

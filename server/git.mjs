@@ -4,17 +4,26 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { parseGitHubRemoteUrl } from './github-url.mjs';
+import { sanitizeErrorText } from './security.mjs';
 
 const execFileAsync = promisify(execFile);
-const BASE_ARGS = ['-c', 'core.quotepath=false', '-c', 'color.ui=false', '-c', 'core.pager=cat'];
+// Command scope overrides win over any repository-local configuration. Pointing
+// hooksPath at a non-existent directory disables hooks; fsmonitor=false turns
+// off both the built-in monitor and a repository supplied monitor command.
+const DISABLED_HOOKS_PATH = path.join(os.tmpdir(), 'gitrail-no-hooks-' + process.pid + '-' + Math.random().toString(36).slice(2));
+const BASE_ARGS = [
+  '-c', 'core.quotepath=false', '-c', 'color.ui=false', '-c', 'core.pager=cat',
+  '-c', 'core.hooksPath=' + DISABLED_HOOKS_PATH,
+  '-c', 'core.fsmonitor=false',
+];
 
 export class GitrailError extends Error {
   constructor(message, options = {}) {
-    super(message);
+    super(sanitizeErrorText(message, { maxLength: 4000 }) || '操作失败。');
     this.name = 'GitrailError';
     this.status = options.status ?? 400;
     this.code = options.code ?? 'GIT_ERROR';
-    this.detail = options.detail ?? null;
+    this.detail = options.detail == null ? null : (sanitizeErrorText(options.detail, { maxLength: 8000 }) || null);
   }
 }
 
@@ -48,17 +57,18 @@ export function friendlyGitMessage(detail) {
   if (/nothing to commit|no changes added to commit/i.test(text)) return '没有可提交的更改';
   if (/You have not concluded your merge|MERGE_HEAD exists/i.test(text)) return '当前有尚未完成的合并，请先完成或中止它';
   const tail = text.trim().split(/\r?\n/).filter(Boolean).slice(-4).join('\n');
-  return tail || 'Git 操作失败';
+  return sanitizeErrorText(tail) || 'Git 操作失败';
 }
 
 export function gitErrorFromResult(result) {
-  const detail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
+  const rawDetail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
+  const detail = sanitizeErrorText(rawDetail, { maxLength: 8000 }) || null;
   if (result.timedOut) return new GitrailError('Git 操作超时，请稍后重试。', { status: 504, code: 'GIT_TIMEOUT', detail });
-  if (isIndexLockMessage(detail)) return new GitrailError(friendlyGitMessage(detail), { status: 409, code: 'INDEX_LOCKED', detail });
-  if (/Unable to (?:create|write) ['"]?[^'"\n]*\.lock|Unable to create ['"]?[^'"\n]*index\.lock|cannot lock ref|failed to lock/i.test(detail)) {
-    return new GitrailError(friendlyGitMessage(detail), { status: 403, code: 'REPO_PERMISSION_DENIED', detail });
+  if (isIndexLockMessage(rawDetail)) return new GitrailError(friendlyGitMessage(rawDetail), { status: 409, code: 'INDEX_LOCKED', detail });
+  if (/Unable to (?:create|write) ['"]?[^'"\n]*\.lock|Unable to create ['"]?[^'"\n]*index\.lock|cannot lock ref|failed to lock/i.test(rawDetail)) {
+    return new GitrailError(friendlyGitMessage(rawDetail), { status: 403, code: 'REPO_PERMISSION_DENIED', detail });
   }
-  return new GitrailError(friendlyGitMessage(detail), { status: 400, code: 'GIT_ERROR', detail });
+  return new GitrailError(friendlyGitMessage(rawDetail), { status: 400, code: 'GIT_ERROR', detail });
 }
 
 function isIndexLockMessage(text) {
@@ -66,7 +76,7 @@ function isIndexLockMessage(text) {
 }
 
 export function conflictErrorFromResult(result) {
-  const detail = [result?.stdout, result?.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
+  const detail = sanitizeErrorText([result?.stdout, result?.stderr].filter(Boolean).join('\n').trim().slice(0, 8000), { maxLength: 8000 }) || null;
   return new GitrailError('操作产生冲突，仓库已保留现场。请在“变更”页解决冲突。', { status: 409, code: 'CONFLICT', detail });
 }
 
@@ -99,6 +109,7 @@ async function runGitViaBridge(cwd, args, options, bridgeDir) {
   for (const [key, value] of Object.entries(options.env ?? {})) {
     if (value !== undefined && value !== null) envOverrides[key] = String(value);
   }
+  assertBridgeEnvSafe(envOverrides);
   const payload = { id, cwd, args: gitArgs, argLine: gitArgs.map(quoteWindowsArg).join(' '), env: envOverrides, timeoutMs: options.timeout ?? 30000 };
   const reqPath = path.join(reqDir, id + '.json');
   const tempPath = reqPath + '.tmp';
@@ -121,6 +132,22 @@ async function runGitViaBridge(cwd, args, options, bridgeDir) {
   }
   await fs.unlink(reqPath).catch(() => {});
   throw new GitrailError('Git 本地桥接没有在规定时间响应，请确认 Git worker 正在运行。', { status: 504, code: 'GIT_BRIDGE_TIMEOUT' });
+}
+
+// The file bridge is intentionally credential-free: request files can outlive a
+// crash and are readable by anything watching the bridge directory. Secrets
+// must not be serialized there. Direct mode continues to use temporary env config.
+function assertBridgeEnvSafe(env) {
+  for (const [key, value] of Object.entries(env || {})) {
+    if (value === undefined || value === null) continue;
+    const text = String(value);
+    const credentialKey = /^(?:GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)|GIT_ASKPASS|SSH_ASKPASS|GIT_SSH_COMMAND)$/i.test(key)
+      || /(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|AUTHORIZATION)/i.test(key);
+    const credentialValue = /\b(?:proxy-)?authorization\s*[:=]|\bBearer\s+[A-Za-z0-9]|\bBasic\s+[A-Za-z0-9+/=]{8,}|\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{16,})\b/i.test(text);
+    if (credentialKey || credentialValue) {
+      throw new GitrailError('Git 文件桥模式不会传递认证凭据；请使用本机 Git 凭据或改用直接运行模式。', { status: 500, code: 'GIT_BRIDGE_CREDENTIALS_BLOCKED' });
+    }
+  }
 }
 
 export async function runGit(cwd, args, options = {}) {
@@ -422,9 +449,14 @@ export async function getHistory(repo, options = {}) {
     if (!headPresent && scope === 'current') return { commits: [], refs, total: 0, hasMore: false, limit, skip };
     throw gitErrorFromResult(logRes);
   }
+  const commits = parseHistoryCommits(logRes.stdout);
+  return { commits, refs, total, hasMore: skip + commits.length < total, limit, skip };
+}
+
+function parseHistoryCommits(stdout) {
   const commits = [];
   const seen = new Set();
-  for (let raw of logRes.stdout.split('\x1e')) {
+  for (let raw of String(stdout || '').split('\x1e')) {
     if (raw.startsWith('\r\n')) raw = raw.slice(2);
     else if (raw.startsWith('\n')) raw = raw.slice(1);
     if (!raw.trim()) continue;
@@ -435,7 +467,218 @@ export async function getHistory(repo, options = {}) {
     seen.add(hash);
     commits.push({ hash, short: hash.slice(0, 7), parents: f[1] ? f[1].split(' ').filter(Boolean) : [], author: f[2], email: f[3], authorDate: f[4], committer: f[5], committerEmail: f[6], date: f[7], subject: f[8], body: f[9].trim() });
   }
-  return { commits, refs, total, hasMore: skip + commits.length < total, limit, skip };
+  return commits;
+}
+
+// 格式必须以 \x1e 开头：配合 --name-only -z 时，每个提交的字段与文件名列表同属一个记录。
+const SEARCH_LOG_FORMAT = '\x1e%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b';
+
+function parseSearchHistory(stdout) {
+  const rows = [];
+  for (let raw of String(stdout || '').split('\x1e')) {
+    if (raw.startsWith('\r\n')) raw = raw.slice(2);
+    else if (raw.startsWith('\n')) raw = raw.slice(1);
+    if (!raw.trim()) continue;
+    const tokens = raw.split('\0');
+    const f = tokens[0].split('\x1f');
+    if (f.length < 10) continue;
+    const hash = f[0].trim();
+    if (!/^[0-9a-f]{40,64}$/i.test(hash)) continue;
+    const paths = [];
+    for (let index = 1; index < tokens.length; index += 1) {
+      const name = index === 1 ? tokens[index].replace(/^\r?\n/, '') : tokens[index];
+      if (name) paths.push(name);
+    }
+    rows.push({
+      hash, short: hash.slice(0, 7), parents: f[1] ? f[1].split(' ').filter(Boolean) : [],
+      author: f[2], email: f[3], authorDate: f[4], committer: f[5], committerEmail: f[6], date: f[7],
+      subject: f[8], body: f[9].trim(), paths,
+    });
+  }
+  return rows;
+}
+
+function searchTokens(value) {
+  return String(value || '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
+}
+
+function matchesSearchTokens(haystack, tokens) {
+  if (tokens.length === 0) return false;
+  const text = String(haystack).toLowerCase();
+  return tokens.every((token) => text.includes(token));
+}
+
+export async function searchRepository(repo, options = {}) {
+  const query = String(options.q ?? options.query ?? '').trim();
+  const tokens = searchTokens(query);
+  const scope = options.scope === 'current' ? 'current' : 'all';
+  const limit = Math.min(Math.max(Number(options.limit) || 100, 1), 500);
+  const skip = Math.max(Number(options.skip) || 0, 0);
+  const result = {
+    query, scope, commits: [], refs: {}, total: 0, hasMore: false, limit, skip,
+    branches: [], tags: [], authors: [], paths: [],
+    totals: { commits: 0, branches: 0, tags: 0, authors: 0, paths: 0 },
+  };
+  if (tokens.length === 0) return result;
+  const headPresent = await hasHead(repo);
+  const refs = await readAllRefs(repo);
+  if (scope === 'current' && !headPresent) return result;
+  if (scope === 'all' && !headPresent && Object.keys(refs).length === 0) return result;
+  let revArgs;
+  if (scope === 'current') revArgs = ['HEAD'];
+  else {
+    revArgs = ['--branches', '--remotes', '--tags'];
+    if (headPresent) revArgs.push('HEAD');
+  }
+  const logRes = await runGit(repo, ['log', '--date-order', '--encoding=UTF-8', '--format=' + SEARCH_LOG_FORMAT, '--name-only', '-z', ...revArgs], { maxBuffer: 256 * 1024 * 1024, timeout: 60000 });
+  if (!logRes.ok) throw gitErrorFromResult(logRes);
+  const rows = parseSearchHistory(logRes.stdout);
+  const refNames = new Map();
+  for (const [hash, list] of Object.entries(refs)) refNames.set(hash, list.map((entry) => entry.name).join('\n'));
+  const authorMap = new Map();
+  const pathCounts = new Map();
+  for (const row of rows) {
+    const key = row.author + '\0' + row.email;
+    const author = authorMap.get(key);
+    if (author) author.count += 1;
+    else authorMap.set(key, { name: row.author, email: row.email, count: 1 });
+    for (const path of new Set(row.paths)) pathCounts.set(path, (pathCounts.get(path) || 0) + 1);
+  }
+  const matchedCommits = [];
+  for (const row of rows) {
+    const fields = {
+      message: (row.subject + '\n' + row.body).toLowerCase(),
+      author: (row.author + '\n' + row.email).toLowerCase(),
+      hash: (row.hash + '\n' + row.short).toLowerCase(),
+      path: row.paths.join('\n').toLowerCase(),
+      ref: (refNames.get(row.hash) || '').toLowerCase(),
+    };
+    const combined = [fields.message, fields.author, fields.hash, fields.path, fields.ref].join('\n');
+    if (!tokens.every((token) => combined.includes(token))) continue;
+    const matchedFields = Object.keys(fields).filter((name) => tokens.every((token) => fields[name].includes(token)));
+    const matchedPaths = tokens.some((token) => fields.path.includes(token))
+      ? row.paths.filter((path) => tokens.some((token) => path.toLowerCase().includes(token))).slice(0, 8)
+      : [];
+    const { paths: _paths, ...commit } = row;
+    matchedCommits.push({ ...commit, matchedFields, matchedPaths });
+  }
+  const branchData = await listBranches(repo);
+  const branchHits = [];
+  for (const branch of branchData.local) {
+    const haystack = [branch.name, branch.upstream || '', branch.subject || '', branch.author || '', branch.hash].join('\n');
+    if (matchesSearchTokens(haystack, tokens)) branchHits.push({ name: branch.name, hash: branch.hash, current: Boolean(branch.current), remote: false, remoteName: null, branch: branch.name, date: branch.date, author: branch.author, subject: branch.subject, upstream: branch.upstream || null });
+  }
+  for (const remote of branchData.remote) {
+    const haystack = [remote.name, remote.subject || '', remote.author || '', remote.hash].join('\n');
+    if (matchesSearchTokens(haystack, tokens)) branchHits.push({ name: remote.name, hash: remote.hash, current: false, remote: true, remoteName: remote.remote, branch: remote.branch, date: remote.date, author: remote.author, subject: remote.subject, upstream: null });
+  }
+  const tagHits = [];
+  for (const tag of await listTags(repo)) {
+    const haystack = [tag.name, tag.message || '', tag.targetSubject || '', tag.targetAuthor || '', tag.tagger || '', tag.hash].join('\n');
+    if (matchesSearchTokens(haystack, tokens)) tagHits.push(tag);
+  }
+  const authorHits = [...authorMap.values()]
+    .filter((entry) => matchesSearchTokens(entry.name + '\n' + entry.email, tokens))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const pathHits = [...pathCounts.entries()]
+    .map(([path, count]) => ({ path, count }))
+    .filter((entry) => matchesSearchTokens(entry.path, tokens))
+    .sort((a, b) => b.count - a.count || a.path.localeCompare(b.path));
+  const total = matchedCommits.length;
+  const page = matchedCommits.slice(skip, skip + limit);
+  const pageRefs = {};
+  for (const commit of page) { if (refs[commit.hash]) pageRefs[commit.hash] = refs[commit.hash]; }
+  return {
+    query, scope, commits: page, refs: pageRefs, total, hasMore: skip + page.length < total, limit, skip,
+    branches: branchHits, tags: tagHits,
+    authors: authorHits.slice(0, 20), paths: pathHits.slice(0, 30),
+    totals: { commits: total, branches: branchHits.length, tags: tagHits.length, authors: authorHits.length, paths: pathHits.length },
+  };
+}
+
+export async function getFileHistory(repo, file, options = {}) {
+  if (typeof file !== 'string' || !file.trim()) throw new GitrailError('缺少文件路径。', { code: 'FILE_REQUIRED' });
+  const [rel] = assertRelativePaths(repo, [file]);
+  if (rel.split('/').some((part) => part.toLowerCase() === '.git')) throw new GitrailError('不能读取 Git 内部目录的历史。', { code: 'INVALID_PATH' });
+  const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 200);
+  const skip = Math.max(Number(options.skip) || 0, 0);
+  const all = options.all === true || options.all === 1 || options.all === '1' || options.all === 'true';
+  const follow = !(options.follow === false || options.follow === '0' || options.follow === 'false');
+  const empty = { file: rel, rev: null, all, follow, commits: [], total: 0, hasMore: false, limit, skip };
+  const headPresent = await hasHead(repo);
+  let rev = null;
+  if (!all) {
+    if (options.rev) rev = await resolveCommit(repo, options.rev);
+    else if (headPresent) rev = 'HEAD';
+    else return empty;
+  } else if (!headPresent) {
+    const named = await runGit(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']);
+    if (!named.ok || !named.stdout.trim()) return empty;
+  }
+  const args = ['log', '--date-order', '--encoding=UTF-8'];
+  if (follow) args.push('--follow');
+  args.push('--format=' + HISTORY_FORMAT);
+  if (all) {
+    if (headPresent) args.push('HEAD');
+    args.push('--branches', '--remotes', '--tags');
+  } else {
+    args.push(rev);
+  }
+  args.push('--', rel);
+  const r = await runGit(repo, args, { maxBuffer: 128 * 1024 * 1024, timeout: 60000, env: { GIT_LITERAL_PATHSPECS: '1' } });
+  if (!r.ok) throw gitErrorFromResult(r);
+  const commits = parseHistoryCommits(r.stdout);
+  const total = commits.length;
+  const page = commits.slice(skip, skip + limit);
+  return { file: rel, rev: rev || null, all, follow, commits: page, total, hasMore: skip + page.length < total, limit, skip };
+}
+
+export async function getBlame(repo, file, options = {}) {
+  if (typeof file !== 'string' || !file.trim()) throw new GitrailError('缺少文件路径。', { code: 'FILE_REQUIRED' });
+  const [rel] = assertRelativePaths(repo, [file]);
+  if (rel.split('/').some((part) => part.toLowerCase() === '.git')) throw new GitrailError('不能读取 Git 内部目录的 Blame。', { code: 'INVALID_PATH' });
+  const headPresent = await hasHead(repo);
+  const revArg = options.rev || (headPresent ? 'HEAD' : null);
+  if (!revArg) throw new GitrailError('仓库还没有提交，暂时无法查看 Blame。', { code: 'EMPTY_REPO' });
+  const rev = await resolveCommit(repo, revArg);
+  const r = await runGit(repo, ['blame', '--line-porcelain', rev, '--', rel], { maxBuffer: 256 * 1024 * 1024, timeout: 60000, env: { GIT_LITERAL_PATHSPECS: '1' } });
+  if (!r.ok) {
+    const detail = r.stderr || r.stdout || '';
+    if (/binary file/i.test(detail)) throw new GitrailError('这是二进制文件，无法查看逐行 Blame。', { code: 'BINARY_FILE', detail: detail.trim().slice(0, 2000) });
+    if (/no such path|does not exist in|no such file/i.test(detail)) throw new GitrailError('该版本中找不到这个文件：' + rel, { status: 404, code: 'FILE_NOT_FOUND', detail: detail.trim().slice(0, 2000) });
+    throw gitErrorFromResult(r);
+  }
+  const allLines = [];
+  let current = null;
+  for (const raw of r.stdout.split('\n')) {
+    if (raw.startsWith('\t')) {
+      if (current) allLines.push({ ...current, content: raw.slice(1) });
+      continue;
+    }
+    const header = /^([0-9a-f]{40,64}) \d+ (\d+)(?: \d+)?$/.exec(raw);
+    if (header) {
+      current = { commit: header[1], short: header[1].slice(0, 7), line: Number(header[2]), author: '', email: '', date: '', summary: '' };
+      continue;
+    }
+    if (!current) continue;
+    if (raw.startsWith('author-mail ')) current.email = raw.slice(12).trim().replace(/^<|>$/g, '');
+    else if (raw.startsWith('author ')) current.author = raw.slice(7).trim();
+    else if (raw.startsWith('author-time ')) { const seconds = Number(raw.slice(12)); if (Number.isFinite(seconds)) current.date = new Date(seconds * 1000).toISOString(); }
+    else if (raw.startsWith('summary ')) current.summary = raw.slice(8);
+  }
+  const limit = Math.min(Math.max(Number(options.limit) || 2000, 1), 5000);
+  const lines = allLines.slice(0, limit);
+  const contributorMap = new Map();
+  for (const line of allLines) {
+    const existing = contributorMap.get(line.commit);
+    if (existing) existing.lines += 1;
+    else contributorMap.set(line.commit, { hash: line.commit, short: line.short, author: line.author, email: line.email, date: line.date, summary: line.summary, lines: 1 });
+  }
+  return {
+    file: rel, rev, short: rev.slice(0, 7), lines, lineCount: allLines.length,
+    truncated: lines.length < allLines.length, limit,
+    contributors: [...contributorMap.values()].sort((a, b) => b.lines - a.lines).slice(0, 30),
+  };
 }
 
 function buildUntrackedPatch(relPath, content) {
@@ -511,7 +754,7 @@ export async function getCommitDetail(repo, rev) {
   const info = await gitOrThrow(repo, ['show', '-s', '--no-show-signature', '--format=' + fmt, hash]);
   const f = info.stdout.replace(/\n$/, '').split('\x1f');
   const parents = f[1] ? f[1].split(' ').filter(Boolean) : [];
-  const patchRes = await gitOrThrow(repo, ['show', '--format=', '--patch', '--find-renames', '--first-parent', '--root', '--no-color', '--unified=3', hash], { maxBuffer: 96 * 1024 * 1024 });
+  const patchRes = await gitOrThrow(repo, ['show', '--format=', '--patch', '--find-renames', '--first-parent', '--root', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=3', hash], { maxBuffer: 96 * 1024 * 1024 });
   let patch = patchRes.stdout;
   const truncated = patch.length > 500000;
   if (truncated) patch = patch.slice(0, 500000);
@@ -1060,6 +1303,9 @@ export async function syncRemote(repo, action, remoteName = null) {
 export function buildGitHubAuthEnv(remoteUrl, token) {
   const secret = typeof token === 'string' ? token.trim() : '';
   if (!secret) return {};
+  // Credentials must never be serialized into file-bridge request JSON. In
+  // bridge mode the push falls back to the machine's own Git credentials.
+  if (process.env.GITRAIL_GIT_BRIDGE_DIR) return {};
   let url;
   try { url = new URL(remoteUrl); } catch { return {}; }
   if (url.protocol !== 'https:') return {};
@@ -1088,18 +1334,19 @@ function redactGitResult(result, secrets) {
 }
 
 function pushErrorFromResult(result) {
-  const detail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
+  const rawDetail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
+  const detail = sanitizeErrorText(rawDetail, { maxLength: 8000 }) || null;
   if (result.timedOut) return new GitrailError('Git 推送超时，请检查网络后重试。', { status: 504, code: 'GIT_TIMEOUT', detail });
-  if (/non-fast-forward|fetch first|updates were rejected because the remote contains work|updates were rejected because the tip of your current branch is behind|\[rejected\]/i.test(detail)) {
+  if (/non-fast-forward|fetch first|updates were rejected because the remote contains work|updates were rejected because the tip of your current branch is behind|\[rejected\]/i.test(rawDetail)) {
     return new GitrailError('无法推送：远程分支包含本地没有的提交。请先获取并拉取最新更改，再尝试推送；Gitrail 不会强制覆盖远程历史。', { status: 409, code: 'GIT_PUSH_REJECTED', detail });
   }
-  if (/authentication failed|could not read Username|terminal prompts disabled|http basic: access denied|permission to .* denied|requested url returned error: 40[13]/i.test(detail)) {
+  if (/authentication failed|could not read Username|terminal prompts disabled|http basic: access denied|permission to .* denied|requested url returned error: 40[13]/i.test(rawDetail)) {
     return new GitrailError('Git 推送认证失败。请确认当前 GitHub 账号对这个仓库有写入权限，或在终端完成 Git 认证（例如 gh auth login）后重试。', { status: 401, code: 'GIT_PUSH_AUTH', detail });
   }
-  if (/protected branch|hook declined|required status check|GH006|GH013|remote rejected/i.test(detail)) {
+  if (/protected branch|hook declined|required status check|GH006|GH013|remote rejected/i.test(rawDetail)) {
     return new GitrailError('GitHub 拒绝了这次推送。请确认分支保护规则允许更新远程分支，且当前账号有写入权限。', { status: 403, code: 'GIT_PUSH_REJECTED', detail });
   }
-  if (/does not appear to be a git repository|could not read from remote repository|repository not found/i.test(detail)) {
+  if (/does not appear to be a git repository|could not read from remote repository|repository not found/i.test(rawDetail)) {
     return new GitrailError('无法访问 GitHub 远程仓库，请检查仓库地址和访问权限。', { status: 404, code: 'GIT_PUSH_REMOTE', detail });
   }
   return gitErrorFromResult(result);

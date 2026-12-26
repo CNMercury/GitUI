@@ -51,6 +51,8 @@ export interface Bootstrap {
   recents: RecentRepo[];
   defaultRepo: string | null;
   demoPresent: boolean;
+  /** Per-process write-session token; delivered only by the same-origin bootstrap call. */
+  sessionToken?: string;
 }
 
 export interface CommitRef {
@@ -81,6 +83,87 @@ export interface HistoryResponse {
   hasMore: boolean;
   limit: number;
   skip: number;
+}
+
+export interface SearchCommit extends Commit {
+  matchedFields?: string[];
+  matchedPaths?: string[];
+}
+
+export interface SearchBranchHit {
+  name: string;
+  hash: string;
+  current: boolean;
+  remote: boolean;
+  remoteName: string | null;
+  branch: string;
+  date: string;
+  author: string;
+  subject: string;
+  upstream: string | null;
+}
+
+export interface SearchAuthorHit { name: string; email: string; count: number; }
+export interface SearchPathHit { path: string; count: number; }
+
+export interface SearchResponse {
+  query: string;
+  scope: 'all' | 'current';
+  commits: SearchCommit[];
+  refs: Record<string, CommitRef[]>;
+  total: number;
+  hasMore: boolean;
+  limit: number;
+  skip: number;
+  branches: SearchBranchHit[];
+  tags: TagInfo[];
+  authors: SearchAuthorHit[];
+  paths: SearchPathHit[];
+  totals: { commits: number; branches: number; tags: number; authors: number; paths: number };
+}
+
+export interface FileHistoryResponse {
+  file: string;
+  rev: string | null;
+  all: boolean;
+  follow: boolean;
+  commits: Commit[];
+  total: number;
+  hasMore: boolean;
+  limit: number;
+  skip: number;
+}
+
+export interface BlameLine {
+  commit: string;
+  short: string;
+  line: number;
+  author: string;
+  email: string;
+  date: string;
+  summary: string;
+  content: string;
+}
+
+export interface BlameContributor {
+  hash: string;
+  short: string;
+  author: string;
+  email: string;
+  date: string;
+  summary: string;
+  lines: number;
+}
+
+export interface BlameResponse {
+  file: string;
+  rev: string;
+  short: string;
+  lines: BlameLine[];
+  lineCount: number;
+  truncated: boolean;
+  limit: number;
+  contributors: BlameContributor[];
 }
 
 export interface CommitFile {

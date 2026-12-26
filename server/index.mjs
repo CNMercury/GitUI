@@ -8,6 +8,7 @@ import { APP_VERSION } from './version.mjs';
 import { loadState, rememberRepo, forgetRepo, rememberOAuthClientId } from './state.mjs';
 import { initRepository, cloneRepository } from './repos.mjs';
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from './github.mjs';
+import { createSessionToken, sessionTokenMatches, sanitizeErrorText } from './security.mjs';
 import {
   GitrailError, findRepoRoot, getRepoInfo, getHistory, getCommitDetail, getStatus, getDiff,
   stageFiles, unstageFiles, discardFile, resolveConflict, commitChanges, rollbackTo, undoRollback,
@@ -16,6 +17,7 @@ import {
   skipOperation,
   listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
   listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts,
+  searchRepository, getFileHistory, getBlame,
 } from './git.mjs';
 
 const github = createGitHubService();
@@ -50,6 +52,7 @@ if (showHelp) {
 
 const app = express();
 app.disable('x-powered-by');
+const sessionToken = createSessionToken();
 
 // Refuse DNS-rebinding/cross-site requests before reading any request body.
 // The service itself only listens on loopback, so a non-loopback Host can only
@@ -73,6 +76,25 @@ app.use((req, res, next) => {
   }
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  if (req.path.startsWith('/api')) res.setHeader('Cache-Control', 'no-store');
+  next();
+});
+
+// Consume no body until the caller proves it can read the per-process bootstrap
+// token (same-origin only; no CORS headers are sent). This middleware runs
+// before every JSON/raw parser so unauthenticated bodies are never buffered.
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const rawHeader = req.headers['x-gitrail-token'] ?? req.headers['x-gitrail-session-token'];
+  let supplied = typeof rawHeader === 'string' ? rawHeader : (Array.isArray(rawHeader) ? String(rawHeader[0] || '') : '');
+  if (!supplied) {
+    const authorization = req.headers.authorization;
+    if (typeof authorization === 'string' && /^Bearer\s+/i.test(authorization)) supplied = authorization.replace(/^Bearer\s+/i, '').trim();
+  }
+  if (!sessionTokenMatches(sessionToken, supplied)) {
+    res.setHeader('Connection', 'close');
+    return res.status(403).json({ error: '缺少或无效的本地会话令牌，请刷新 Gitrail 页面后重试。', code: 'SESSION_TOKEN_INVALID', detail: null });
+  }
   next();
 });
 
@@ -88,16 +110,29 @@ function withLock(key, task) {
 }
 
 // Release 产物以原始二进制上传，必须在 express.json 之前注册，避免 3 MB JSON 限制。
-app.post('/api/github/releases/assets', express.raw({ type: () => true, limit: RELEASE_ASSET_MAX_BYTES }), wrap(async (req, res) => {
+// This route never buffers the upload: validation and auth resolution happen
+// first, then req is handed to fetch as a counted, bounded byte stream.
+app.post('/api/github/releases/assets', wrap(async (req, res) => {
   const value = req.query.path;
   if (typeof value !== 'string' || !value.trim()) throw new GitrailError('缺少仓库路径。', { code: 'PATH_REQUIRED' });
   const root = await findRepoRoot(value);
-  const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+  let contentLength = null;
+  const rawLength = req.headers['content-length'];
+  if (rawLength !== undefined) {
+    if (!/^\d+$/.test(String(rawLength))) throw new GitrailError('上传内容长度无效。', { status: 400, code: 'GITHUB_INVALID_UPLOAD_LENGTH' });
+    contentLength = Number(rawLength);
+    if (!Number.isSafeInteger(contentLength)) throw new GitrailError('上传内容长度无效。', { status: 400, code: 'GITHUB_INVALID_UPLOAD_LENGTH' });
+  }
+  if (contentLength === 0) throw new GitrailError('产物文件为空，GitHub 不接受 0 字节的 Release 附件。', { code: 'GITHUB_INVALID_RELEASE_ASSET' });
+  if (contentLength !== null && contentLength > RELEASE_ASSET_MAX_BYTES) {
+    throw new GitrailError('产物文件超过 512 MB 的上限，请压缩或拆分后再上传。', { status: 413, code: 'RELEASE_ASSET_TOO_LARGE' });
+  }
   const contentType = typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : '';
   const result = await withLock(root, () => github.uploadReleaseAsset(root, Number(req.query.releaseId), {
     name: String(req.query.name || ''),
-    data: body,
     contentType,
+    stream: req,
+    contentLength,
   }));
   res.json({ ok: true, ...result });
 }));
@@ -124,7 +159,7 @@ app.get('/api/bootstrap', wrap(async (req, res) => {
   const state = await loadState();
   let demoPresent = false;
   try { await fsp.access(path.join(DEMO_REPO, '.git')); demoPresent = true; } catch {}
-  res.json({ version: APP_VERSION, recents: state.recents, defaultRepo: defaultRepo || null, demoPresent });
+  res.json({ version: APP_VERSION, recents: state.recents, defaultRepo: defaultRepo || null, demoPresent, sessionToken });
 }));
 
 app.post('/api/repos/open', wrap(async (req, res) => {
@@ -164,6 +199,25 @@ app.get('/api/repo', wrap(async (req, res) => {
 app.get('/api/history', wrap(async (req, res) => {
   const root = await rootOf(req);
   res.json(await getHistory(root, { limit: req.query.limit, skip: req.query.skip, scope: req.query.scope }));
+}));
+
+app.get('/api/search', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await searchRepository(root, {
+    q: req.query.q, scope: req.query.scope, limit: req.query.limit, skip: req.query.skip,
+  }));
+}));
+
+app.get('/api/file-history', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await getFileHistory(root, String(req.query.file || ''), {
+    rev: req.query.rev || undefined, all: req.query.all, limit: req.query.limit, skip: req.query.skip, follow: req.query.follow,
+  }));
+}));
+
+app.get('/api/blame', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await getBlame(root, String(req.query.file || ''), { rev: req.query.rev || undefined, limit: req.query.limit }));
 }));
 
 app.get('/api/commit', wrap(async (req, res) => {
@@ -485,8 +539,12 @@ if (hasBundledUi) {
 
 app.use((err, req, res, next) => {
   if (res.headersSent) return next(err);
+  if (res.destroyed) return;
+  if (!req.complete) res.setHeader('Connection', 'close');
   if (err instanceof GitrailError) {
-    return res.status(err.status || 400).json({ error: err.message, code: err.code || 'GIT_ERROR', detail: err.detail || null });
+    const message = sanitizeErrorText(err.message || '操作失败。', { maxLength: 1000, secrets: [sessionToken] }) || '操作失败。';
+    const detail = err.detail == null ? null : (sanitizeErrorText(err.detail, { maxLength: 2000, secrets: [sessionToken] }) || null);
+    return res.status(err.status || 400).json({ error: message, code: err.code || 'GIT_ERROR', detail });
   }
   if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: '请求内容不是有效的 JSON。', code: 'BAD_JSON' });
   if (err?.type === 'entity.too.large') {
@@ -498,8 +556,9 @@ app.use((err, req, res, next) => {
     });
   }
   if (err?.code === 'ENOENT') return res.status(404).json({ error: '路径不存在。', code: 'PATH_NOT_FOUND' });
-  console.error('[gitrail] unexpected error', err);
-  return res.status(500).json({ error: '服务器内部错误：' + (err?.message || '未知错误'), code: 'INTERNAL_ERROR' });
+  if (err?.status === 400 || err?.statusCode === 400) return res.status(400).json({ error: '请求格式无效。', code: 'BAD_REQUEST', detail: null });
+  console.error('[gitrail] unexpected error', sanitizeErrorText(err?.stack || err?.message || String(err), { maxLength: 8000, secrets: [sessionToken] }));
+  return res.status(500).json({ error: '服务器内部错误，请稍后重试。', code: 'INTERNAL_ERROR', detail: null });
 });
 
 async function existingGitrailInfo(candidatePort) {

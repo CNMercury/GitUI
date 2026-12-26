@@ -1,11 +1,11 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, CircleAlert, Cloud, GitBranch, GitCommitHorizontal, GitMerge, LoaderCircle,
-  Plus, RefreshCw, Search, Tag, X,
+  ArrowDown, CircleAlert, Cloud, FileCode2, GitBranch, GitCommitHorizontal, GitMerge, LoaderCircle,
+  Plus, RefreshCw, Search, Tag, Users, X,
 } from 'lucide-react';
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
-import type { Commit, HistoryResponse } from '../types';
+import type { Commit, CommitRef, HistoryResponse, SearchCommit, SearchResponse } from '../types';
 import { cn, relativeTime } from '../lib/format';
 import { flatLayout, layoutGraph } from '../lib/graph';
 import { useMediaQuery } from '../lib/hooks';
@@ -28,6 +28,17 @@ function TimelineSkeleton() {
   );
 }
 
+const MATCH_FIELD_LABELS: Record<string, string> = {
+  message: '提交信息', author: '作者', hash: '哈希', path: '路径', ref: '引用',
+};
+
+function describeMatch(commit: SearchCommit): string {
+  const paths = commit.matchedPaths || [];
+  if (paths.length > 0) return '路径：' + paths.slice(0, 2).join('、') + (paths.length > 2 ? ' 等 ' + paths.length + ' 个文件' : '');
+  const labels = (commit.matchedFields || []).filter((field) => field !== 'path').map((field) => MATCH_FIELD_LABELS[field] || field);
+  return labels.length > 0 ? '匹配：' + labels.join(' / ') : '匹配全历史搜索';
+}
+
 export function TimelinePage() {
   const app = useApp();
   const { repo, version, refresh, navigate, toast, viewCommit, focusCommit, clearFocusCommit, openModal } = app;
@@ -42,9 +53,16 @@ export function TimelinePage() {
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  const [searchState, setSearchState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchLoadingMore, setSearchLoadingMore] = useState(false);
+  const [searchTick, setSearchTick] = useState(0);
   const focusedHashRef = useRef<string | null>(null);
   const focusLoadingRef = useRef(false);
   const detailPreviousFocusRef = useRef<HTMLElement | null>(null);
+  const searchQuery = query.trim();
+  const searchActive = searchQuery.length > 0;
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -58,8 +76,27 @@ export function TimelinePage() {
     return () => { alive = false; };
   }, [repo.path, version, scope, reloadTick]);
   useEffect(() => {
+    if (!searchActive) {
+      setSearchState('idle'); setSearchResult(null); setSearchError(null);
+      return;
+    }
+    let alive = true;
+    setSearchState('loading'); setSearchError(null);
+    const timer = window.setTimeout(() => {
+      gitApi.search(repo.path, { q: searchQuery, scope, limit: 100 }).then((result) => {
+        if (!alive) return;
+        setSearchResult(result); setSearchState('ready');
+      }).catch((caught) => {
+        if (!alive) return;
+        setSearchError(caught instanceof Error ? caught.message : '搜索失败，请稍后重试。'); setSearchState('error');
+      });
+    }, 180);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [searchQuery, searchActive, repo.path, scope, version, searchTick]);
+  useEffect(() => {
     if (!history) return;
     if (focusCommit) {
+      if (searchActive) { setQuery(''); setMergesOnly(false); }
       if (history.commits.some((commit) => commit.hash === focusCommit)) {
         setSelectedHash(focusCommit);
         focusedHashRef.current = focusCommit;
@@ -78,10 +115,11 @@ export function TimelinePage() {
       }
       return;
     }
+    if (searchActive) return;
     if (selectedHash && history.commits.some((commit) => commit.hash === selectedHash)) return;
     const fallback = repo.head && history.commits.some((commit) => commit.hash === repo.head!.hash) ? repo.head.hash : history.commits[0]?.hash || null;
     setSelectedHash(fallback);
-  }, [history, focusCommit]);
+  }, [history, focusCommit, searchActive]);
   useEffect(() => {
     if (!narrow || !detailOpen) return;
     detailPreviousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -96,41 +134,38 @@ export function TimelinePage() {
       detailPreviousFocusRef.current?.focus?.();
     };
   }, [narrow, detailOpen]);
-  const deferredQuery = useDeferredValue(query);
-  const normalizedQuery = deferredQuery.trim().toLowerCase();
-  const isFiltered = normalizedQuery.length > 0 || mergesOnly;
   const visibleCommits = useMemo<Commit[]>(() => {
     const commits = history?.commits ?? [];
-    if (!isFiltered) return commits;
-    return commits.filter((commit) => {
-      if (mergesOnly && commit.parents.length < 2) return false;
-      if (!normalizedQuery) return true;
-      return [commit.subject, commit.body, commit.author, commit.short, commit.hash].join(' ').toLowerCase().includes(normalizedQuery);
-    });
-  }, [history, isFiltered, mergesOnly, normalizedQuery]);
-  const layout = useMemo(() => (isFiltered ? flatLayout(visibleCommits.length) : layoutGraph(visibleCommits)), [visibleCommits, isFiltered]);
-  const graphWidth = graphMetrics(layout.maxLane).width;
-  const selectedIndex = visibleCommits.findIndex((commit) => commit.hash === selectedHash);
-  const headIndex = visibleCommits.findIndex((commit) => commit.hash === repo.head?.hash);
-  const selectedRefs = selectedHash && history ? (history.refs[selectedHash] || []) : [];
+    if (!mergesOnly) return commits;
+    return commits.filter((commit) => commit.parents.length >= 2);
+  }, [history, mergesOnly]);
+  const displayCommits = (searchActive ? (searchResult?.commits ?? []) : visibleCommits) as Array<Commit | SearchCommit>;
+  const displayRefs: Record<string, CommitRef[]> = searchActive ? (searchResult?.refs ?? {}) : (history?.refs ?? {});
+  const displayLayout = useMemo(() => (searchActive || mergesOnly ? flatLayout(displayCommits.length) : layoutGraph(visibleCommits)), [searchActive, mergesOnly, displayCommits, visibleCommits]);
+  const graphWidth = graphMetrics(displayLayout.maxLane).width;
+  const selectedIndex = displayCommits.findIndex((commit) => commit.hash === selectedHash);
+  const headIndex = displayCommits.findIndex((commit) => commit.hash === repo.head?.hash);
+  const selectedRefs = selectedHash ? (displayRefs[selectedHash] || (history?.refs[selectedHash] ?? [])) : [];
+  const isFiltered = searchActive || mergesOnly;
   function selectCommit(hash: string) {
     setSelectedHash(hash);
     if (narrow) setDetailOpen(true);
   }
   function handleRowKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, index: number) {
     let nextIndex = -1;
-    if (event.key === 'ArrowDown') nextIndex = Math.min(visibleCommits.length - 1, index + 1);
+    if (event.key === 'ArrowDown') nextIndex = Math.min(displayCommits.length - 1, index + 1);
     else if (event.key === 'ArrowUp') nextIndex = Math.max(0, index - 1);
     else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = visibleCommits.length - 1;
+    else if (event.key === 'End') nextIndex = displayCommits.length - 1;
     if (nextIndex < 0 || nextIndex === index) return;
     event.preventDefault();
-    const nextCommit = visibleCommits[nextIndex];
+    const nextCommit = displayCommits[nextIndex];
     if (!nextCommit) return;
     selectCommit(nextCommit.hash);
     if (!narrow) requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-commit="' + nextCommit.hash + '"]')?.focus());
   }
   function clearFilters() { setQuery(''); setMergesOnly(false); }
+  function locateRef(hash: string) { clearFilters(); viewCommit(hash); }
   async function loadMore() {
     if (!history || loadingMore) return;
     setLoadingMore(true);
@@ -145,19 +180,68 @@ export function TimelinePage() {
       toast(caught instanceof Error ? caught.message : '加载更多提交失败', 'error');
     } finally { setLoadingMore(false); }
   }
+  async function loadMoreSearch() {
+    if (!searchResult || searchLoadingMore) return;
+    setSearchLoadingMore(true);
+    try {
+      const next = await gitApi.search(repo.path, { q: searchQuery, scope, limit: 100, skip: searchResult.commits.length });
+      setSearchResult((previous) => {
+        if (!previous) return next;
+        const known = new Set(previous.commits.map((commit) => commit.hash));
+        return { ...next, commits: [...previous.commits, ...next.commits.filter((commit) => !known.has(commit.hash))], refs: { ...previous.refs, ...next.refs } };
+      });
+    } catch (caught) {
+      toast(caught instanceof Error ? caught.message : '加载更多搜索结果失败', 'error');
+    } finally { setSearchLoadingMore(false); }
+  }
+  function renderCommitRows(commits: Array<Commit | SearchCommit>, refsMap: Record<string, CommitRef[]>, searchMode: boolean) {
+    return commits.map((commit, index) => {
+      const references = refsMap[commit.hash] || [];
+      const visibleRefs = references.slice(0, 2);
+      const hidden = references.length - visibleRefs.length;
+      const selected = commit.hash === selectedHash;
+      const match = searchMode ? describeMatch(commit as SearchCommit) : '';
+      return (
+        <button
+          type="button"
+          key={commit.hash}
+          data-commit={commit.hash}
+          className={cn('commit-row', searchMode && 'commit-row--search', selected && 'is-selected')}
+          style={{ paddingLeft: graphWidth + 12 }}
+          aria-pressed={selected}
+          tabIndex={selected || (selectedIndex === -1 && index === 0) ? 0 : -1}
+          aria-keyshortcuts="ArrowUp ArrowDown Home End"
+          aria-label={commit.subject + '，' + commit.author + '，' + relativeTime(commit.date)}
+          onClick={() => selectCommit(commit.hash)}
+          onKeyDown={(event) => handleRowKeyDown(event, index)}
+        >
+          <span className="commit-row__body">
+            <span className="commit-row__line">
+              <span className="commit-row__subject">{commit.subject}</span>
+              {visibleRefs.length > 0 ? <span className="commit-row__refs" title={references.map((ref) => ref.name).join(' · ')}>{visibleRefs.map((reference, refIndex) => <RefBadge key={reference.type + reference.name + refIndex} reference={reference} />)}{hidden > 0 ? <span className="commit-row__morerefs">+{hidden}</span> : null}</span> : null}
+            </span>
+            <span className="commit-row__meta">
+              <Avatar name={commit.author} size={18} />
+              <span>{commit.author}</span><span className="meta-dot">·</span><span title={new Date(commit.date).toLocaleString('zh-CN')}>{relativeTime(commit.date)}</span><span className="meta-dot">·</span><code>{commit.short}</code>
+            </span>
+            {match ? <span className="commit-row__match">{match}</span> : null}
+          </span>
+          <span className="commit-row__chevron" aria-hidden="true">›</span>
+        </button>
+      );
+    });
+  }
   const description = history ? (
     <span>共 <strong>{history.total}</strong> 个提交 · <strong>{repo.branchCount}</strong> 条分支 · <strong>{repo.tagCount}</strong> 个标签。点击任意节点查看差异，或把它设为回退目标。</span>
   ) : '每条分支都是一段演进。点击版本查看差异，随时回退或创建新分支。';
+  const hasSearchHits = Boolean(searchResult && (searchResult.totals.commits > 0 || searchResult.totals.branches > 0 || searchResult.totals.tags > 0 || searchResult.totals.authors > 0 || searchResult.totals.paths > 0));
   return (
     <div className="page timeline-page">
       <PageHeader
         eyebrow="HISTORY / 版本航线"
         title="版本时间线"
         description={description}
-        actions={<>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => { setReloadTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><Plus size={15} />新建分支</button>
-        </>}
+        actions={<><button type="button" className="btn btn--ghost btn--small" onClick={() => { setReloadTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button><button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><Plus size={15} />新建分支</button></>}
       />
       <div className="timeline-layout">
         <section className="timeline-card paper-panel" aria-label="提交时间线">
@@ -168,64 +252,142 @@ export function TimelinePage() {
             </div>
             <label className="timeline-search">
               <Search size={15} aria-hidden="true" />
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="筛选已加载提交…" aria-label="筛选已加载的提交" disabled={loading || !history} />
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索全历史：提交 / 作者 / 路径…" aria-label="搜索全历史（提交、作者、路径、分支与标签）" disabled={loading || !history} />
               {query ? <button type="button" className="timeline-search__clear" aria-label="清除搜索" onClick={() => setQuery('')}><X size={13} /></button> : null}
             </label>
             <button type="button" className={cn('filter-toggle', mergesOnly && 'is-active')} aria-pressed={mergesOnly} onClick={() => setMergesOnly((value) => !value)} disabled={loading || !history}><GitMerge size={14} />仅合并</button>
           </div>
           {isFiltered ? (
-            <div className="filter-summary"><span>筛选结果 <strong>{visibleCommits.length}</strong> 条</span><button type="button" onClick={clearFilters}>清除筛选</button></div>
+            <div className="filter-summary">
+              {searchActive ? (
+                <span>全历史搜索 <strong>“{searchQuery}”</strong>{searchState === 'ready' && searchResult ? <> · 命中 <strong>{searchResult.totals.commits}</strong> 个提交、<strong>{searchResult.totals.branches}</strong> 条分支、<strong>{searchResult.totals.tags}</strong> 个标签</> : searchState === 'loading' ? ' · 正在搜索…' : null}</span>
+              ) : (
+                <span>筛选结果 <strong>{visibleCommits.length}</strong> 条</span>
+              )}
+              <button type="button" onClick={clearFilters}>清除筛选</button>
+            </div>
           ) : null}
           {loading ? <TimelineSkeleton /> : error ? (
             <div className="state-block state-block--error"><CircleAlert size={26} /><strong>无法读取提交历史</strong><span>{error}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setReloadTick((value) => value + 1)}>重新加载</button></div>
           ) : !history || history.commits.length === 0 ? (
             <div className="state-block timeline-empty"><span className="state-block__icon"><GitCommitHorizontal size={26} /></span><strong>还没有任何提交</strong><span>这段历史还等待第一笔。去“变更”页暂存文件并提交，航线就会从这里出发。</span><button type="button" className="btn btn--primary btn--small" onClick={() => navigate('changes')}>前往变更</button></div>
+          ) : searchActive ? (
+            searchState === 'loading' ? (
+              <div className="state-block timeline-search-state" role="status" aria-live="polite">
+                <LoaderCircle size={26} className="spin" aria-hidden="true" />
+                <strong>正在搜索全部引用…</strong>
+                <span>正在检索提交标题、说明、作者、哈希与文件路径，也包括尚未加载的提交、分支和标签。</span>
+              </div>
+            ) : searchState === 'error' ? (
+              <div className="state-block state-block--error timeline-search-state" role="alert">
+                <CircleAlert size={26} aria-hidden="true" />
+                <strong>搜索失败</strong>
+                <span>{searchError || '读取搜索结果失败，请稍后重试。'}</span>
+                <button type="button" className="btn btn--secondary btn--small" onClick={() => setSearchTick((value) => value + 1)}><RefreshCw size={14} />重试</button>
+              </div>
+            ) : searchState === 'ready' && searchResult ? (
+              !hasSearchHits ? (
+                <div className="state-block timeline-search-state timeline-search-empty">
+                  <Search size={26} aria-hidden="true" />
+                  <strong>没有找到匹配项</strong>
+                  <span>试试更短的提交标题或作者名，也可以输入短哈希、分支名、标签名或文件路径。</span>
+                  <button type="button" className="btn btn--secondary btn--small" onClick={clearFilters}>清除搜索</button>
+                </div>
+              ) : (
+                <>
+                  {searchResult.branches.length > 0 || searchResult.tags.length > 0 ? (
+                    <div className="search-refs">
+                      {searchResult.branches.length > 0 ? (
+                        <section className="search-ref-group" aria-label="命中的分支">
+                          <h3><GitBranch size={13} aria-hidden="true" />分支<span>{searchResult.totals.branches}</span></h3>
+                          <div className="search-ref-list">
+                            {searchResult.branches.map((branch) => (
+                              <button key={(branch.remote ? 'remote:' : 'local:') + branch.name} type="button" className="search-ref search-ref--branch" onClick={() => locateRef(branch.hash)} title={'查看' + (branch.remote ? '远程分支 ' : '分支 ') + branch.name + ' 指向的提交 ' + branch.hash.slice(0, 7)}>
+                                {branch.remote ? <Cloud size={13} aria-hidden="true" /> : <GitBranch size={13} aria-hidden="true" />}
+                                <span className="search-ref__name">{branch.name}</span>
+                                <span className="search-ref__meta">{[branch.current ? '当前分支' : branch.remote ? '远程分支' : '本地分支', branch.subject].filter(Boolean).join(' · ')}</span>
+                                <code>{branch.hash.slice(0, 7)}</code>
+                              </button>
+                            ))}
+                          </div>
+                        </section>
+                      ) : null}
+                      {searchResult.tags.length > 0 ? (
+                        <section className="search-ref-group" aria-label="命中的标签">
+                          <h3><Tag size={13} aria-hidden="true" />标签<span>{searchResult.totals.tags}</span></h3>
+                          <div className="search-ref-list">
+                            {searchResult.tags.map((tag) => (
+                              <button key={'tag:' + tag.name + ':' + tag.hash} type="button" className="search-ref search-ref--tag" onClick={() => locateRef(tag.hash)} title={'查看标签 ' + tag.name + ' 指向的提交 ' + tag.hash.slice(0, 7)}>
+                                <Tag size={13} aria-hidden="true" />
+                                <span className="search-ref__name">{tag.name}</span>
+                                <span className="search-ref__meta">{tag.message || tag.targetSubject}</span>
+                                <code>{tag.hash.slice(0, 7)}</code>
+                              </button>
+                            ))}
+                          </div>
+                        </section>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {searchResult.authors.length > 0 || searchResult.paths.length > 0 ? (
+                    <div className="search-facets" aria-label="作者与路径">
+                      {searchResult.authors.length > 0 ? (
+                        <div className="search-facet-row">
+                          <span className="search-facet-label"><Users size={12} aria-hidden="true" />作者</span>
+                          {searchResult.authors.map((author) => (
+                            <button type="button" key={author.name + ':' + author.email} className="search-facet-chip" title={'只看 ' + author.name + ' <' + author.email + '> 的提交'} onClick={() => setQuery(author.name)}>
+                              <span>{author.name}</span><small>{author.count}</small>
+                            </button>
+                          ))}
+                          {searchResult.totals.authors > searchResult.authors.length ? <span className="search-facet-more">共 {searchResult.totals.authors} 位</span> : null}
+                        </div>
+                      ) : null}
+                      {searchResult.paths.length > 0 ? (
+                        <div className="search-facet-row">
+                          <span className="search-facet-label"><FileCode2 size={12} aria-hidden="true" />路径</span>
+                          {searchResult.paths.map((entry) => (
+                            <button type="button" key={entry.path} className="search-facet-chip" title={'查看 ' + entry.path + ' 的文件历史'} onClick={() => openModal({ type: 'file-history', file: entry.path, all: true })}>
+                              <span>{entry.path}</span><small>{entry.count}</small>
+                            </button>
+                          ))}
+                          {searchResult.totals.paths > searchResult.paths.length ? <span className="search-facet-more">共 {searchResult.totals.paths} 处</span> : null}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {displayCommits.length > 0 ? (
+                    <div className="timeline-list" aria-label="搜索命中的提交">
+                      <CommitGraph layout={displayLayout} rowHeight={GRAPH_ROW_HEIGHT} selectedIndex={selectedIndex} headIndex={headIndex} />
+                      {renderCommitRows(displayCommits, displayRefs, true)}
+                    </div>
+                  ) : (
+                    <div className="search-no-commits">没有直接命中的提交。可以改用更短的关键词，或从上方命中的分支与标签继续查看。</div>
+                  )}
+                  <div className="timeline-footer">
+                    <span>匹配 <strong>{searchResult.commits.length}</strong> / {searchResult.total} 个提交</span>
+                    <span className="timeline-legend"><i><GitBranch size={12} />本地分支</i><i><Cloud size={12} />远程分支</i><i><Tag size={12} />标签</i></span>
+                    <span className="timeline-keyhint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd>切换版本</span>
+                  </div>
+                  {searchResult.hasMore ? (
+                    <div className="load-more"><button type="button" className="btn btn--ghost btn--small" onClick={() => { void loadMoreSearch(); }} disabled={searchLoadingMore}>{searchLoadingMore ? <LoaderCircle size={15} className="spin" /> : <ArrowDown size={15} />}{searchLoadingMore ? '加载中…' : '加载更多搜索结果'}</button></div>
+                  ) : null}
+                </>
+              )
+            ) : null
           ) : visibleCommits.length === 0 ? (
             <div className="state-block"><Search size={26} /><strong>没有匹配的提交</strong><span>试试更短的关键词，或清除筛选查看全部版本。</span><button type="button" className="btn btn--secondary btn--small" onClick={clearFilters}>清除筛选</button></div>
           ) : (
             <>
               <div className="timeline-list" aria-label="提交列表">
-                <CommitGraph layout={layout} rowHeight={GRAPH_ROW_HEIGHT} selectedIndex={selectedIndex} headIndex={headIndex} />
-                {visibleCommits.map((commit, index) => {
-                  const references = history.refs[commit.hash] || [];
-                  const visibleRefs = references.slice(0, 2);
-                  const hidden = references.length - visibleRefs.length;
-                  const selected = commit.hash === selectedHash;
-                  return (
-                    <button
-                      type="button"
-                      key={commit.hash}
-                      data-commit={commit.hash}
-                      className={cn('commit-row', selected && 'is-selected')}
-                      style={{ paddingLeft: graphWidth + 12 }}
-                      aria-pressed={selected}
-                      tabIndex={selected || (selectedIndex === -1 && index === 0) ? 0 : -1}
-                      aria-keyshortcuts="ArrowUp ArrowDown Home End"
-                      aria-label={commit.subject + '，' + commit.author + '，' + relativeTime(commit.date)}
-                      onClick={() => selectCommit(commit.hash)}
-                      onKeyDown={(event) => handleRowKeyDown(event, index)}
-                    >
-                      <span className="commit-row__body">
-                        <span className="commit-row__line">
-                          <span className="commit-row__subject">{commit.subject}</span>
-                          {visibleRefs.length > 0 ? <span className="commit-row__refs" title={references.map((ref) => ref.name).join(' · ')}>{visibleRefs.map((reference, refIndex) => <RefBadge key={reference.type + reference.name + refIndex} reference={reference} />)}{hidden > 0 ? <span className="commit-row__morerefs">+{hidden}</span> : null}</span> : null}
-                        </span>
-                        <span className="commit-row__meta">
-                          <Avatar name={commit.author} size={18} />
-                          <span>{commit.author}</span><span className="meta-dot">·</span><span title={new Date(commit.date).toLocaleString('zh-CN')}>{relativeTime(commit.date)}</span><span className="meta-dot">·</span><code>{commit.short}</code>
-                        </span>
-                      </span>
-                      <span className="commit-row__chevron" aria-hidden="true">›</span>
-                    </button>
-                  );
-                })}
+                <CommitGraph layout={displayLayout} rowHeight={GRAPH_ROW_HEIGHT} selectedIndex={selectedIndex} headIndex={headIndex} />
+                {renderCommitRows(displayCommits, displayRefs, false)}
               </div>
               <div className="timeline-footer">
                 <span>显示 <strong>{visibleCommits.length}</strong> / {history.total} 个提交</span>
                 <span className="timeline-legend"><i><GitBranch size={12} />本地分支</i><i><Cloud size={12} />远程分支</i><i><Tag size={12} />标签</i></span>
                 <span className="timeline-keyhint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd>切换版本</span>
               </div>
-              {history.hasMore && !isFiltered ? (
+              {history.hasMore && !mergesOnly ? (
                 <div className="load-more"><button type="button" className="btn btn--ghost btn--small" onClick={() => { void loadMore(); }} disabled={loadingMore}>{loadingMore ? <LoaderCircle size={15} className="spin" /> : <ArrowDown size={15} />}{loadingMore ? '加载中…' : '加载更早的提交'}</button></div>
               ) : null}
             </>

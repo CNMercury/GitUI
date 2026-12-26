@@ -5,6 +5,7 @@ import type {
   GitHubCreatePullRequestResponse, GitHubPublishInput, GitHubPublishResponse, GitHubPushResponse,
   GitHubOAuthStartResponse, GitHubOAuthPollResponse, GitHubCreateReleaseInput, GitHubCreateReleaseResponse,
   GitHubReleaseAssetResponse,
+  SearchResponse, FileHistoryResponse, BlameResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -22,6 +23,30 @@ export class ApiError extends Error {
 
 export type ActionResponse = { ok: true } & Record<string, unknown>;
 
+let sessionToken: string | null = null;
+let sessionTokenRequest: Promise<string | null> | null = null;
+
+function rememberSessionToken(data: unknown) {
+  if (data && typeof data === 'object' && 'sessionToken' in data) {
+    const value = (data as { sessionToken?: unknown }).sessionToken;
+    if (typeof value === 'string' && value) sessionToken = value;
+  }
+}
+
+async function ensureSessionToken(): Promise<string | null> {
+  if (sessionToken) return sessionToken;
+  if (!sessionTokenRequest) {
+    sessionTokenRequest = (async () => {
+      try {
+        const response = await fetch('/api/bootstrap', { headers: { 'Content-Type': 'application/json' } });
+        if (response.ok) rememberSessionToken(await response.json());
+      } catch { /* older server or temporary network failure */ }
+      return sessionToken;
+    })().finally(() => { sessionTokenRequest = null; });
+  }
+  return sessionTokenRequest;
+}
+
 function toQuery(params: Record<string, string | number | boolean | undefined | null>) {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -32,16 +57,23 @@ function toQuery(params: Record<string, string | number | boolean | undefined | 
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method || 'GET').toUpperCase();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init?.headers as Record<string, string> | undefined) };
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    const token = await ensureSessionToken();
+    if (token) headers['X-Gitrail-Token'] = token;
+  }
   let response: Response;
   try {
     response = await fetch(url, {
       ...init,
-      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+      headers,
     });
   } catch {
     throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
   }
   const data = await response.json().catch(() => ({}));
+  rememberSessionToken(data);
   if (!response.ok) {
     throw new ApiError(data.error || '操作失败，请稍后重试。', response.status, data.code || 'UNKNOWN', data.detail || null);
   }
@@ -57,13 +89,17 @@ function post<T>(endpoint: string, body: Record<string, unknown>) {
 }
 
 async function requestRaw<T>(url: string, body: Blob, contentType: string): Promise<T> {
+  const headers: Record<string, string> = { 'Content-Type': contentType };
+  const token = await ensureSessionToken();
+  if (token) headers['X-Gitrail-Token'] = token;
   let response: Response;
   try {
-    response = await fetch(url, { method: 'POST', headers: { 'Content-Type': contentType }, body });
+    response = await fetch(url, { method: 'POST', headers, body });
   } catch {
     throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
   }
   const data = await response.json().catch(() => ({}));
+  rememberSessionToken(data);
   if (!response.ok) {
     throw new ApiError(data.error || '上传产物失败，请稍后重试。', response.status, data.code || 'UNKNOWN', data.detail || null);
   }
@@ -78,6 +114,9 @@ export const gitApi = {
   loadDemo: (reset = false) => post<{ repo: RepoInfo }>('/repos/demo', { reset }),
   repo: (path: string) => get<{ repo: RepoInfo }>('/repo', { path }),
   history: (path: string, options: { limit?: number; skip?: number; scope?: 'all' | 'current' } = {}) => get<HistoryResponse>('/history', { path, limit: options.limit ?? 100, skip: options.skip ?? 0, scope: options.scope ?? 'all' }),
+  search: (path: string, options: { q: string; scope?: 'all' | 'current'; limit?: number; skip?: number }) => get<SearchResponse>('/search', { path, q: options.q, scope: options.scope ?? 'all', limit: options.limit ?? 100, skip: options.skip ?? 0 }),
+  fileHistory: (path: string, file: string, options: { rev?: string; all?: boolean; limit?: number; skip?: number; follow?: boolean } = {}) => get<FileHistoryResponse>('/file-history', { path, file, rev: options.rev, all: options.all ? 1 : undefined, limit: options.limit ?? 50, skip: options.skip ?? 0, follow: options.follow === false ? 0 : undefined }),
+  blame: (path: string, file: string, rev?: string) => get<BlameResponse>('/blame', { path, file, rev: rev || undefined }),
   commit: (path: string, hash: string) => get<CommitDetail>('/commit', { path, hash }),
   status: (path: string) => get<StatusResponse>('/status', { path }),
   diff: (path: string, file: string, staged: boolean) => get<DiffResponse>('/diff', { path, file, staged: staged ? 1 : 0 }),

@@ -32,3 +32,13 @@
   .palette { max-height: 85vh; border-radius: 17px; }
   .palette__footer .palette__brand { display: none; }
 }
+
+.palette__state { display: flex; align-items: center; gap: 8px; margin: 2px 8px 6px; padding: 8px 10px; border-radius: 9px; background: var(--surface-2); color: var(--muted); font-size: 11px; line-height: 1.5; }
+.palette__state > span { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.palette__state strong { color: var(--text); font-size: 11.5px; font-weight: 650; }
+.palette__state small { color: var(--text-2); font-size: 10.5px; word-break: break-word; }
+.palette__state--loading { color: var(--text-2); }
+.palette__state--error { border: 1px solid var(--danger-border); background: color-mix(in srgb, var(--surface) 82%, var(--danger-soft)); color: var(--danger); }
+.palette__state--error > svg { flex: 0 0 auto; color: var(--danger); }
+.palette__state--error button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px; padding: 3px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font-size: 10px; }
+.palette__state--muted { background: transparent; padding-left: 10px; font-size: 10.5px; }

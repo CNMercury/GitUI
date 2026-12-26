@@ -17,7 +17,9 @@ export type ModalSpec =
   | { type: 'branch-create'; startPoint?: string; startLabel?: string; initialName?: string }
   | { type: 'tag-create'; target?: string; targetLabel?: string; initialName?: string }
   | { type: 'stash-create' }
-  | { type: 'rename-branch'; oldName: string };
+  | { type: 'rename-branch'; oldName: string }
+  | { type: 'file-history'; file: string; rev?: string; revLabel?: string; all?: boolean }
+  | { type: 'blame'; file: string; rev?: string; revLabel?: string };
 
 export interface AppContextValue {
   repo: RepoInfo;
