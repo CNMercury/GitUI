@@ -115,3 +115,9 @@
   .landing-tabs button { gap: 3px; font-size: 10px; }
   .landing-art h1 { font-size: 29px; }
 }
+.landing-task { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface-2); }
+.landing-task > svg { color: var(--accent); flex: 0 0 auto; }
+.landing-task__copy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.landing-task__copy strong { font-size: 12px; }
+.landing-task__copy small { color: var(--muted); font-size: 10.5px; }
+.landing-task > .btn { flex: 0 0 auto; }

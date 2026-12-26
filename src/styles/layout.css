@@ -140,6 +140,13 @@
 .readonly-banner__copy code { padding: 1px 4px; border-radius: 4px; background: var(--surface); font-size: 10.5px; }
 .readonly-banner > .btn { flex: 0 0 auto; }
 @media (max-width: 760px) { .readonly-banner { flex-wrap: wrap; align-items: flex-start; } .readonly-banner__copy { flex-basis: calc(100% - 40px); } .readonly-banner > .btn { margin-left: 37px; } }
+.task-banner { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 13px; background: var(--surface-2); color: var(--muted); }
+.task-banner > svg { flex: 0 0 auto; color: var(--accent); }
+.task-banner__copy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.task-banner__copy strong { color: var(--text); font-size: 12.5px; font-weight: 700; }
+.task-banner__copy span { overflow: hidden; font-size: 11.5px; line-height: 1.55; text-overflow: ellipsis; white-space: nowrap; }
+.task-banner > .btn { flex: 0 0 auto; }
+@media (max-width: 760px) { .task-banner { flex-wrap: wrap; } .task-banner__copy { flex-basis: calc(100% - 26px); } }
 
 @media (max-width: 480px) {
   .breadcrumb__repo, .breadcrumb > svg { display: none; }

@@ -354,8 +354,8 @@ input[type='checkbox'], input[type='radio'] { width: 16px; height: 16px; flex: 0
 .modal__footer { padding: 14px 24px 20px; border-top: 1px solid var(--border); }
 .modal-form { display: flex; flex-direction: column; gap: 15px; }
 .modal__actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding-top: 4px; }
-.modal-form .field input, .modal-form .field textarea { background: var(--surface-2); }
-.modal-form .field input:focus, .modal-form .field textarea:focus { background: var(--surface); }
+.modal-form .field input, .modal-form .field textarea, .modal-form .field select { background: var(--surface-2); }
+.modal-form .field input:focus, .modal-form .field textarea:focus, .modal-form .field select:focus { background: var(--surface); }
 .rollback-target { padding: 14px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
 .rollback-target__top { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; }
 .rollback-target__top code { padding: 2px 5px; border-radius: 5px; background: var(--surface); color: var(--text-2); }

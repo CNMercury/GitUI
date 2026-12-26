@@ -4,6 +4,7 @@ import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type { TagInfo } from '../types';
 import { absoluteTime, cn, relativeTime } from '../lib/format';
+import { capabilityOf } from '../lib/capabilities';
 import { Dropdown, type MenuItem } from '../components/Dropdown';
 import { PageHeader } from '../components/PageHeader';
 
@@ -19,6 +20,9 @@ export function TagsPage() {
     return () => { alive = false; };
   }, [repo.path, version, tick]);
   const annotated = (tags ?? []).filter((tag) => tag.annotated).length;
+  const createTagCap = capabilityOf(repo, 'createTag');
+  const deleteTagCap = capabilityOf(repo, 'deleteTag');
+  const createBranchCap = capabilityOf(repo, 'createBranch');
   function remove(tag: TagInfo) {
     confirm({
       title: '删除标签 ' + tag.name + '？',
@@ -31,8 +35,8 @@ export function TagsPage() {
   function menu(tag: TagInfo): MenuItem[] {
     return [
       { label: '查看指向的提交', description: tag.hash.slice(0, 7) + ' · ' + tag.targetSubject, icon: Tag, onClick: () => viewCommit(tag.hash) },
-      { label: '从此标签新建分支', description: '以这个版本为起点', icon: GitBranch, onClick: () => openModal({ type: 'branch-create', startPoint: tag.hash, startLabel: '标签 ' + tag.name + ' · ' + tag.hash.slice(0, 7) }) },
-      { label: '删除标签', description: '仅删除引用，不影响提交', icon: Trash2, danger: true, separatorBefore: true, onClick: () => remove(tag) },
+      { label: '从此标签新建分支', description: createBranchCap.enabled ? '以这个版本为起点' : createBranchCap.reason || '当前不可用', icon: GitBranch, disabled: !createBranchCap.enabled, onClick: () => openModal({ type: 'branch-create', startPoint: tag.hash, startLabel: '标签 ' + tag.name + ' · ' + tag.hash.slice(0, 7) }) },
+      { label: '删除标签', description: deleteTagCap.enabled ? '仅删除引用，不影响提交' : deleteTagCap.reason || '当前不可用', icon: Trash2, danger: true, separatorBefore: true, disabled: !deleteTagCap.enabled, onClick: () => remove(tag) },
     ];
   }
   return (
@@ -43,7 +47,7 @@ export function TagsPage() {
         description={tags ? '共 ' + tags.length + ' 枚标签，其中 ' + annotated + ' 枚附注标签。为值得记住的版本钉下书签。' : '为值得记住的版本钉下书签。'}
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'tag-create', target: repo.head?.hash || 'HEAD', targetLabel: repo.head?.short || 'HEAD' })} disabled={repo.empty}><Plus size={15} />新建标签</button>
+          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'tag-create', target: repo.head?.hash || 'HEAD', targetLabel: repo.head?.short || 'HEAD' })} disabled={repo.empty || !createTagCap.enabled} title={repo.empty ? '完成首次提交后才能创建标签' : createTagCap.reason || '新建标签'}><Plus size={15} />新建标签</button>
         </>}
       />
       {loading && !tags ? (
@@ -51,7 +55,7 @@ export function TagsPage() {
       ) : error ? (
         <div className="state-block state-block--error"><CircleAlert size={26} /><strong>无法读取标签</strong><span>{error}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setTick((value) => value + 1)}>重新加载</button></div>
       ) : tags && tags.length === 0 ? (
-        <div className="state-block tags-empty"><span className="state-block__icon"><Tag size={27} /></span><strong>还没有标签</strong><span>当某个版本值得记住时，为它钉下一枚书签。附注标签还能写下版本说明。</span><button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'tag-create', target: repo.head?.hash || 'HEAD', targetLabel: repo.head?.short || 'HEAD' })} disabled={repo.empty}><Plus size={15} />创建第一枚标签</button></div>
+        <div className="state-block tags-empty"><span className="state-block__icon"><Tag size={27} /></span><strong>还没有标签</strong><span>当某个版本值得记住时，为它钉下一枚书签。附注标签还能写下版本说明。</span><button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'tag-create', target: repo.head?.hash || 'HEAD', targetLabel: repo.head?.short || 'HEAD' })} disabled={repo.empty || !createTagCap.enabled} title={repo.empty ? '完成首次提交后才能创建标签' : createTagCap.reason || '创建标签'}><Plus size={15} />创建第一枚标签</button></div>
       ) : tags ? (
         <div className="tag-grid">
           {tags.map((tag) => (

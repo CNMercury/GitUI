@@ -8,6 +8,7 @@ import { useApp } from '../context/AppContext';
 import type { CommitDetail, CommitRef, CommitTarget } from '../types';
 import { absoluteTime, cn, relativeTime } from '../lib/format';
 import { copyText } from '../lib/hooks';
+import { capabilityOf } from '../lib/capabilities';
 import { Avatar } from './Avatar';
 import { DiffView } from './DiffView';
 import { Dropdown, type MenuItem } from './Dropdown';
@@ -44,6 +45,12 @@ export function CommitDetailPanel({
     return () => { alive = false; };
   }, [hash, repo.path, version, reloadTick]);
   const operationPending = Boolean(repo.operation);
+  const cherryPickCap = capabilityOf(repo, 'cherryPick');
+  const revertCap = capabilityOf(repo, 'revert');
+  const checkoutCap = capabilityOf(repo, 'checkoutDetached');
+  const rollbackCap = capabilityOf(repo, 'rollback');
+  const createBranchCap = capabilityOf(repo, 'createBranch');
+  const createTagCap = capabilityOf(repo, 'createTag');
   const currentBranch = repo.detached ? '分离 HEAD' : (repo.branch || 'HEAD');
   async function copyHash() {
     if (!detail) return;
@@ -54,7 +61,7 @@ export function CommitDetailPanel({
     const target: CommitTarget = { hash: item.hash, short: item.short, subject: item.subject, date: item.date };
     return [
       {
-        label: '拣选此提交', description: '把改动应用到当前分支', icon: GitPullRequest, disabled: operationPending,
+        label: '拣选此提交', description: repo.head?.hash === item.hash ? '当前 HEAD 已经是这个提交' : cherryPickCap.enabled ? '把改动应用到当前分支' : cherryPickCap.reason || '当前不可用', icon: GitPullRequest, disabled: operationPending || repo.head?.hash === item.hash || !cherryPickCap.enabled,
         onClick: () => confirm({
           title: '拣选提交 ' + item.short + '？',
           description: '会把这次提交的改动应用到当前分支 ' + currentBranch + '，并生成一个新提交。原提交保持不变。',
@@ -68,7 +75,7 @@ export function CommitDetailPanel({
         }),
       },
       {
-        label: '还原此提交', description: '创建反向提交，不改写历史', icon: Undo2, disabled: operationPending,
+        label: '还原此提交', description: revertCap.enabled ? '创建反向提交，不改写历史' : revertCap.reason || '当前不可用', icon: Undo2, disabled: operationPending || !revertCap.enabled,
         onClick: () => confirm({
           title: '还原提交 ' + item.short + '？',
           description: '会创建一个新的反向提交来抵消这次更改，不会改写已有历史。',
@@ -82,7 +89,7 @@ export function CommitDetailPanel({
         }),
       },
       {
-        label: '分离检出此提交', description: '临时查看或试验该版本', icon: LocateFixed, disabled: operationPending,
+        label: '分离检出此提交', description: checkoutCap.enabled ? '临时查看或试验该版本' : checkoutCap.reason || '当前不可用', icon: LocateFixed, disabled: operationPending || !checkoutCap.enabled,
         onClick: () => confirm({
           title: '签出 ' + item.short + '？',
           description: '会进入分离 HEAD 状态，让你直接查看这个版本。此时的新提交不会被任何分支记住。',
@@ -95,9 +102,9 @@ export function CommitDetailPanel({
           },
         }),
       },
-      { label: '在此创建标签', description: '为这个版本钉下书签', icon: Tag, onClick: () => openModal({ type: 'tag-create', target: item.hash, targetLabel: item.short }) },
+      { label: '在此创建标签', description: createTagCap.enabled ? '为这个版本钉下书签' : createTagCap.reason || '当前不可用', icon: Tag, disabled: !createTagCap.enabled, onClick: () => openModal({ type: 'tag-create', target: item.hash, targetLabel: item.short }) },
       { label: '复制完整哈希', description: item.hash.slice(0, 18) + '…', icon: Copy, separatorBefore: true, onClick: () => { void copyHash(); } },
-      { label: '回退到此版本', description: '把当前分支移回这个提交', icon: RotateCcw, separatorBefore: true, disabled: operationPending || repo.head?.hash === item.hash, onClick: () => openModal({ type: 'rollback', target }) },
+      { label: '回退到此版本', description: '把当前分支移回这个提交', icon: RotateCcw, separatorBefore: true, disabled: operationPending || repo.head?.hash === item.hash || !rollbackCap.enabled, onClick: () => openModal({ type: 'rollback', target }) },
     ];
   }
   return (
@@ -129,8 +136,8 @@ export function CommitDetailPanel({
             <button type="button" className="hash-chip" title="复制完整提交哈希" onClick={() => { void copyHash(); }}>{detail.short}<Copy size={11} /></button>
           </div>
           <div className="detail-actions">
-            <button type="button" className="btn btn--accent detail-actions__main" onClick={() => openModal({ type: 'rollback', target: { hash: detail.hash, short: detail.short, subject: detail.subject, date: detail.date } })} disabled={operationPending || repo.head?.hash === detail.hash} title={repo.head?.hash === detail.hash ? '这已经是当前版本' : operationPending ? '请先完成或中止当前操作' : '回退到此版本'}><RotateCcw size={16} />回退到此版本</button>
-            <button type="button" className="btn btn--secondary detail-actions__branch" onClick={() => openModal({ type: 'branch-create', startPoint: detail.hash, startLabel: detail.short })}><GitBranch size={16} />新建分支</button>
+            <button type="button" className="btn btn--accent detail-actions__main" onClick={() => openModal({ type: 'rollback', target: { hash: detail.hash, short: detail.short, subject: detail.subject, date: detail.date } })} disabled={operationPending || repo.head?.hash === detail.hash || !rollbackCap.enabled} title={repo.head?.hash === detail.hash ? '这已经是当前版本' : !rollbackCap.enabled ? rollbackCap.reason || '当前不能回退' : '回退到此版本'}><RotateCcw size={16} />回退到此版本</button>
+            <button type="button" className="btn btn--secondary detail-actions__branch" onClick={() => openModal({ type: 'branch-create', startPoint: detail.hash, startLabel: detail.short })} disabled={!createBranchCap.enabled} title={createBranchCap.reason || '新建分支'}><GitBranch size={16} />新建分支</button>
             <Dropdown label="更多提交操作" className="icon-btn icon-btn--bordered detail-actions__more" trigger={<MoreHorizontal size={18} />} items={buildMenu(detail)} />
           </div>
           <div className="detail-author">

@@ -58,7 +58,7 @@ const releases = [
 ];
 let phase = 'anonymous';
 const oauthAuth = { authenticated: true, login: 'octo-oauth', name: 'OAuth User', avatarUrl: null, htmlUrl: 'https://github.com/octo-oauth', source: 'oauth', invalid: false };
-const calls = { overview: 0, session: [], pulls: [], disconnect: 0, push: [], publish: [], oauthStart: [], oauthPoll: 0, oauthCancel: [], releases: [], assets: [] };
+const calls = { overview: 0, session: [], pulls: [], disconnect: 0, push: [], publish: [], oauthStart: [], oauthPoll: 0, oauthCancel: [], releases: [], assets: [], branches: 0 };
 const latestPulls = [...pulls];
 let pushMode = 'ok';
 let includeReleases = true;
@@ -82,6 +82,10 @@ function overviewPayload() {
 async function mockGitHub(url, init = {}) {
   const method = (init.method || 'GET').toUpperCase();
   if (method === 'GET' && url.pathname === '/api/github/overview') { calls.overview += 1; return jsonResponse(overviewPayload()); }
+  if (method === 'GET' && url.pathname === '/api/github/branches') {
+    calls.branches += 1;
+    return jsonResponse({ remote, defaultBranch: 'main', branches: [{ name: 'main', sha: '1111111', protected: true }, { name: 'feature/github', sha: '2222222', protected: false }, { name: 'docs/github', sha: '3333333', protected: false }], rateLimit: { remaining: 4995, limit: 5000, resetAt: null } });
+  }
   if (method === 'POST' && url.pathname === '/api/github/session') {
     const token = JSON.parse(init.body || '{}').token;
     calls.session.push(token);
@@ -190,9 +194,9 @@ async function waitFor(predicate, timeout = 25000, label = '') {
 }
 function byText(selector, text) { return Array.from(document.querySelectorAll(selector)).find((element) => (element.textContent || '').includes(text)); }
 function setInputValue(element, value) {
-  const proto = element.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+  const proto = element.tagName === 'SELECT' ? window.HTMLSelectElement.prototype : element.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, value);
-  element.dispatchEvent(new window.Event('input', { bubbles: true }));
+  element.dispatchEvent(new window.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
 }
 
 try {
@@ -271,9 +275,14 @@ try {
 
   byText('.page-header__actions button', '新建 Pull Request').click();
   await waitFor(() => Boolean(document.querySelector('dialog[open] #github-pr-head')), 4000, 'PR modal opens');
-  await waitFor(() => document.querySelector('#github-pr-head').value.length > 0, 15000, 'local branch suggestions load');
+  await waitFor(() => document.querySelector('#github-pr-head').value.length > 0, 15000, 'remote branch suggestions load');
+  ok(calls.branches > 0, 'PR modal asks the GitHub remote for branches');
+  const remoteOptions = Array.from(document.querySelectorAll('#github-pr-head option')).map((option) => option.value);
+  equal(remoteOptions.join(','), 'main,feature/github,docs/github', 'PR source list only contains branches returned by the remote');
+  ok(!remoteOptions.includes('feature/editor'), 'local-only branch is not offered for a PR');
+  equal(Array.from(document.querySelectorAll('#github-pr-base option')).map((option) => option.value).join(','), 'main,feature/github,docs/github', 'target list is the remote branch list');
   const originalHead = document.querySelector('#github-pr-head').value;
-  ok(originalHead !== 'main', 'modal prefers a non-default local branch');
+  ok(originalHead !== 'main', 'modal prefers a non-default remote branch');
   equal(document.querySelector('#github-pr-base').value, 'main');
   ok(document.querySelector('dialog[open]').textContent.includes('源分支与目标分支不能相同') === false, 'no warning before choosing the same branch');
   setInputValue(document.querySelector('#github-pr-head'), 'main');

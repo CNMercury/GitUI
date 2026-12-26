@@ -9,6 +9,7 @@ import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type { Commit, PageId } from '../types';
 import { cn, relativeTime } from '../lib/format';
+import { capabilityOf } from '../lib/capabilities';
 
 interface PaletteItem {
   key: string;
@@ -81,16 +82,16 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       run: () => navigate(page.id),
     }));
     const rawActions: PaletteItem[] = [];
-    if (repo.head) {
+    if (capabilityOf(repo, 'createBranch').enabled) {
       rawActions.push({ key: 'act-branch', group: '操作', label: '新建分支', sub: '从当前 HEAD 创建', icon: Plus, run: () => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') }) });
+    }
+    if (capabilityOf(repo, 'createTag').enabled && repo.head) {
       rawActions.push({ key: 'act-tag', group: '操作', label: '创建标签', sub: '为当前版本钉下书签', icon: Tag, run: () => openModal({ type: 'tag-create', target: repo.head?.hash || 'HEAD', targetLabel: repo.head?.short || 'HEAD' }) });
     }
-    if (repo.counts.changed > 0) rawActions.push({ key: 'act-stash', group: '操作', label: '储藏当前更改', sub: '把未完成的工作放到一旁', icon: Archive, run: () => openModal({ type: 'stash-create' }) });
-    if (repo.remoteCount > 0) {
-      rawActions.push({ key: 'act-fetch', group: '操作', label: '获取远程更新', sub: 'git fetch --all --prune', icon: RefreshCw, run: () => { void runSync('fetch'); } });
-      if (repo.upstream && !repo.upstreamGone && !repo.operation) rawActions.push({ key: 'act-pull', group: '操作', label: '拉取远程更新', sub: 'git pull --ff-only', icon: ArrowDown, run: () => { void runSync('pull'); } });
-      if (!repo.detached && repo.head && repo.behind === 0 && repo.upstream && !repo.upstreamGone) rawActions.push({ key: 'act-push', group: '操作', label: '推送当前分支', sub: 'git push', icon: ArrowUp, run: () => { void runSync('push'); } });
-    }
+    if (capabilityOf(repo, 'stash').enabled) rawActions.push({ key: 'act-stash', group: '操作', label: '储藏当前更改', sub: '把未完成的工作放到一旁', icon: Archive, run: () => openModal({ type: 'stash-create' }) });
+    if (capabilityOf(repo, 'fetch').enabled) rawActions.push({ key: 'act-fetch', group: '操作', label: '获取远程更新', sub: 'git fetch --all --prune', icon: RefreshCw, run: () => { void runSync('fetch'); } });
+    if (capabilityOf(repo, 'pull').enabled) rawActions.push({ key: 'act-pull', group: '操作', label: '拉取远程更新', sub: 'git pull --ff-only', icon: ArrowDown, run: () => { void runSync('pull'); } });
+    if (capabilityOf(repo, 'push').enabled) rawActions.push({ key: 'act-push', group: '操作', label: '推送当前分支', sub: 'git push', icon: ArrowUp, run: () => { void runSync('push'); } });
     rawActions.push({ key: 'act-theme', group: '操作', label: theme === 'light' ? '切换到深色外观' : '切换到浅色外观', sub: '外观偏好', icon: theme === 'light' ? Moon : Sun, run: () => setTheme(theme === 'light' ? 'dark' : 'light') });
     rawActions.push({ key: 'act-landing', group: '操作', label: '打开其他仓库', sub: '返回仓库选择页', icon: FolderOpen, run: app.openLanding });
     const actions = rawActions.filter((item) => match(item.label, item.sub));

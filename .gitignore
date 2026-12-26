@@ -11,6 +11,8 @@ release/
 .test-sandbox/
 .test-github-sandbox/
 .ui-sandbox/
+.w6-*/
+.test-w6-data/
 .exe-test-data/
 .exe-test-data-sea/
 .chrome-profile/

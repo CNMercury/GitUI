@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { parseGitHubRemoteUrl } from './github-url.mjs';
 
-const execFileAsync = promisify(execFile);
 const BASE_ARGS = ['-c', 'core.quotepath=false', '-c', 'color.ui=false', '-c', 'core.pager=cat'];
 
 export class GitrailError extends Error {
@@ -52,6 +50,7 @@ export function friendlyGitMessage(detail) {
 }
 
 export function gitErrorFromResult(result) {
+  if (result.cancelled) return new GitrailError('操作已取消。', { status: 499, code: 'GIT_CANCELLED' });
   const detail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
   if (result.timedOut) return new GitrailError('Git 操作超时，请稍后重试。', { status: 504, code: 'GIT_TIMEOUT', detail });
   if (isIndexLockMessage(detail)) return new GitrailError(friendlyGitMessage(detail), { status: 409, code: 'INDEX_LOCKED', detail });
@@ -107,6 +106,10 @@ async function runGitViaBridge(cwd, args, options, bridgeDir) {
   const resPath = path.join(resDir, id + '.json');
   const deadline = Date.now() + (options.timeout ?? 30000) + 15000;
   while (Date.now() < deadline) {
+    if (options.signal?.aborted) {
+      await fs.unlink(reqPath).catch(() => {});
+      throw new GitrailError('操作已取消。', { status: 499, code: 'GIT_CANCELLED' });
+    }
     try {
       const text = await fs.readFile(resPath, 'utf8');
       await fs.unlink(resPath).catch(() => {});
@@ -123,6 +126,120 @@ async function runGitViaBridge(cwd, args, options, bridgeDir) {
   throw new GitrailError('Git 本地桥接没有在规定时间响应，请确认 Git worker 正在运行。', { status: 504, code: 'GIT_BRIDGE_TIMEOUT' });
 }
 
+/**
+ * Terminate a Git child process and every descendant it spawned. On Windows
+ * ChildProcess.kill() only ends the direct child (for example git.exe), leaving
+ * git-remote-https.exe or git-upload-pack.exe behind; taskkill /T removes the
+ * whole tree. On POSIX the child is started in its own process group so the
+ * group can be signalled atomically.
+ */
+export function killProcessTree(child) {
+  return new Promise((resolve) => {
+    if (!child || !child.pid) { resolve(false); return; }
+    let done = false;
+    let timer = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      try { child.kill(); } catch { /* already gone */ }
+      resolve(true);
+    };
+    if (process.platform === 'win32') {
+      let killer = null;
+      try {
+        killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      } catch { finish(); return; }
+      killer.once('error', finish);
+      killer.once('close', finish);
+      timer = setTimeout(finish, 5000);
+    } else {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch {} }
+      finish();
+    }
+  });
+}
+
+function runGitProcess(cwd, args, env, options) {
+  return new Promise((resolve, reject) => {
+    const signal = options.signal;
+    if (signal && signal.aborted) {
+      reject(new GitrailError('操作已取消。', { status: 499, code: 'GIT_CANCELLED' }));
+      return;
+    }
+    let child;
+    try {
+      child = spawn('git', [...BASE_ARGS, ...args], {
+        cwd,
+        env,
+        windowsHide: true,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      if (error && error.code === 'ENOENT') reject(new GitrailError('未找到 Git，请确认已安装并加入 PATH。', { status: 500, code: 'GIT_NOT_FOUND' }));
+      else reject(error);
+      return;
+    }
+    const maxBuffer = options.maxBuffer ?? 64 * 1024 * 1024;
+    const timeoutMs = options.timeout ?? 30000;
+    let stdout = '';
+    let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let settled = false;
+    let timedOut = false;
+    let cancelled = false;
+    let overflow = false;
+    let timer = null;
+    let killPromise = null;
+    const startKill = () => {
+      if (!killPromise) killPromise = killProcessTree(child);
+      return killPromise;
+    };
+    const onAbort = () => { cancelled = true; void startKill(); };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    timer = setTimeout(() => { timedOut = true; void startKill(); }, timeoutMs);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk;
+      stdoutBytes += Buffer.byteLength(chunk);
+      if (stdoutBytes + stderrBytes > maxBuffer) { overflow = true; void startKill(); }
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk;
+      stderrBytes += Buffer.byteLength(chunk);
+      if (stdoutBytes + stderrBytes > maxBuffer) { overflow = true; void startKill(); }
+    });
+    const settle = (value) => { if (settled) return; settled = true; cleanup(); resolve(value); };
+    child.once('error', (error) => {
+      if (settled) return;
+      if (error && error.code === 'ENOENT') { settled = true; cleanup(); reject(new GitrailError('未找到 Git，请确认已安装并加入 PATH。', { status: 500, code: 'GIT_NOT_FOUND' })); return; }
+      settle({ ok: false, code: 1, stdout, stderr, timedOut, cancelled, overflow, output: [stdout, stderr].filter(Boolean).join('\n').trim() });
+    });
+    child.once('close', (code) => {
+      if (settled) return;
+      if (cancelled || (signal && signal.aborted)) {
+        settled = true; cleanup();
+        reject(new GitrailError('操作已取消。', { status: 499, code: 'GIT_CANCELLED' }));
+        return;
+      }
+      const output = [stdout, stderr].filter(Boolean).join('\n').trim();
+      settle({
+        ok: !timedOut && !overflow && code === 0,
+        code: timedOut ? 124 : (typeof code === 'number' ? code : 1),
+        stdout, stderr, timedOut, overflow,
+        output,
+      });
+    });
+  });
+}
+
 export async function runGit(cwd, args, options = {}) {
   const bridgeDir = process.env.GITRAIL_GIT_BRIDGE_DIR;
   if (bridgeDir) return runGitViaBridge(cwd, args, options, bridgeDir);
@@ -136,32 +253,7 @@ export async function runGit(cwd, args, options = {}) {
     GCM_INTERACTIVE: 'never',
     ...(options.env ?? {}),
   };
-  try {
-    const { stdout, stderr } = await execFileAsync('git', [...BASE_ARGS, ...args], {
-      cwd,
-      env,
-      encoding: 'utf8',
-      windowsHide: true,
-      timeout: options.timeout ?? 30000,
-      maxBuffer: options.maxBuffer ?? 64 * 1024 * 1024,
-    });
-    return { ok: true, code: 0, stdout, stderr, output: [stdout, stderr].filter(Boolean).join('\n').trim() };
-  } catch (error) {
-    if (error && error.code === 'ENOENT') {
-      throw new GitrailError('未找到 Git，请确认已安装并加入 PATH。', { status: 500, code: 'GIT_NOT_FOUND' });
-    }
-    const stdout = typeof error?.stdout === 'string' ? error.stdout : String(error?.stdout ?? '');
-    const stderr = typeof error?.stderr === 'string' ? error.stderr : String(error?.stderr ?? '');
-    const timedOut = Boolean(error?.killed || error?.signal === 'SIGTERM');
-    return {
-      ok: false,
-      code: typeof error?.code === 'number' ? error.code : (timedOut ? 124 : 1),
-      stdout,
-      stderr,
-      timedOut,
-      output: [stdout, stderr].filter(Boolean).join('\n').trim(),
-    };
-  }
+  return runGitProcess(cwd, args, env, options);
 }
 
 export async function gitOrThrow(cwd, args, options = {}) {
@@ -310,6 +402,85 @@ async function probeRepoWritable(repo) {
   }
 }
 
+function capability(enabled, reason = null) {
+  return { enabled: Boolean(enabled), reason: enabled ? null : reason };
+}
+
+/**
+ * Unified action availability model. The server is the single source of truth
+ * for whether a repo-level action can possibly succeed in the current state,
+ * and why it is blocked. UI buttons consume these flags instead of re-deriving
+ * ad-hoc preconditions (which previously left guaranteed-failure buttons live).
+ */
+export function computeRepoCapabilities(input) {
+  const readOnlyReason = input.writable === false ? '当前仓库为只读，无法执行写操作。' : null;
+  const operationReason = input.operation
+    ? '当前有未完成的' + String(input.operation.label || '操作').replace('进行中', '') + '，请先继续或中止它。'
+    : null;
+  const noCommitsReason = input.empty ? '仓库还没有提交，请先创建第一个版本。' : null;
+  const userReason = (!input.user?.name || !input.user?.email)
+    ? '尚未设置 Git 用户名或邮箱，请先运行 git config 完成身份配置。'
+    : null;
+  const conflictReason = input.counts.conflicted > 0 ? '还有未解决的冲突，请先解决并暂存。' : null;
+  const noStagedReason = input.counts.staged === 0 ? '暂存区为空，请先暂存要提交的更改。' : null;
+  const noRemoteReason = input.remoteCount > 0 ? null : '尚未配置远程仓库。';
+  const noChangeReason = input.counts.changed === 0 ? '当前没有可储藏的更改。' : null;
+  const upstreamMissingReason = !input.upstream ? '当前分支尚未关联上游分支。' : null;
+  const upstreamGoneReason = input.upstreamGone ? '上游分支已不存在，请到远程页重新设置。' : null;
+  const divergedReason = input.ahead > 0 && input.behind > 0 ? '本地分支与远程分支已分叉，请先手动整合后再快进拉取。' : null;
+
+  let pushReason = null;
+  if (readOnlyReason) pushReason = readOnlyReason;
+  else if (!input.branch) pushReason = '当前处于分离 HEAD 状态，请先切换到分支后再推送。';
+  else if (input.empty) pushReason = '仓库还没有提交，请先创建第一个版本。';
+  else if (!input.remoteCount) pushReason = noRemoteReason;
+  else if (input.upstream) {
+    if (input.upstreamGone) pushReason = upstreamGoneReason;
+    else if (input.behind > 0) pushReason = '先获取并拉取远程更新，再推送你的提交。';
+  } else if (input.remoteCount > 1 && !input.hasOrigin) {
+    pushReason = '有多个远程仓库，请到远程页选择推送目标。';
+  }
+
+  let pullReason = readOnlyReason || operationReason || noRemoteReason || upstreamMissingReason || upstreamGoneReason || divergedReason;
+  if (!pullReason && !input.branch) pullReason = '当前处于分离 HEAD 状态，无法拉取；请先切换到一个本地分支。';
+
+  let continueReason = readOnlyReason;
+  if (!continueReason && !input.operation) continueReason = '当前没有进行中的操作。';
+  else if (!continueReason && input.operation.type === 'bisect') continueReason = '暂不支持继续该类型的操作。';
+  let skipReason = readOnlyReason;
+  if (!skipReason && !input.operation) skipReason = '当前没有进行中的操作。';
+  else if (!skipReason && !['rebase', 'cherry-pick', 'revert'].includes(input.operation.type)) skipReason = '当前操作不支持跳过提交，请继续或中止。';
+  let abortReason = readOnlyReason;
+  if (!abortReason && !input.operation) abortReason = '当前没有进行中的操作。';
+  else if (!abortReason && input.operation.type === 'bisect') abortReason = '暂不支持在此中止二分查找。';
+
+  return {
+    write: capability(!readOnlyReason, readOnlyReason),
+    commit: capability(!readOnlyReason && !conflictReason && !noStagedReason && !userReason, readOnlyReason || conflictReason || noStagedReason || userReason),
+    amend: capability(!readOnlyReason && !noCommitsReason && !conflictReason && !userReason, readOnlyReason || noCommitsReason || conflictReason || userReason),
+    stash: capability(!readOnlyReason && !operationReason && !noChangeReason, readOnlyReason || operationReason || noChangeReason),
+    fetch: capability(!readOnlyReason && !noRemoteReason, readOnlyReason || noRemoteReason),
+    pull: capability(!pullReason, pullReason),
+    push: capability(!pushReason, pushReason),
+    createBranch: capability(!readOnlyReason && !noCommitsReason, readOnlyReason || noCommitsReason),
+    merge: capability(!readOnlyReason && !operationReason && !noCommitsReason, readOnlyReason || operationReason || noCommitsReason),
+    rebase: capability(!readOnlyReason && !operationReason && !noCommitsReason, readOnlyReason || operationReason || noCommitsReason),
+    cherryPick: capability(!readOnlyReason && !operationReason && !noCommitsReason, readOnlyReason || operationReason || noCommitsReason),
+    revert: capability(!readOnlyReason && !operationReason && !noCommitsReason, readOnlyReason || operationReason || noCommitsReason),
+    checkoutDetached: capability(!readOnlyReason && !operationReason && !noCommitsReason, readOnlyReason || operationReason || noCommitsReason),
+    rollback: capability(!readOnlyReason && !operationReason && !noCommitsReason, readOnlyReason || operationReason || noCommitsReason),
+    continueOperation: capability(!continueReason, continueReason),
+    skipOperation: capability(!skipReason, skipReason),
+    abortOperation: capability(!abortReason, abortReason),
+    createTag: capability(!readOnlyReason, readOnlyReason),
+    deleteTag: capability(!readOnlyReason, readOnlyReason),
+    stage: capability(!readOnlyReason, readOnlyReason),
+    unstage: capability(!readOnlyReason, readOnlyReason),
+    discard: capability(!readOnlyReason, readOnlyReason),
+    resolveConflict: capability(!readOnlyReason, readOnlyReason),
+  };
+}
+
 export async function getRepoInfo(repo) {
   const status = await getStatus(repo);
   const counts = summarizeCounts(status.files);
@@ -358,6 +529,13 @@ export async function getRepoInfo(repo) {
   const emailRes = await runGit(repo, ['config', '--get', 'user.email']);
   const operation = await getOperationState(repo);
   const writable = await probeRepoWritable(repo);
+  const user = { name: nameRes.ok ? nameRes.stdout.trim() : '', email: emailRes.ok ? emailRes.stdout.trim() : '' };
+  const remoteNames = remoteRes.ok ? remoteRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const capabilities = computeRepoCapabilities({
+    writable, empty: !headPresent, branch, detached: !branch && headPresent,
+    upstream, upstreamGone, ahead, behind, counts, user, operation, remoteCount,
+    hasOrigin: remoteNames.includes('origin'),
+  });
   return {
     path: repo,
     name: path.basename(repo),
@@ -374,8 +552,9 @@ export async function getRepoInfo(repo) {
     branchCount,
     tagCount,
     remoteCount,
-    user: { name: nameRes.ok ? nameRes.stdout.trim() : '', email: emailRes.ok ? emailRes.stdout.trim() : '' },
+    user,
     operation,
+    capabilities,
   };
 }
 
@@ -1012,8 +1191,9 @@ async function currentUpstreamTarget(repo, branch) {
   return remote && ref ? { remote, ref } : null;
 }
 
-export async function syncRemote(repo, action, remoteName = null) {
+export async function syncRemote(repo, action, remoteName = null, options = {}) {
   if (!['fetch', 'pull', 'push'].includes(action)) throw new GitrailError('未知的同步操作。', { code: 'INVALID_SYNC_ACTION' });
+  const signal = options.signal;
   const remotes = await listRemotes(repo);
   if (remotes.length === 0) throw new GitrailError('此仓库尚未配置远程仓库。', { code: 'NO_REMOTES' });
   let selectedRemote = null;
@@ -1021,13 +1201,40 @@ export async function syncRemote(repo, action, remoteName = null) {
     selectedRemote = remotes.find((remote) => remote.name === String(remoteName).trim());
     if (!selectedRemote) throw new GitrailError('找不到指定的远程仓库。', { status: 404, code: 'REMOTE_NOT_FOUND' });
   }
+  const netEnv = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
   let args;
   if (action === 'fetch') {
     args = selectedRemote ? ['fetch', '--prune', selectedRemote.name] : ['fetch', '--all', '--prune'];
   } else if (action === 'pull') {
     if (selectedRemote) throw new GitrailError('拉取只跟随当前分支的上游；请切换分支或修改上游设置。', { code: 'PULL_UPSTREAM_ONLY' });
     await assertNoOperation(repo);
-    args = ['pull', '--ff-only'];
+    // Split pull into a cancellable network fetch followed by a very short
+    // non-cancellable fast-forward. Killing git in the middle of a worktree
+    // checkout could leave half-written files, so cancellation is honoured
+    // only while the network phase is active.
+    const branchRes = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+    const branch = branchRes.ok ? branchRes.stdout.trim() : null;
+    if (!branch) throw new GitrailError('当前处于分离 HEAD 状态，无法拉取；请先切换到一个本地分支。', { code: 'DETACHED_HEAD' });
+    const upstream = await currentUpstreamTarget(repo, branch);
+    if (!upstream) throw new GitrailError('当前分支尚未关联上游分支，无法拉取。', { code: 'NO_UPSTREAM' });
+    const fetchRes = await runGit(repo, ['fetch', upstream.remote], { allowFail: true, timeout: 180000, env: netEnv, signal });
+    if (!fetchRes.ok) throw gitErrorFromResult(fetchRes);
+    if (signal?.aborted) throw new GitrailError('操作已取消。', { status: 499, code: 'GIT_CANCELLED' });
+    const countsRes = await runGit(repo, ['rev-list', '--left-right', '--count', 'HEAD...@{upstream}']);
+    if (countsRes.ok) {
+      const [ahead, behind] = countsRes.stdout.trim().split(/\s+/).map(Number);
+      if (behind === 0) {
+        return { action, remote: null, output: [cleanOutput(fetchRes), 'Already up to date.'].filter(Boolean).join('\n') };
+      }
+      if (ahead > 0) {
+        throw new GitrailError('本地分支与远程分支已分叉，请先手动整合后再同步。', { status: 409, code: 'GIT_DIVERGED' });
+      }
+    }
+    if (signal?.aborted) throw new GitrailError('操作已取消。', { status: 499, code: 'GIT_CANCELLED' });
+    // Critical local fast-forward: deliberately not abortable once it starts.
+    const mergeRes = await runGit(repo, ['merge', '--ff-only', '--no-edit', '@{upstream}'], { allowFail: true, timeout: 120000, env: netEnv });
+    if (!mergeRes.ok) throw gitErrorFromResult(mergeRes);
+    return { action, remote: null, output: [cleanOutput(fetchRes), cleanOutput(mergeRes)].filter(Boolean).join('\n') };
   } else {
     const branchRes = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
     const branch = branchRes.ok ? branchRes.stdout.trim() : null;
@@ -1047,7 +1254,7 @@ export async function syncRemote(repo, action, remoteName = null) {
       args = ['push', '--set-upstream', remote, 'HEAD:refs/heads/' + branch];
     }
   }
-  const r = await runGit(repo, args, { allowFail: true, timeout: 180000, env: { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } });
+  const r = await runGit(repo, args, { allowFail: true, timeout: 180000, env: netEnv, signal });
   if (!r.ok) throw gitErrorFromResult(r);
   return { action, remote: selectedRemote?.name || null, output: cleanOutput(r) };
 }

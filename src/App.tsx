@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gitApi } from './api';
 import { AppContext, type ConfirmOptions, type ModalSpec } from './context/AppContext';
-import type { Bootstrap, PageId, RepoInfo, RollbackReceipt, ToastItem, ToastTone } from './types';
+import type { Bootstrap, PageId, RepoInfo, RollbackReceipt, TaskSnapshot, ToastItem, ToastTone } from './types';
+import { pollTask, taskFailureMessage } from './lib/tasks';
 import { LogoMark, Wordmark } from './components/Logo';
 import { Sidebar } from './components/Sidebar';
 import { Topbar } from './components/Topbar';
+import { TaskBanner } from './components/TaskBanner';
 import { OperationBanner } from './components/OperationBanner';
 import { ReadOnlyBanner } from './components/ReadOnlyBanner';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -62,6 +64,8 @@ export default function App() {
   const [landingNotice, setLandingNotice] = useState<string | null>(null);
   const [serviceOnline, setServiceOnline] = useState(true);
   const [syncing, setSyncing] = useState<string | null>(null);
+  const [syncTask, setSyncTask] = useState<TaskSnapshot | null>(null);
+  const syncBusyRef = useRef(false);
   const [rollbackReceipt, setRollbackReceipt] = useState<RollbackReceipt | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
@@ -194,15 +198,69 @@ export default function App() {
   }, [toast]);
   const runSync = useCallback(async (action: 'fetch' | 'pull' | 'push', remoteName?: string) => {
     const currentPath = repo?.path;
-    if (!currentPath) return;
+    if (!currentPath || syncBusyRef.current) return;
+    syncBusyRef.current = true;
     setSyncing(action);
     try {
-      await gitApi.sync(currentPath, action, remoteName);
-      toast(action === 'fetch' ? (remoteName ? remoteName + ' 的远程引用已更新' : '远程引用已更新') : action === 'pull' ? '已拉取远程更新' : (remoteName ? '当前分支已推送到 ' + remoteName : '当前分支已推送到远程'), 'success');
+      const started = await gitApi.startSync(currentPath, action, remoteName);
+      setSyncTask(started.task);
+      const finished = await pollTask(started.taskId, started.task, (next) => setSyncTask(next));
+      if (finished.status === 'succeeded') {
+        toast(action === 'fetch' ? (remoteName ? remoteName + ' 的远程引用已更新' : '远程引用已更新') : action === 'pull' ? '已拉取远程更新' : (remoteName ? '当前分支已推送到 ' + remoteName : '当前分支已推送到远程'), 'success');
+      } else if (finished.status === 'cancelled') {
+        toast('已取消' + (action === 'fetch' ? '获取' : action === 'pull' ? '拉取' : '推送') + '，仓库未留下锁或半成品。', 'info');
+      } else {
+        toast(taskFailureMessage(finished), 'error');
+      }
     } catch (caught) { toast(caught instanceof Error ? caught.message : '同步失败', 'error'); }
-    finally { setSyncing(null); }
+    finally { syncBusyRef.current = false; setSyncing(null); setSyncTask(null); }
     await refresh();
   }, [repo?.path, refresh, toast]);
+  const cancelSync = useCallback(async () => {
+    const current = syncTask;
+    if (!current || current.status !== 'running') return;
+    try {
+      const result = await gitApi.cancelTask(current.id);
+      setSyncTask(result.task);
+    } catch (caught) { toast(caught instanceof Error ? caught.message : '取消任务失败', 'error'); }
+  }, [syncTask, toast]);
+  // Auto-refresh: in browsers, EventSource receives debounced repository-change
+  // events from the server watcher. The timer here coalesces bursts (for
+  // example an editor atomic save or a git checkout writing many files) into
+  // a single refresh call. The guard keeps happy-dom / older browsers working.
+  useEffect(() => {
+    if (!repo?.path) return;
+    const Ctor = (globalThis as { EventSource?: typeof EventSource }).EventSource
+      ?? (window as unknown as { EventSource?: typeof EventSource }).EventSource;
+    if (typeof Ctor !== 'function') return;
+    let timer: number | null = null;
+    let seenReady = false;
+    let disposed = false;
+    let source: EventSource | null = null;
+    const scheduleRefresh = () => {
+      if (disposed) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (!disposed) void refresh();
+      }, 300);
+    };
+    const onReady = () => {
+      // Reconnecting after an error may have missed changes: refresh once then.
+      if (seenReady) scheduleRefresh();
+      else seenReady = true;
+    };
+    try {
+      source = new Ctor('/api/events?path=' + encodeURIComponent(repo.path));
+      source.addEventListener('repo-changed', scheduleRefresh);
+      source.addEventListener('ready', onReady);
+    } catch { source = null; }
+    return () => {
+      disposed = true;
+      if (timer !== null) window.clearTimeout(timer);
+      if (source) { try { source.close(); } catch {} }
+    };
+  }, [repo?.path, refresh]);
   const handleToastDismiss = useCallback((id: number) => setToasts((current) => current.filter((item) => item.id !== id)), []);
   if (booting) {
     return <div className="splash" role="status" aria-label="正在启动 Gitrail"><div className="splash__mark"><LogoMark size={48} /></div><span className="splash__word"><Wordmark /></span><p>正在展开版本航线…</p><span className="splash__bar"><i /></span></div>;
@@ -213,7 +271,7 @@ export default function App() {
   }
   const value = {
     repo, version, refresh, navigate, viewCommit, focusCommit, clearFocusCommit, toast, openModal, closeModal, confirm,
-    theme: themeState, setTheme: changeTheme, sidebarOpen, setSidebarOpen, openPalette, runSync, syncing,
+    theme: themeState, setTheme: changeTheme, sidebarOpen, setSidebarOpen, openPalette, runSync, syncing, syncTask, cancelSync,
     recents: bootstrapInfo?.recents ?? [], switchRepo, openLanding, rollbackReceipt, setRollbackReceipt,
   };
   let page;
@@ -235,6 +293,7 @@ export default function App() {
         <main id="main-content" className="app-main" tabIndex={-1} inert={sidebarOpen ? true : undefined}>
           <Topbar />
           <div className="app-content">
+            <TaskBanner />
             <ReadOnlyBanner />
             <OperationBanner />
             <RollbackBanner />

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { AlertTriangle, ArrowRight, GitCommitHorizontal, Play, X } from 'lucide-react';
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
+import { capabilityOf } from '../lib/capabilities';
 
 const COMPLETE_LABEL: Record<string, string> = { merge: '合并已提交', rebase: '变基已完成', 'cherry-pick': '拣选已完成', revert: '还原已完成' };
 
@@ -9,6 +10,11 @@ export function OperationBanner() {
   const { repo, navigate, confirm, toast, refresh, openModal } = useApp();
   const [busy, setBusy] = useState(false);
   const state = repo.operation;
+  const writeCap = capabilityOf(repo, 'write');
+  const continueCap = capabilityOf(repo, 'continueOperation');
+  const skipCap = capabilityOf(repo, 'skipOperation');
+  const abortCap = capabilityOf(repo, 'abortOperation');
+  const createBranchCap = capabilityOf(repo, 'createBranch');
   if (!state) {
     if (repo.detached && repo.head) {
       return (
@@ -19,7 +25,7 @@ export function OperationBanner() {
             <span>当前签出的是提交 <code>{repo.head.short}</code>，不在任何分支上。所做的提交需要分支来记住。</span>
           </div>
           <div className="op-banner__actions">
-            <button type="button" className="btn btn--small btn--primary" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前提交 ' + repo.head?.short, initialName: '' })}>在此新建分支</button>
+            <button type="button" className="btn btn--small btn--primary" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前提交 ' + repo.head?.short, initialName: '' })} disabled={!createBranchCap.enabled} title={createBranchCap.reason || '在此新建分支'}>在此新建分支</button>
           </div>
         </div>
       );
@@ -85,10 +91,10 @@ export function OperationBanner() {
         {conflicts > 0 ? (
           <button type="button" className="btn btn--small btn--primary" onClick={() => navigate('changes')}>解决冲突 <ArrowRight size={14} /></button>
         ) : canContinue ? (
-          <button type="button" className="btn btn--small btn--primary" onClick={() => { void handleContinue(); }} disabled={busy}>{busy ? '处理中…' : '继续' + label} <Play size={13} /></button>
+          <button type="button" className="btn btn--small btn--primary" onClick={() => { void handleContinue(); }} disabled={busy || !continueCap.enabled} title={continueCap.reason || '继续' + label}>{busy ? '处理中…' : '继续' + label} <Play size={13} /></button>
         ) : null}
-        {conflicts === 0 && canSkip ? <button type="button" className="btn btn--small btn--ghost" onClick={handleSkip} disabled={busy}>跳过此提交</button> : null}
-        <button type="button" className="btn btn--small btn--ghost" onClick={handleAbort} disabled={busy}>中止</button>
+        {conflicts === 0 && canSkip ? <button type="button" className="btn btn--small btn--ghost" onClick={handleSkip} disabled={busy || !skipCap.enabled} title={skipCap.reason || '跳过此提交'}>跳过此提交</button> : null}
+        <button type="button" className="btn btn--small btn--ghost" onClick={handleAbort} disabled={busy || !abortCap.enabled} title={abortCap.reason || '中止当前操作'}>中止</button>
       </div>
     </div>
   );

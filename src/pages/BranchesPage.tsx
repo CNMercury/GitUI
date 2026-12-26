@@ -7,6 +7,7 @@ import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type { BranchesResponse, BranchInfo, RemoteBranch } from '../types';
 import { avatarTone, cn, relativeTime } from '../lib/format';
+import { capabilityOf } from '../lib/capabilities';
 import { Dropdown, type MenuItem } from '../components/Dropdown';
 import { PageHeader } from '../components/PageHeader';
 
@@ -23,6 +24,9 @@ export function BranchesPage() {
   const [tick, setTick] = useState(0);
   const [pending, setPending] = useState<string | null>(null);
   const currentName = repo.detached ? 'HEAD' : (repo.branch || 'main');
+  const writeCap = capabilityOf(repo, 'write');
+  const createBranchCap = capabilityOf(repo, 'createBranch');
+  const mergeCap = capabilityOf(repo, 'merge');
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -64,11 +68,13 @@ export function BranchesPage() {
     });
   }
   function branchMenu(branch: BranchInfo): MenuItem[] {
+    const noWrite = !writeCap.enabled;
+    const blockedNote = writeCap.reason || '当前状态下不可用';
     return [
-      { label: '将 ' + currentName + ' 变基到此分支', description: '重放当前分支独有的提交', icon: Route, disabled: Boolean(repo.operation), onClick: () => rebaseOnto(branch) },
+      { label: '将 ' + currentName + ' 变基到此分支', description: branch.current ? '当前分支不能变基到自身' : noWrite ? blockedNote : '重放当前分支独有的提交', icon: Route, disabled: Boolean(repo.operation) || branch.current || noWrite, onClick: () => rebaseOnto(branch) },
       { label: '在时间线查看最新提交', description: branch.hash.slice(0, 7) + ' · ' + branch.subject, icon: GitBranch, onClick: () => viewCommit(branch.hash) },
-      { label: '重命名分支', description: '修改本地分支名称', icon: Pencil, onClick: () => openModal({ type: 'rename-branch', oldName: branch.name }) },
-      { label: '删除分支', description: branch.merged ? '已合并，可以安全删除' : '仍有未合并的提交', icon: Trash2, danger: true, separatorBefore: true, onClick: () => remove(branch) },
+      { label: '重命名分支', description: noWrite ? blockedNote : '修改本地分支名称', icon: Pencil, disabled: noWrite, onClick: () => openModal({ type: 'rename-branch', oldName: branch.name }) },
+      { label: '删除分支', description: branch.current ? '当前所在分支不能删除，请先切换到其他分支' : noWrite ? blockedNote : branch.merged ? '已合并，可以安全删除' : '仍有未合并的提交', icon: Trash2, danger: true, separatorBefore: true, disabled: branch.current || noWrite, onClick: () => remove(branch) },
     ];
   }
   function trackRemote(branch: RemoteBranch) {
@@ -91,7 +97,7 @@ export function BranchesPage() {
         description="每条分叉都有来处。创建、切换、合并或变基，所有分支状态一目了然。"
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><Plus size={15} />新建分支</button>
+          <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={!createBranchCap.enabled} title={createBranchCap.reason || '新建分支'}><Plus size={15} />新建分支</button>
         </>}
       />
       {loading && !data ? <BranchesSkeleton /> : error ? (
@@ -120,9 +126,9 @@ export function BranchesPage() {
                     </div>
                     <footer className="branch-card__actions">
                       {branch.current ? (<span className="branch-card__current-note">HEAD 正在这里</span>) : (
-                        <button type="button" className="btn btn--secondary btn--small" onClick={() => { void switchTo(branch.name); }} disabled={pending !== null}>{pending === 'switch:' + branch.name ? <LoaderCircle size={14} className="spin" /> : <ArrowLeftRight size={14} />}切换</button>
+                        <button type="button" className="btn btn--secondary btn--small" onClick={() => { void switchTo(branch.name); }} disabled={pending !== null || !writeCap.enabled} title={writeCap.reason || '切换到 ' + branch.name}>{pending === 'switch:' + branch.name ? <LoaderCircle size={14} className="spin" /> : <ArrowLeftRight size={14} />}切换</button>
                       )}
-                      {!branch.current ? <button type="button" className="btn btn--secondary btn--small" onClick={() => merge(branch)} disabled={pending !== null || Boolean(repo.operation)}><GitMerge size={14} />合并到 {currentName}</button> : null}
+                      {!branch.current ? <button type="button" className="btn btn--secondary btn--small" onClick={() => merge(branch)} disabled={pending !== null || !mergeCap.enabled} title={mergeCap.reason || '合并到 ' + currentName}><GitMerge size={14} />合并到 {currentName}</button> : null}
                       <Dropdown label={'分支 ' + branch.name + ' 的更多操作'} className="icon-btn icon-btn--bordered" trigger={<MoreHorizontal size={18} />} items={branchMenu(branch)} />
                     </footer>
                   </article>
@@ -140,7 +146,7 @@ export function BranchesPage() {
                     <div className="remote-branch" key={branch.name}>
                       <span className="remote-branch__icon"><Cloud size={17} /></span>
                       <div className="remote-branch__copy"><strong>{branch.name}</strong><span>{branch.subject}</span><small>{branch.author} · {relativeTime(branch.date)} · <code>{branch.hash.slice(0, 7)}</code></small></div>
-                      <button type="button" className="btn btn--secondary btn--small" onClick={() => trackRemote(branch)} disabled={localExists || pending !== null} title={localExists ? '本地已存在同名分支' : '创建本地分支并跟踪'}>{localExists ? '已有本地分支' : '创建本地分支'}</button>
+                      <button type="button" className="btn btn--secondary btn--small" onClick={() => trackRemote(branch)} disabled={localExists || pending !== null || !writeCap.enabled} title={localExists ? '本地已存在同名分支' : writeCap.reason || '创建本地分支并跟踪'}>{localExists ? '已有本地分支' : '创建本地分支'}</button>
                     </div>
                   );
                 })}

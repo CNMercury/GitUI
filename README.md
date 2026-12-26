@@ -207,7 +207,9 @@ dist/                   已构建前端（npm start 直接读取）
 
 均为同源 `/api` JSON 接口，错误统一返回 `{ error, code, detail }`。
 
-- 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；
+- 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；`GET /api/repo` 同时返回 `capabilities`（统一的按钮可用性模型：每个动作是否可用及不可用原因）；
+- 异步任务：`POST /api/sync` 与 `POST /api/repos/clone` 返回 `202 { taskId, task }`；`GET /api/tasks/:id` 查询结果，`POST /api/tasks/:id/cancel` 取消并等待子进程树与锁清理完成；`GET /api/tasks?path=…` 列出最近任务。任务状态为 `running | succeeded | failed | cancelled`；
+- 自动刷新：`GET /api/events?path=…` 是 SSE 流，文件监听经 250ms 防抖后推送 `repo-changed` 事件，前端再以 300ms 防抖合并刷新；
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）。
@@ -218,6 +220,8 @@ dist/                   已构建前端（npm start 直接读取）
 
 ```bash
 npm test                    # 后端：读取、暂存/提交/丢弃、回退撤销、分支/合并冲突/变基、标签/储藏、远程/初始化/克隆 + GitHub 适配层（含 Releases / 产物上传 / 推送 / 发布 / OAuth 设备码）
+npm run test:w6            # W6：能力模型、文件监听防抖、任务 ID/取消、子进程树/锁/半成品清理、SSE
+# 先启动服务后：UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:w6   # W6 自动刷新、分叉拉取禁用、任务条取消
 npm run test:ui             # 界面只读流程（42 项）：时间线、键盘导航、图、筛选、详情、总览、变更、分支、标签、储藏、远程、reflog、命令面板、主题
 npm run test:ui:history     # 长历史定位（6 项）：从标签定位第 100 条之后的提交，自动分页直到命中
 npm run test:ui:mutate      # 界面写入流程（19 项）：撤销回退、新建分支、逐文件暂存、提交（在 .ui-sandbox 副本中）

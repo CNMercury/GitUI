@@ -12,13 +12,15 @@
     "demo": "node scripts/seed-demo.mjs",
     "build:exe": "node scripts/build-exe.mjs",
     "test": "node scripts/test-backend.mjs && node scripts/test-github.mjs",
+    "test:w6": "node scripts/test-w6.mjs",
     "test:ui": "node scripts/ui-dom-flow.mjs",
     "test:ui:history": "node scripts/ui-dom-long-history.mjs",
     "test:ui:mutate": "node scripts/ui-dom-mutate.mjs",
     "test:ui:conflict": "node scripts/ui-dom-conflict.mjs",
     "test:ui:landing": "node scripts/ui-dom-landing.mjs",
     "test:ui:readonly": "node scripts/ui-dom-readonly.mjs",
-    "test:ui:github": "node scripts/ui-dom-github.mjs"
+    "test:ui:github": "node scripts/ui-dom-github.mjs",
+    "test:ui:w6": "node scripts/ui-dom-w6.mjs"
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "^5.2.6",

@@ -4,7 +4,8 @@ import {
   GitCommitHorizontal, LoaderCircle, Moon, Plus, ShieldCheck, Sparkles, Sun, Tag,
 } from 'lucide-react';
 import { gitApi } from '../api';
-import type { Bootstrap, RecentRepo, RepoInfo } from '../types';
+import type { Bootstrap, RecentRepo, RepoInfo, TaskSnapshot } from '../types';
+import { pollTask } from '../lib/tasks';
 import { cn, relativeTime } from '../lib/format';
 import { LogoMark, Wordmark } from '../components/Logo';
 
@@ -59,6 +60,7 @@ export function LandingPage({
   const [newBranch, setNewBranch] = useState('main');
   const [cloneUrl, setCloneUrl] = useState('');
   const [clonePath, setClonePath] = useState('');
+  const [cloneTask, setCloneTask] = useState<TaskSnapshot | null>(null);
   function changeTab(next: LandingTab) { setTab(next); setNotice(null); }
   function handleTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, current: LandingTab) {
     const currentIndex = LANDING_TABS.indexOf(current);
@@ -95,10 +97,29 @@ export function LandingPage({
   async function submitClone(event: FormEvent) {
     event.preventDefault();
     if (!cloneUrl.trim() || !clonePath.trim()) { setNotice('请填写远程地址和本地目录路径。'); return; }
-    setBusy('clone'); setNotice(null);
-    try { const result = await gitApi.cloneRepo(cloneUrl.trim(), clonePath.trim()); onOpened(result.repo); }
-    catch (caught) { setNotice(caught instanceof Error ? caught.message : '克隆仓库失败'); }
-    finally { setBusy(null); }
+    setBusy('clone'); setNotice(null); setCloneTask(null);
+    try {
+      const started = await gitApi.cloneRepo(cloneUrl.trim(), clonePath.trim());
+      setCloneTask(started.task);
+      const task = await pollTask(started.taskId, started.task, (next) => setCloneTask(next));
+      if (task.status === 'succeeded') {
+        const repo = task.result?.repo as RepoInfo | undefined;
+        if (!repo) throw new Error('克隆完成，但没有读取到仓库信息。');
+        onOpened(repo);
+      } else if (task.status === 'cancelled') {
+        setNotice('已取消克隆，未完成的目录已清理。');
+      } else {
+        setNotice(task.error?.message || '克隆仓库失败');
+      }
+    } catch (caught) { setNotice(caught instanceof Error ? caught.message : '克隆仓库失败'); }
+    finally { setBusy(null); setCloneTask(null); }
+  }
+  async function cancelClone() {
+    if (!cloneTask || cloneTask.status !== 'running') return;
+    try {
+      const result = await gitApi.cancelTask(cloneTask.id);
+      setCloneTask(result.task);
+    } catch (caught) { setNotice(caught instanceof Error ? caught.message : '取消克隆失败'); }
   }
   async function loadDemo() {
     setBusy('demo'); setNotice(null);
@@ -151,6 +172,13 @@ export function LandingPage({
               <form className="landing-form" onSubmit={(event) => { void submitClone(event); }}>
                 <div className="field"><label htmlFor="landing-clone-url">远程仓库地址</label><div className="input-with-icon"><CloudDownload size={17} aria-hidden="true" /><input id="landing-clone-url" autoFocus value={cloneUrl} onChange={(event) => { setCloneUrl(event.target.value); setNotice(null); }} placeholder="https://github.com/you/project.git" autoComplete="off" disabled={busyAny} /></div><small>可直接粘贴 GitHub 仓库地址（HTTPS / SSH），也支持其他 Git 远程。公开仓库无需登录即可克隆。</small></div>
                 <div className="field"><label htmlFor="landing-clone-path">克隆到本地路径</label><div className="input-with-icon"><FolderGit2 size={17} aria-hidden="true" /><input id="landing-clone-path" value={clonePath} onChange={(event) => { setClonePath(event.target.value); setNotice(null); }} placeholder="例如 C:\Projects\project" autoComplete="off" disabled={busyAny} /></div><small>目标目录需要不存在或为空。克隆期间请不要关闭窗口。</small></div>
+                {busy === 'clone' && cloneTask ? (
+                  <div className="landing-task" role="status" aria-live="polite">
+                    <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                    <span className="landing-task__copy"><strong>{cloneTask.cancelRequested ? '正在取消并清理…' : (cloneTask.progress || '正在克隆并读取仓库…')}</strong><small>任务 {cloneTask.id.slice(-8)} · 可安全取消</small></span>
+                    <button type="button" className="btn btn--secondary btn--small" onClick={() => { void cancelClone(); }} disabled={cloneTask.cancelRequested}>{cloneTask.cancelRequested ? '正在取消…' : '取消克隆'}</button>
+                  </div>
+                ) : null}
                 <button type="submit" className="btn btn--primary landing-submit" disabled={busyAny}>{busy === 'clone' ? <LoaderCircle size={16} className="spin" /> : <CloudDownload size={16} />}{busy === 'clone' ? '正在克隆并读取仓库…' : '克隆并打开'} <ArrowRight size={15} /></button>
               </form>
             ) : null}
