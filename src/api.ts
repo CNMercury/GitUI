@@ -47,6 +47,30 @@ async function ensureSessionToken(): Promise<string | null> {
   return sessionTokenRequest;
 }
 
+export async function authedFetch(url: string, init?: RequestInit): Promise<Response> {
+  const method = (init?.method || 'GET').toUpperCase();
+  const mutating = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const headers = new Headers(init?.headers);
+    if (mutating) {
+      const token = await ensureSessionToken();
+      if (token) headers.set('X-Gitrail-Token', token);
+    }
+    let response: Response;
+    try {
+      response = await fetch(url, { ...init, headers });
+    } catch {
+      throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
+    }
+    if (mutating && attempt === 0 && response.status === 403) {
+      const data = await response.clone().json().catch(() => ({})) as { code?: string };
+      if (data.code === 'SESSION_TOKEN_INVALID') { sessionToken = null; continue; }
+    }
+    return response;
+  }
+  throw new ApiError('操作失败，请稍后重试。', 403, 'SESSION_TOKEN_INVALID', null);
+}
+
 function toQuery(params: Record<string, string | number | boolean | undefined | null>) {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {

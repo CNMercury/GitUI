@@ -1,4 +1,4 @@
-import { ApiError } from '../api';
+import { ApiError, authedFetch } from '../api';
 
 // W3-specific API contract. Kept outside the shared src/api.ts and src/types.ts
 // on purpose: the integrator wires the three new routes in server/index.mjs.
@@ -114,11 +114,7 @@ async function readJson<T>(response: Response): Promise<T> {
 }
 
 async function send(url: string, init?: RequestInit): Promise<Response> {
-  try {
-    return await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
-  } catch {
-    throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
-  }
+  return authedFetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } });
 }
 
 export async function applyPatchSelection(repoPath: string, input: ApplyPatchInput): Promise<ApplyPatchResult> {
