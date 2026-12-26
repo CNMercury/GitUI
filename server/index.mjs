@@ -20,6 +20,7 @@ import {
   searchRepository, getFileHistory, getBlame,
 } from './git.mjs';
 import { registerPatchRoutes } from './patch-ops.mjs';
+import { registerRecoveryRoutes, restoreRollback } from './recovery.mjs';
 
 const github = createGitHubService();
 const oauthStateReady = (async () => {
@@ -304,7 +305,7 @@ app.post('/api/rollback', wrap(async (req, res) => {
 }));
 
 app.post('/api/rollback/undo', wrap(async (req, res) => {
-  const result = await mutate(req, (root) => undoRollback(root, {
+  const result = await mutate(req, (root) => restoreRollback(root, {
     backupRef: req.body?.backupRef, expectedHead: req.body?.expectedHead, previousBranch: req.body?.previousBranch,
     mode: req.body?.mode, indexTree: req.body?.indexTree, autoStash: req.body?.autoStash, autoStashRef: req.body?.autoStashRef,
   }));
@@ -483,6 +484,8 @@ app.post('/api/stashes/action', wrap(async (req, res) => {
   const result = await mutate(req, (root) => stashAction(root, req.body?.ref, req.body?.action));
   res.json({ ok: true, ...result });
 }));
+
+registerRecoveryRoutes(app, { wrap, rootOf, mutate });
 
 app.post('/api/repos/forget', wrap(async (req, res) => {
   const recents = await forgetRepo(String(req.body?.path || ''));

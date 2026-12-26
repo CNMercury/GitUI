@@ -1,4 +1,4 @@
-export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'remotes' | 'github' | 'reflog';
+export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'recovery' | 'remotes' | 'github' | 'reflog';
 
 export interface OperationState {
   type: 'rebase' | 'merge' | 'cherry-pick' | 'revert' | 'bisect' | string;
@@ -424,10 +424,14 @@ export interface RollbackReceipt {
   mode: 'soft' | 'mixed' | 'hard';
   previousBranch: string | null;
   oldIndexTree?: string | null;
+  newIndexTree?: string | null;
   autoStash: boolean;
   autoStashRef?: string | null;
   stashMessage: string | null;
   at: string;
+  /** False when the rollback succeeded but its server-side recovery metadata could not be saved. */
+  metadataPersisted?: boolean;
+  metadataWarning?: string | null;
 }
 
 export interface CommitTarget { hash: string; short: string; subject: string; date?: string; }
