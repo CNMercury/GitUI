@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getGitIdentity, saveGitIdentity, validateGitIdentity } from '../server/settings.mjs';
 import { buildDirectoryDialogScript, pickDirectory } from '../server/directory-picker.mjs';
+import { initRepository, isValidInitialBranchName } from '../server/repos.mjs';
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'gitrail-w7-settings-'));
+// The negative fixture is sandbox itself. Stop Git discovery at the temp parent so a
+// TMPDIR inside the checkout cannot turn that fixture into an outer worktree/repository.
+const previousCeiling = process.env.GIT_CEILING_DIRECTORIES;
+process.env.GIT_CEILING_DIRECTORIES = path.dirname(sandbox);
 const emptyGlobal = path.join(sandbox, 'empty.gitconfig');
 fs.writeFileSync(emptyGlobal, '');
 process.env.GIT_CONFIG_GLOBAL = emptyGlobal;
@@ -19,6 +24,8 @@ function ok(value, message) { assert.ok(value, message); checks += 1; }
 function equal(actual, expected, message) { assert.equal(actual, expected, message); checks += 1; }
 
 try {
+  const isolationProbe = spawnSync('git', ['-C', sandbox, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', env: process.env, windowsHide: true });
+  equal(isolationProbe.status === 0, false, 'sandbox is not resolved to an enclosing Git repository');
   const initial = await getGitIdentity(repo);
   equal(initial.user.name, '', 'new repo has no identity name');
   equal(initial.user.email, '', 'new repo has no identity email');
@@ -43,7 +50,18 @@ try {
     const parsed = execFileSync('powershell.exe', ['-NoProfile', '-Command', parser], { encoding: 'utf8', env: { ...process.env, W7_PS_SCRIPT_PATH: psFile }, windowsHide: true }).trim();
     equal(parsed, 'PARSE_OK', 'Windows 原生目录窗口脚本可被 PowerShell 解析');
   }
+  for (const valid of ['main', 'feature/search', 'dotted.name', 'a./b']) {
+    equal(isValidInitialBranchName(valid), true, 'valid initial branch: ' + valid);
+  }
+  for (const invalid of ['.hidden', 'a/.hidden', 'foo.lock', 'a/b.lock/c', 'a//b', '/abs', 'a/', 'HEAD', 'a..b', 'a/lock.', '-dash']) {
+    equal(isValidInitialBranchName(invalid), false, 'invalid initial branch: ' + invalid);
+  }
+  const badInit = path.join(sandbox, 'bad-init');
+  await assert.rejects(initRepository(badInit, { initialBranch: '.hidden' }), (error) => error.code === 'INVALID_BRANCH_NAME');
+  ok(!fs.existsSync(badInit), 'invalid initial branch is rejected before creating the target directory');
   console.log('W7_SETTINGS_OK checks=' + checks);
 } finally {
+  if (previousCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+  else process.env.GIT_CEILING_DIRECTORIES = previousCeiling;
   fs.rmSync(sandbox, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
 }

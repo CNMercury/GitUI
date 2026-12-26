@@ -7,6 +7,8 @@ import { APP_ROOT, DATA_DIR, DEMO_REPO, IS_SEA, seaModule } from './paths.mjs';
 import { APP_VERSION } from './version.mjs';
 import { loadState, rememberRepo, forgetRepo, rememberOAuthClientId } from './state.mjs';
 import { initRepository, cloneRepository } from './repos.mjs';
+import { getGitIdentity, saveGitIdentity } from './settings.mjs';
+import { pickDirectory } from './directory-picker.mjs';
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from './github.mjs';
 import {
   GitrailError, findRepoRoot, getRepoInfo, getHistory, getCommitDetail, getStatus, getDiff,
@@ -427,6 +429,22 @@ app.post('/api/stashes/action', wrap(async (req, res) => {
 app.post('/api/repos/forget', wrap(async (req, res) => {
   const recents = await forgetRepo(String(req.body?.path || ''));
   res.json({ ok: true, recents });
+}));
+
+app.get('/api/settings/identity', wrap(async (req, res) => {
+  res.json(await getGitIdentity(req.query?.path));
+}));
+
+app.post('/api/settings/identity', wrap(async (req, res) => {
+  res.json(await mutate(req, (root) => saveGitIdentity(root, { name: req.body?.name, email: req.body?.email })));
+}));
+
+app.post('/api/fs/pick-directory', wrap(async (req, res) => {
+  const initialPath = req.body?.initialPath;
+  if (initialPath !== undefined && initialPath !== null && typeof initialPath !== 'string') {
+    throw new GitrailError('初始目录参数无效。', { code: 'INVALID_INITIAL_PATH' });
+  }
+  res.json(await pickDirectory({ initialPath: typeof initialPath === 'string' ? initialPath : '' }));
 }));
 
 app.use('/api', (req, res) => res.status(404).json({ error: '接口不存在。', code: 'NOT_FOUND' }));

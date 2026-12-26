@@ -98,7 +98,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
     if (savingPreferences) return;
     const branch = draftPreferences.initialBranch.trim();
     if (!isValidInitialBranch(branch)) {
-      setBranchError('分支名需为 1–120 个字符，只可包含字母、数字、点、下划线、斜杠和连字符，不能以连字符开头或包含 “..”。');
+      setBranchError('分支名需为 1–120 个字符，只可包含字母、数字、点、下划线、斜杠和连字符；不能以连字符、点或斜杠开头，不能以点或斜杠结尾，不能包含 “..” 或连续的 “/”，任一段不能以 “.lock” 结尾，且不能为 HEAD。');
       setPreferencesFeedback({ tone: 'error', text: '请先修正初始分支名称。' });
       focusFirstInvalid(branchRef.current);
       return;

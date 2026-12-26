@@ -1,9 +1,15 @@
-/* W7：全局字号 / 密度偏好 + 设置页面。设置页通过 Sidebar 常驻入口挂载，因此无需改 main.tsx。 */
+/* W7：全局字号 / 密度偏好 + 设置页面（设置对话框 portal 到 body，需与 #root 同步缩放）。 */
 :root { --ui-font-scale: 1; }
 html[data-font-size='large'] { --ui-font-scale: 1.08; }
 html[data-font-size='xlarge'] { --ui-font-scale: 1.16; }
 @media (min-width: 600px) {
   html[data-font-size='large'] #root, html[data-font-size='xlarge'] #root { zoom: var(--ui-font-scale); width: calc(100% / var(--ui-font-scale)); min-height: calc(100vh / var(--ui-font-scale)); }
+  html[data-font-size='large'] .settings-dialog__surface,
+  html[data-font-size='xlarge'] .settings-dialog__surface {
+    zoom: var(--ui-font-scale);
+    width: min(calc(940px / var(--ui-font-scale)), calc((100vw - 32px) / var(--ui-font-scale)));
+    max-height: calc((100vh - 32px) / var(--ui-font-scale));
+  }
 }
 html[data-density='compact'] .app-content { padding-top: 18px; padding-bottom: 48px; }
 html[data-density='compact'] .topbar { height: 56px; }

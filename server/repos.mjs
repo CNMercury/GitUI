@@ -3,11 +3,22 @@ import path from 'node:path';
 import { APP_ROOT } from './paths.mjs';
 import { GitrailError, expandUserPath, findRepoRoot, gitErrorFromResult, runGit } from './git.mjs';
 
+// Keep this in sync with src/lib/preferences.ts isValidInitialBranch and Git's check-ref-format rules.
+export function isValidInitialBranchName(value) {
+  if (typeof value !== 'string') return false;
+  const branch = value.trim();
+  if (!branch || branch.length > 120 || branch === 'HEAD') return false;
+  if (!/^[A-Za-z0-9._/-]+$/.test(branch)) return false;
+  if (branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.')) return false;
+  if (branch.includes('..') || branch.includes('//')) return false;
+  return branch.split('/').every((part) => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'));
+}
+
 export async function initRepository(inputPath, options = {}) {
   const target = expandUserPath(inputPath);
   if (!target) throw new GitrailError('请输入新仓库的目录路径。', { code: 'PATH_REQUIRED' });
   const branch = typeof options.initialBranch === 'string' && options.initialBranch.trim() ? options.initialBranch.trim() : 'main';
-  if (!/^[A-Za-z0-9._/-]+$/.test(branch) || branch.startsWith('-') || branch.includes('..')) throw new GitrailError('初始分支名称不合法。', { code: 'INVALID_BRANCH_NAME' });
+  if (!isValidInitialBranchName(branch)) throw new GitrailError('初始分支名称不合法。', { code: 'INVALID_BRANCH_NAME' });
   let exists = false;
   try { const stat = await fs.stat(target); exists = true; if (!stat.isDirectory()) throw new GitrailError('目标路径已经被文件占用。', { code: 'PATH_IS_FILE' }); } catch (error) { if (error instanceof GitrailError) throw error; }
   if (exists) {

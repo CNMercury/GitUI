@@ -33,7 +33,11 @@ const DENSITIES: DensityPreference[] = ['comfortable', 'compact'];
 
 export function isValidInitialBranch(value: string): boolean {
   const branch = value.trim();
-  return branch.length > 0 && branch.length <= 120 && /^[A-Za-z0-9._/-]+$/.test(branch) && !branch.startsWith('-') && !branch.includes('..') && !branch.endsWith('/') && !branch.endsWith('.');
+  if (!branch || branch.length > 120 || branch === 'HEAD') return false;
+  if (!/^[A-Za-z0-9._/-]+$/.test(branch)) return false;
+  if (branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.')) return false;
+  if (branch.includes('..') || branch.includes('//')) return false;
+  return branch.split('/').every((part) => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'));
 }
 
 function normalizePreferences(value: unknown): UserPreferences {
@@ -63,8 +67,12 @@ export function applyPreferences(preferences: UserPreferences = readPreferences(
 
 export function writePreferences(next: UserPreferences): UserPreferences {
   const saved = normalizePreferences(next);
+  try {
+    window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify(saved));
+  } catch {
+    throw new Error('浏览器未能保存界面偏好（本地存储不可用或空间不足），本次更改未生效。请检查隐私设置后重试。');
+  }
   applyPreferences(saved);
-  try { window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify(saved)); } catch { /* 无痕模式仍可在本次会话预览 */ }
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent(PREFERENCES_EVENT, { detail: saved }));
   }

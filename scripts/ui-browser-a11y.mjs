@@ -17,7 +17,6 @@ const AXE_VERSION = '4.14.1';
 const BASELINE_ALLOWED = new Set(['timeline-1280', 'timeline-640-200pct', 'detail-open-640-200pct']);
 const BASELINE_SCOPE_NOTE = '仅记录其他工作流负责的既有规则；新出现的 axe 违规必须失败';
 const UPDATE_BASELINE = process.argv.includes('--update-baseline');
-const FORCE_MOCK_SETTINGS = process.env.A11Y_FORCE_MOCK_SETTINGS === '1';
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const axeSource = fs.readFileSync(AXE_PATH, 'utf8');
 let checks = 0;
@@ -282,6 +281,19 @@ async function enterSettings() {
   await sleep(280);
 }
 
+async function probeWiredPost(base, pathname, body, expectedCode, token) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['X-Gitrail-Token'] = token;
+  let response;
+  try { response = await fetch(base + pathname, { method: 'POST', headers, body: JSON.stringify(body) }); }
+  catch { throw new Error('W7 路由探测失败：无法连接 ' + pathname); }
+  const payload = await response.json().catch(() => ({}));
+  if (response.status === 404) throw new Error('W7 路由未接线（404）：POST ' + pathname + '；不再回退到 mock');
+  if (response.status === 403 && payload.code === 'SESSION_TOKEN_INVALID') throw new Error('W7 路由探测被会话令牌拒绝：' + pathname + '（请确认 X-Gitrail-Token 兼容）');
+  if (response.status !== 400 || payload.code !== expectedCode) throw new Error('W7 路由探测异常：POST ' + pathname + ' 返回 ' + response.status + ' ' + JSON.stringify(payload));
+  log('真实路由已接线：POST ' + pathname + ' → ' + response.status + ' ' + expectedCode);
+}
+
 async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   if (process.env.A11Y_SKIP_BUILD !== '1') buildUi();
@@ -294,20 +306,17 @@ async function main() {
     base = 'http://127.0.0.1:' + port;
     await waitForServer(base, serverRef.logs);
   }
-  let settingsReal = false;
-  if (!FORCE_MOCK_SETTINGS) {
-    try {
-      const probe = await fetch(base + '/api/settings/identity', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      const payload = await probe.json().catch(() => ({}));
-      settingsReal = !(probe.status === 404 && payload.code === 'NOT_FOUND');
-    } catch { settingsReal = false; }
-  }
-  log(settingsReal ? '检测到真实 Git 身份写入端点；目录选择窗口用可重复的浏览器桩返回夹具路径。' : '设置写入端点尚未接线，浏览器层验证设置表单；服务端模块由 test-w7-settings.mjs 覆盖。');
+  const bootstrapResponse = await fetch(base + '/api/bootstrap');
+  const bootstrapPayload = await bootstrapResponse.json().catch(() => ({}));
+  const sessionToken = typeof bootstrapPayload.sessionToken === 'string' && bootstrapPayload.sessionToken ? bootstrapPayload.sessionToken : '';
+  await probeWiredPost(base, '/api/settings/identity', {}, 'PATH_REQUIRED', sessionToken);
+  await probeWiredPost(base, '/api/fs/pick-directory', { initialPath: 123 }, 'INVALID_INITIAL_PATH', sessionToken);
+  log('W7 端点均已接线：身份保存直连真实服务；目录弹窗的浏览器响应由显式桩替代，W1 会话令牌头在浏览器层模拟校验。');
   chromeRef = await launchChrome(path.join(tempRoot, 'chrome-profile'));
   cdpRef = chromeRef.cdp;
 
   const initialStorage = "try {\n  if (!sessionStorage.getItem('w7.a11y.session')) {\n    localStorage.removeItem('gitrail.preferences'); localStorage.removeItem('gitrail.errorLog.v1'); localStorage.removeItem('gitrail.lastRepo');\n    localStorage.setItem('gitrail.theme', 'light'); sessionStorage.setItem('w7.a11y.session', '1');\n  }\n} catch {}\n";
-  const fetchShim = "(() => {\n  const originalFetch = window.fetch.bind(window);\n  const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });\n  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n  const pickPath = __PRIMARY_PATH__;\n  const settingsReal = __SETTINGS_REAL__;\n  window.fetch = async (input, init) => {\n    const requestUrl = new URL(typeof input === 'string' ? input : input.url, location.href);\n    const method = String((init && init.method) || (typeof input === 'object' && input.method) || 'GET').toUpperCase();\n    if (requestUrl.pathname === '/api/fs/pick-directory' && method === 'POST') {\n      await delay(120);\n      const picked = sessionStorage.getItem('w7.a11y.pickPath') || pickPath;\n      return json({ path: picked, cancelled: false });\n    }\n    if (requestUrl.pathname === '/api/settings/identity' && method === 'POST' && !settingsReal) {\n      const body = JSON.parse(String((init && init.body) || '{}'));\n      const name = String(body.name || '').trim(); const email = String(body.email || '').trim();\n      if (!name || !email || !email.includes('@')) return json({ error: '请输入有效的 Git 身份。', code: 'INVALID_IDENTITY' }, 400);\n      return json({ user: { name, email } });\n    }\n    if (requestUrl.pathname === '/api/repos/clone' && method === 'POST') {\n      const response = await originalFetch(input, init);\n      await delay(1200);\n      return response;\n    }\n    return originalFetch(input, init);\n  };\n})();".replace('__PRIMARY_PATH__', JSON.stringify(fixture.primary)).replace('__SETTINGS_REAL__', JSON.stringify(settingsReal));
+  const fetchShim = "(() => {\n  const originalFetch = window.fetch.bind(window);\n  const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });\n  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n  const pickPath = __PRIMARY_PATH__;\n  let expectedToken = 'w7-e2e-session-token';\n  const authorized = (init) => new Headers((init && init.headers) || {}).get('X-Gitrail-Token') === expectedToken;\n  window.fetch = async (input, init) => {\n    const requestUrl = new URL(typeof input === 'string' ? input : input.url, location.href);\n    const method = String((init && init.method) || (typeof input === 'object' && input.method) || 'GET').toUpperCase();\n    if (requestUrl.pathname === '/api/bootstrap' && method === 'GET') {\n      const response = await originalFetch(input, init);\n      if (!response.ok) return response;\n      const data = await response.json();\n      if (typeof data.sessionToken === 'string' && data.sessionToken) expectedToken = data.sessionToken;\n      else data.sessionToken = expectedToken;\n      return json(data);\n    }\n    if (requestUrl.pathname === '/api/settings/identity' && method === 'POST') {\n      if (!authorized(init)) return json({ error: '缺少或无效的本地会话令牌，请刷新 Gitrail 页面后重试。', code: 'SESSION_TOKEN_INVALID' }, 403);\n      return originalFetch(input, init);\n    }\n    if (requestUrl.pathname === '/api/fs/pick-directory' && method === 'POST') {\n      if (!authorized(init)) return json({ error: '缺少或无效的本地会话令牌，请刷新 Gitrail 页面后重试。', code: 'SESSION_TOKEN_INVALID' }, 403);\n      await delay(120);\n      const picked = sessionStorage.getItem('w7.a11y.pickPath') || pickPath;\n      return json({ path: picked, cancelled: false });\n    }\n    if (requestUrl.pathname === '/api/repos/clone' && method === 'POST') {\n      const response = await originalFetch(input, init);\n      await delay(1200);\n      return response;\n    }\n    return originalFetch(input, init);\n  };\n})();".replace('__PRIMARY_PATH__', JSON.stringify(fixture.primary));
   await cdpRef.send('Page.addScriptToEvaluateOnNewDocument', { source: initialStorage });
   await cdpRef.send('Page.addScriptToEvaluateOnNewDocument', { source: fetchShim });
   await cdpRef.send('Page.addScriptToEvaluateOnNewDocument', { source: axeSource });
@@ -399,10 +408,8 @@ async function main() {
   await cdpRef.waitFor('document.querySelector("#settings-dialog .settings-feedback--success")?.textContent.includes("已保存")', 20000, '身份保存成功');
   equal(await cdpRef.eval('document.querySelector("#settings-dialog input[name=git-name]")?.value'), 'W7 Updated', '保存后用户名回显');
   equal(await cdpRef.eval('document.querySelector("#settings-dialog input[name=git-email]")?.value'), 'w7.updated@example.com', '保存后邮箱回显');
-  if (settingsReal) {
-    equal(git(fixture.primary, ['config', '--local', '--get', 'user.name']), 'W7 Updated', '真实端点写入仓库本地 user.name');
-    equal(git(fixture.primary, ['config', '--local', '--get', 'user.email']), 'w7.updated@example.com', '真实端点写入仓库本地 user.email');
-  }
+  equal(git(fixture.primary, ['config', '--local', '--get', 'user.name']), 'W7 Updated', '真实端点写入仓库本地 user.name');
+  equal(git(fixture.primary, ['config', '--local', '--get', 'user.email']), 'w7.updated@example.com', '真实端点写入仓库本地 user.email');
   pass('Git 身份表单校验、键盘保存与回显通过');
   await setInput('#settings-dialog input[name=initial-branch]', 'trunk');
   await cdpRef.eval('document.querySelector("#settings-dialog input[name=settings-font-size][value=xlarge]").click()');
@@ -532,6 +539,25 @@ async function main() {
   equal(await cdpRef.eval('document.querySelector("#settings-dialog input[name=initial-branch]")?.value'), 'trunk', '刷新后初始分支偏好仍为 trunk');
   check(await cdpRef.eval('document.querySelector("#settings-dialog input[name=settings-font-size][value=xlarge]").checked'), '刷新后特大字号仍选中');
   check(await cdpRef.eval('document.querySelector("#settings-dialog input[name=settings-density][value=compact]").checked'), '刷新后紧凑密度仍选中');
+  const portalZoom = await cdpRef.eval('Number(getComputedStyle(document.querySelector(".settings-dialog__surface")).zoom)');
+  check(Math.abs(portalZoom - 1.16) < 0.001, '特大字号同样作用于 portal 设置对话框');
+  log('设置校验与持久化失败保护');
+  await setInput('#settings-dialog input[name=initial-branch]', '.hidden');
+  await cdpRef.eval('document.querySelectorAll("#settings-dialog .settings-card")[1].querySelector("button[type=submit]").focus()');
+  await cdpRef.key('Enter');
+  await cdpRef.waitFor('Boolean(document.querySelector("#settings-dialog input[name=initial-branch][aria-invalid=true]"))', 5000, '非法初始分支被拒绝');
+  const invalidBranch = await cdpRef.eval('(()=>{const input=document.querySelector("#settings-dialog input[name=initial-branch]"); const err=document.querySelector("#settings-dialog .settings-field-error"); const saved=JSON.parse(localStorage.getItem("gitrail.preferences")||"{}"); return {focused:document.activeElement===input,text:err?err.textContent:"",saved:saved.initialBranch};})()');
+  check(invalidBranch.focused && invalidBranch.text.includes('分支名需为') && invalidBranch.saved === 'trunk', '非法初始分支拒绝后焦点回到字段且不写入偏好');
+  await setInput('#settings-dialog input[name=initial-branch]', 'trunk');
+  await cdpRef.eval('window.__w7StorageSetItem = Storage.prototype.setItem; Storage.prototype.setItem = function(key, value) { if (String(key) === "gitrail.preferences") throw new DOMException("Quota exceeded", "QuotaExceededError"); return window.__w7StorageSetItem.apply(this, arguments); }; true');
+  await setInput('#settings-dialog input[name=initial-branch]', 'storage-blocked');
+  await cdpRef.eval('document.querySelectorAll("#settings-dialog .settings-card")[1].querySelector("button[type=submit]").focus()');
+  await cdpRef.key('Enter');
+  await cdpRef.waitFor('Boolean(document.querySelector("#settings-dialog .settings-feedback--error"))', 5000, 'localStorage 失败反馈');
+  const storageFailure = await cdpRef.eval('(()=>{const d=document.documentElement; const saved=JSON.parse(localStorage.getItem("gitrail.preferences")||"{}"); return {feedback:document.querySelector("#settings-dialog .settings-feedback--error")?.textContent||"",font:d.dataset.fontSize,density:d.dataset.density,saved,success:Boolean(document.querySelector("#settings-dialog .settings-feedback--success"))};})()');
+  check(storageFailure.feedback.includes('未能保存') && storageFailure.font === 'xlarge' && storageFailure.density === 'compact' && storageFailure.saved.initialBranch === 'trunk' && !storageFailure.success, 'localStorage 失败不宣称成功，也不应用未持久化的偏好');
+  await cdpRef.eval('Storage.prototype.setItem = window.__w7StorageSetItem; delete window.__w7StorageSetItem; true');
+  await setInput('#settings-dialog input[name=initial-branch]', 'trunk');
   await cdpRef.eval('document.querySelector("#settings-dialog input[name=settings-font-size][value=default]").click()');
   await cdpRef.eval('document.querySelector("#settings-dialog input[name=settings-density][value=comfortable]").click()');
   await cdpRef.eval('document.querySelectorAll("#settings-dialog .settings-card")[1].querySelector("button[type=submit]").focus()');
@@ -609,6 +635,7 @@ async function main() {
   await cdpRef.key('Enter');
   await cdpRef.waitFor('!document.querySelector(".toast--error")', 5000, '错误 Toast 可关闭');
   check(await cdpRef.eval('Boolean(document.querySelector(".toast-history__toggle"))'), '关闭 Toast 后错误记录仍保留');
+  check(await cdpRef.eval('document.activeElement?.classList.contains("toast-history__toggle")'), '关闭错误 Toast 后焦点回到错误记录入口');
   await reloadPage();
   await waitTimeline(4);
   check(await cdpRef.eval('Boolean(document.querySelector(".toast-history__toggle"))'), '刷新后错误记录入口仍在');
@@ -621,7 +648,27 @@ async function main() {
   await cdpRef.key('Enter');
   await cdpRef.waitFor('!document.querySelector(".toast-history__toggle")', 5000, '清空错误记录');
   assert.deepEqual(JSON.parse(await cdpRef.eval('localStorage.getItem("gitrail.errorLog.v1") || "[]"')), []); checks += 1;
+  check(await cdpRef.eval('document.activeElement?.classList.contains("toast-stack")'), '清空错误记录后焦点留在通知区域而非 body');
   pass('错误 Toast 停留可关闭，错误记录跨刷新可回看且可清空');
+  log('错误记录跨 ToastStack 重挂载去重');
+  await cdpRef.focus('button[aria-label="获取远程更新"]');
+  await cdpRef.key('Enter');
+  await cdpRef.waitFor('Boolean(document.querySelector(".toast--error"))', 15000, '再次失败操作产生错误 Toast');
+  const firstLog = JSON.parse(await cdpRef.eval('localStorage.getItem("gitrail.errorLog.v1") || "[]"'));
+  check(firstLog.length === 1 && firstLog[0].count === 1, '重挂载前错误记录仅一条且计数为 1');
+  await cdpRef.focus('.repo-card');
+  await cdpRef.key('Enter');
+  await cdpRef.waitFor('Boolean(document.querySelector(".dropdown-menu"))', 5000, '错误 Toast 显示期间打开仓库切换菜单');
+  const leaveFocused = await cdpRef.eval('(()=>{const item=[...document.querySelectorAll(".dropdown-menu .dropdown-item")].find((el)=>el.textContent.includes("打开其他仓库")); if(!item) return false; item.focus(); return document.activeElement===item;})()');
+  check(leaveFocused, '错误 Toast 显示期间可键盘选择打开其他仓库');
+  await cdpRef.key('Enter');
+  await cdpRef.waitFor('Boolean(document.querySelector(".landing"))', 15000, '错误 Toast 未到期时回到欢迎页');
+  await sleep(220);
+  const afterRemount = JSON.parse(await cdpRef.eval('localStorage.getItem("gitrail.errorLog.v1") || "[]"'));
+  check(afterRemount.length === 1 && afterRemount[0].count === 1, 'ToastStack 重挂载不重复计入同一条错误');
+  check(await cdpRef.eval('!document.querySelector(".toast--error")'), '欢迎页不重复弹出已在工作区消费过的错误 Toast');
+  check(await cdpRef.eval('Boolean(document.querySelector(".toast-history__toggle"))'), '欢迎页仍可回看错误记录');
+  pass('错误记录跨 ToastStack 重挂载保持单条计数与可回看');
 
   check(cdpRef.pageErrors.length === 0, '真实浏览器无未捕获异常：' + cdpRef.pageErrors.join(' | '));
   await finalizeAxe();
@@ -629,7 +676,7 @@ async function main() {
     generatedAt: new Date().toISOString(),
     axeCore: AXE_VERSION,
     checks,
-    settingsReal,
+    wiring: { identity: 'real', picker: 'real-probe; browser response stubbed', tokenHeader: 'verified by browser fetch shim' },
     screenshots,
     pageErrors: cdpRef.pageErrors,
     scenarios: Object.fromEntries([...axeResults].map(([name, result]) => [name, { selector: result.selector, counts: result.counts, violations: result.violations }])),

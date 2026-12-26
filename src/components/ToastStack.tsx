@@ -8,6 +8,9 @@ type Announcement = { id: number; message: string } | null;
 
 const ERROR_LOG_KEY = 'gitrail.errorLog.v1';
 const MAX_RECORDS = 30;
+// App 在欢迎页与工作区之间切换时会重建 ToastStack；按 ToastItem 对象身份去重，
+// 既不会重复计数，也不会因新 App 实例的 id 从 1 重新开始而漏记。
+const consumedToastItems = new WeakSet<ToastItem>();
 
 function readErrorLog(): ErrorRecord[] {
   try {
@@ -45,12 +48,13 @@ export function ToastStack({ toasts, onDismiss }: { toasts: ToastItem[]; onDismi
   const [historyOpen, setHistoryOpen] = useState(false);
   const [politeAnnouncement, setPoliteAnnouncement] = useState<Announcement>(null);
   const [assertiveAnnouncement, setAssertiveAnnouncement] = useState<Announcement>(null);
-  const seenToastIds = useRef<Set<number>>(new Set());
+  const stackRef = useRef<HTMLDivElement>(null);
+  const focusAfterChangeRef = useRef(false);
 
   useEffect(() => {
-    const fresh = toasts.filter((item) => !seenToastIds.current.has(item.id));
+    const fresh = toasts.filter((item) => !consumedToastItems.has(item));
     if (fresh.length === 0) return;
-    for (const item of fresh) seenToastIds.current.add(item.id);
+    for (const item of fresh) consumedToastItems.add(item);
     const freshErrors = fresh.filter((item) => item.tone === 'error');
     if (freshErrors.length > 0) {
       const now = Date.now();
@@ -82,13 +86,25 @@ export function ToastStack({ toasts, onDismiss }: { toasts: ToastItem[]; onDismi
     }
   }, [toasts]);
 
+  useEffect(() => {
+    if (!focusAfterChangeRef.current) return;
+    focusAfterChangeRef.current = false;
+    const stack = stackRef.current;
+    if (!stack) return;
+    const next = stack.querySelector<HTMLElement>('.toast-list .toast__close')
+      ?? stack.querySelector<HTMLElement>('.toast-history__toggle');
+    (next ?? stack).focus();
+  }, [toasts, pinnedErrors, errorLog, historyOpen]);
+
   const activeToasts = toasts.filter((item) => item.tone !== 'error');
   const visibleErrors = pinnedErrors.slice(-3);
   function closePinned(error: PinnedError) {
+    focusAfterChangeRef.current = true;
     setPinnedErrors((current) => current.filter((item) => item.key !== error.key));
     if (error.toastId !== null) onDismiss(error.toastId);
   }
   function clearHistory() {
+    focusAfterChangeRef.current = true;
     setErrorLog([]);
     persistErrorLog([]);
     setHistoryOpen(false);
@@ -97,7 +113,7 @@ export function ToastStack({ toasts, onDismiss }: { toasts: ToastItem[]; onDismi
     <>
       <div className="toast-announcer sr-only" aria-live="polite" aria-atomic="true">{politeAnnouncement ? <span key={politeAnnouncement.id}>{politeAnnouncement.message}</span> : null}</div>
       <div className="toast-announcer sr-only" role="alert" aria-atomic="true">{assertiveAnnouncement ? <span key={assertiveAnnouncement.id}>{assertiveAnnouncement.message}</span> : null}</div>
-      <div className="toast-stack">
+      <div ref={stackRef} className="toast-stack" role="region" aria-label="通知与错误记录" tabIndex={-1}>
         <div className="toast-list">
           {activeToasts.map((toast) => {
             const Icon = toast.tone === 'success' ? CheckCircle2 : Info;
@@ -105,7 +121,7 @@ export function ToastStack({ toasts, onDismiss }: { toasts: ToastItem[]; onDismi
               <div key={toast.id} className={'toast toast--' + toast.tone}>
                 <Icon size={18} aria-hidden="true" />
                 <span>{toast.message}</span>
-                <button type="button" className="toast__close" aria-label={toast.tone === 'success' ? '关闭成功提示' : '关闭通知'} onClick={() => onDismiss(toast.id)}><X size={14} /></button>
+                <button type="button" className="toast__close" aria-label={toast.tone === 'success' ? '关闭成功提示' : '关闭通知'} onClick={() => { focusAfterChangeRef.current = true; onDismiss(toast.id); }}><X size={14} /></button>
               </div>
             );
           })}

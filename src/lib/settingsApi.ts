@@ -6,22 +6,52 @@ export interface GitIdentity {
 interface IdentityResponse { user?: Partial<GitIdentity> }
 interface PickDirectoryResponse { path?: string | null; cancelled?: boolean }
 
-async function responseJson<T>(response: Response, fallback: string): Promise<T> {
-  let data: unknown = null;
-  try { data = await response.json(); } catch { /* 非 JSON 错误由 fallback 兜底 */ }
-  if (!response.ok) {
-    const message = data && typeof data === 'object' && typeof (data as { error?: unknown }).error === 'string'
-      ? (data as { error: string }).error : fallback;
-    throw new Error(message);
+let sessionToken: string | null = null;
+let sessionTokenRequest: Promise<string | null> | null = null;
+
+function rememberSessionToken(data: unknown): void {
+  if (!data || typeof data !== 'object') return;
+  const value = (data as { sessionToken?: unknown }).sessionToken;
+  if (typeof value === 'string' && value.trim()) sessionToken = value.trim();
+}
+
+// W1 的写接口要求 bootstrap 下发的每进程会话令牌；旧分支的 bootstrap 没有该字段时保持原行为。
+async function ensureSessionToken(force = false): Promise<string | null> {
+  if (force) sessionToken = null;
+  if (sessionToken) return sessionToken;
+  if (!sessionTokenRequest) {
+    sessionTokenRequest = (async () => {
+      try {
+        const response = await fetch('/api/bootstrap', { method: 'GET', headers: { 'Content-Type': 'application/json' } });
+        if (response.ok) rememberSessionToken(await response.json());
+      } catch { /* 无令牌或临时网络失败时由后续请求返回真正的错误 */ }
+      return sessionToken;
+    })().finally(() => { sessionTokenRequest = null; });
   }
-  return (data ?? {}) as T;
+  return sessionTokenRequest;
 }
 
 async function request<T>(input: string, init: RequestInit, fallback: string): Promise<T> {
-  let response: Response;
-  try { response = await fetch(input, init); }
-  catch { throw new Error('无法连接本地 Gitrail 服务，请稍后重试。'); }
-  return responseJson<T>(response, fallback);
+  const method = String(init.method || 'GET').toUpperCase();
+  const writes = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const headers = new Headers(init.headers);
+    if (writes) {
+      const token = await ensureSessionToken(attempt > 0);
+      if (token) headers.set('X-Gitrail-Token', token);
+    }
+    let response: Response;
+    try { response = await fetch(input, { ...init, headers }); }
+    catch { throw new Error('无法连接本地 Gitrail 服务，请稍后重试。'); }
+    let data: unknown = null;
+    try { data = await response.json(); } catch { /* 非 JSON 错误由 fallback 兜底 */ }
+    const payload = data && typeof data === 'object' ? data as { error?: unknown; code?: unknown } : {};
+    if (response.status === 403 && attempt === 0 && payload.code === 'SESSION_TOKEN_INVALID') continue;
+    if (!response.ok) throw new Error(typeof payload.error === 'string' ? payload.error : fallback);
+    rememberSessionToken(data);
+    return (data ?? {}) as T;
+  }
+  throw new Error(fallback);
 }
 
 export async function saveGitIdentity(path: string, identity: GitIdentity): Promise<GitIdentity> {

@@ -176,7 +176,7 @@ export function LandingPage({
     event.preventDefault();
     if (!newPath.trim()) { showError('请输入新仓库的目录路径。'); return; }
     const branch = newBranch.trim() || 'main';
-    if (!isValidInitialBranch(branch)) { showError('初始分支名称不合法。只能包含字母、数字、点、下划线、斜杠和连字符，不能以连字符开头或包含 “..”。'); return; }
+    if (!isValidInitialBranch(branch)) { showError('初始分支名称不合法。只可包含字母、数字、点、下划线、斜杠和连字符；不能以连字符、点或斜杠开头，不能以点或斜杠结尾，不能包含 “..” 或连续的 “/”，任一段不能以 “.lock” 结尾，且不能为 HEAD。'); return; }
     setBusy('new'); setNotice(null);
     try { const result = await gitApi.initRepo(newPath.trim(), branch); onOpened(result.repo); }
     catch (caught) { showError(caught instanceof Error ? caught.message : '无法初始化仓库'); }
