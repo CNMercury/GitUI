@@ -17,6 +17,30 @@ const BASE_ARGS = [
   '-c', 'core.fsmonitor=false',
 ];
 
+// Git applies repository .gitattributes filters and merge drivers for ordinary
+// add/diff/checkout commands. Those commands may execute arbitrary repository
+// configuration (for example filter.<name>.clean). Point attribute lookup at
+// the empty tree so untrusted repositories cannot run commands from attributes.
+const EMPTY_ATTR_TREE = {
+  sha1: '4b825dc642cb6eb9a060e54bf8d69288fbee4904',
+  sha256: '6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321',
+};
+const emptyAttrSourceCache = new Map();
+async function emptyAttrSource(cwd) {
+  const key = path.resolve(cwd);
+  if (emptyAttrSourceCache.has(key)) return emptyAttrSourceCache.get(key);
+  try {
+    const { stdout } = await execFileAsync('git', [...BASE_ARGS, 'rev-parse', '--show-object-format'], {
+      cwd, encoding: 'utf8', windowsHide: true, timeout: 5000,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
+    });
+    const value = EMPTY_ATTR_TREE[stdout.trim()];
+    if (!value) return null;
+    emptyAttrSourceCache.set(key, value);
+    return value;
+  } catch { return null; }
+}
+
 export class GitrailError extends Error {
   constructor(message, options = {}) {
     super(sanitizeErrorText(message, { maxLength: 4000 }) || '操作失败。');
@@ -152,7 +176,9 @@ function assertBridgeEnvSafe(env) {
 
 export async function runGit(cwd, args, options = {}) {
   const bridgeDir = process.env.GITRAIL_GIT_BRIDGE_DIR;
-  if (bridgeDir) return runGitViaBridge(cwd, args, options, bridgeDir);
+  const attrSource = await emptyAttrSource(cwd);
+  const effectiveOptions = attrSource ? { ...options, env: { GIT_ATTR_SOURCE: attrSource, ...(options.env ?? {}) } } : options;
+  if (bridgeDir) return runGitViaBridge(cwd, args, effectiveOptions, bridgeDir);
   const env = {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
@@ -161,7 +187,7 @@ export async function runGit(cwd, args, options = {}) {
     GIT_SEQUENCE_EDITOR: 'true',
     GIT_MERGE_AUTOEDIT: 'no',
     GCM_INTERACTIVE: 'never',
-    ...(options.env ?? {}),
+    ...(effectiveOptions.env ?? {}),
   };
   try {
     const { stdout, stderr } = await execFileAsync('git', [...BASE_ARGS, ...args], {
@@ -169,8 +195,8 @@ export async function runGit(cwd, args, options = {}) {
       env,
       encoding: 'utf8',
       windowsHide: true,
-      timeout: options.timeout ?? 30000,
-      maxBuffer: options.maxBuffer ?? 64 * 1024 * 1024,
+      timeout: effectiveOptions.timeout ?? 30000,
+      maxBuffer: effectiveOptions.maxBuffer ?? 64 * 1024 * 1024,
     });
     return { ok: true, code: 0, stdout, stderr, output: [stdout, stderr].filter(Boolean).join('\n').trim() };
   } catch (error) {
@@ -406,22 +432,25 @@ export async function getRepoInfo(repo) {
   };
 }
 
-async function readAllRefs(repo) {
+async function readAllRefs(repo, options = {}) {
   const format = '%(refname)%00%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(symref)';
-  const r = await gitOrThrow(repo, ['for-each-ref', '--format=' + format, 'refs/heads', 'refs/remotes', 'refs/tags']);
+  const args = ['for-each-ref', '--format=' + format];
+  if (options.mergedInto) args.push('--merged=' + options.mergedInto);
+  const r = await gitOrThrow(repo, args);
   const map = {};
   for (const line of r.stdout.split(/\r?\n/)) {
     if (!line) continue;
     const f = line.split('\0');
     const full = f[0], short = f[1], objectType = f[2], objectName = f[3], peeled = f[4], isHead = f[5], symref = f[6];
-    const type = full.startsWith('refs/heads/') ? 'branch' : full.startsWith('refs/tags/') ? 'tag' : 'remote';
+    if (full.startsWith('refs/gitrail/')) continue;
+    const type = full.startsWith('refs/heads/') ? 'branch' : full.startsWith('refs/tags/') ? 'tag' : full.startsWith('refs/remotes/') ? 'remote' : 'other';
     if (type === 'remote' && (short.endsWith('/HEAD') || symref)) continue;
     const hash = objectType === 'tag' ? (peeled || objectName) : objectName;
     if (!hash) continue;
     if (!map[hash]) map[hash] = [];
     map[hash].push({ type, name: short, current: type === 'branch' && isHead === '*', full });
   }
-  const order = { branch: 0, tag: 1, remote: 2 };
+  const order = { branch: 0, tag: 1, remote: 2, other: 3 };
   for (const list of Object.values(map)) list.sort((a, b) => Number(b.current) - Number(a.current) || order[a.type] - order[b.type] || a.name.localeCompare(b.name));
   return map;
 }
@@ -432,14 +461,14 @@ export async function getHistory(repo, options = {}) {
   const limit = Math.min(Math.max(Number(options.limit) || 80, 1), 300);
   const skip = Math.max(Number(options.skip) || 0, 0);
   const scope = options.scope === 'current' ? 'current' : 'all';
-  const refs = await readAllRefs(repo);
+  const refs = await readAllRefs(repo, scope === 'current' ? { mergedInto: 'HEAD' } : {});
   const headPresent = await hasHead(repo);
   if (scope === 'current' && !headPresent) return { commits: [], refs, total: 0, hasMore: false, limit, skip };
   if (scope === 'all' && !headPresent && Object.keys(refs).length === 0) return { commits: [], refs, total: 0, hasMore: false, limit, skip };
   let revArgs;
   if (scope === 'current') revArgs = ['HEAD'];
   else {
-    revArgs = ['--branches', '--remotes', '--tags'];
+    revArgs = ['--all'];
     if (headPresent) revArgs.push('HEAD');
   }
   const countRes = await runGit(repo, ['rev-list', '--count', ...revArgs]);
@@ -521,18 +550,19 @@ export async function searchRepository(repo, options = {}) {
   };
   if (tokens.length === 0) return result;
   const headPresent = await hasHead(repo);
-  const refs = await readAllRefs(repo);
+  const refs = await readAllRefs(repo, scope === 'current' ? { mergedInto: 'HEAD' } : {});
   if (scope === 'current' && !headPresent) return result;
   if (scope === 'all' && !headPresent && Object.keys(refs).length === 0) return result;
   let revArgs;
   if (scope === 'current') revArgs = ['HEAD'];
   else {
-    revArgs = ['--branches', '--remotes', '--tags'];
+    revArgs = ['--all'];
     if (headPresent) revArgs.push('HEAD');
   }
   const logRes = await runGit(repo, ['log', '--date-order', '--encoding=UTF-8', '--format=' + SEARCH_LOG_FORMAT, '--name-only', '-z', ...revArgs], { maxBuffer: 256 * 1024 * 1024, timeout: 60000 });
   if (!logRes.ok) throw gitErrorFromResult(logRes);
   const rows = parseSearchHistory(logRes.stdout);
+  const reachable = new Set(rows.map((row) => row.hash));
   const refNames = new Map();
   for (const [hash, list] of Object.entries(refs)) refNames.set(hash, list.map((entry) => entry.name).join('\n'));
   const authorMap = new Map();
@@ -566,15 +596,18 @@ export async function searchRepository(repo, options = {}) {
   const branchHits = [];
   for (const branch of branchData.local) {
     const haystack = [branch.name, branch.upstream || '', branch.subject || '', branch.author || '', branch.hash].join('\n');
+    if (scope === 'current' && !reachable.has(branch.hash)) continue;
     if (matchesSearchTokens(haystack, tokens)) branchHits.push({ name: branch.name, hash: branch.hash, current: Boolean(branch.current), remote: false, remoteName: null, branch: branch.name, date: branch.date, author: branch.author, subject: branch.subject, upstream: branch.upstream || null });
   }
   for (const remote of branchData.remote) {
     const haystack = [remote.name, remote.subject || '', remote.author || '', remote.hash].join('\n');
+    if (scope === 'current' && !reachable.has(remote.hash)) continue;
     if (matchesSearchTokens(haystack, tokens)) branchHits.push({ name: remote.name, hash: remote.hash, current: false, remote: true, remoteName: remote.remote, branch: remote.branch, date: remote.date, author: remote.author, subject: remote.subject, upstream: null });
   }
   const tagHits = [];
   for (const tag of await listTags(repo)) {
     const haystack = [tag.name, tag.message || '', tag.targetSubject || '', tag.targetAuthor || '', tag.tagger || '', tag.hash].join('\n');
+    if (scope === 'current' && !reachable.has(tag.hash)) continue;
     if (matchesSearchTokens(haystack, tokens)) tagHits.push(tag);
   }
   const authorHits = [...authorMap.values()]
@@ -611,23 +644,45 @@ export async function getFileHistory(repo, file, options = {}) {
     if (options.rev) rev = await resolveCommit(repo, options.rev);
     else if (headPresent) rev = 'HEAD';
     else return empty;
-  } else if (!headPresent) {
-    const named = await runGit(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']);
-    if (!named.ok || !named.stdout.trim()) return empty;
   }
-  const args = ['log', '--date-order', '--encoding=UTF-8'];
-  if (follow) args.push('--follow');
-  args.push('--format=' + HISTORY_FORMAT);
-  if (all) {
+  let commits = [];
+  if (all && follow) {
+    // --follow with multiple branches only walks one chain. Discover the rename
+    // alias set from the target path, then query all refs for every alias so a
+    // side branch that edited the pre-rename name is not silently lost.
+    const logEnv = { GIT_LITERAL_PATHSPECS: '1' };
+    const aliases = [rel];
+    const knownAliases = new Set([rel]);
+    for (let index = 0; index < aliases.length && index < 32; index += 1) {
+      const renameArgs = ['log', '--all'];
+      if (headPresent) renameArgs.push('HEAD');
+      renameArgs.push('--follow', '--diff-filter=R', '--name-status', '-z', '--format=%x1e%H', '--', aliases[index]);
+      const renames = await runGit(repo, renameArgs, { maxBuffer: 64 * 1024 * 1024, timeout: 60000, env: logEnv });
+      if (!renames.ok) continue;
+      for (const match of renames.stdout.matchAll(/(?:^|\0|\n)R\d+\0([^\0]+)\0([^\0]+)\0/g)) {
+        const oldPath = match[1];
+        if (oldPath && !knownAliases.has(oldPath)) { knownAliases.add(oldPath); aliases.push(oldPath); }
+      }
+    }
+    const args = ['log', '--date-order', '--encoding=UTF-8', '--format=' + HISTORY_FORMAT, '--all'];
     if (headPresent) args.push('HEAD');
-    args.push('--branches', '--remotes', '--tags');
+    args.push('--', ...aliases);
+    const r = await runGit(repo, args, { maxBuffer: 128 * 1024 * 1024, timeout: 60000, env: logEnv });
+    if (!r.ok) throw gitErrorFromResult(r);
+    commits = parseHistoryCommits(r.stdout);
   } else {
-    args.push(rev);
+    const args = ['log', '--date-order', '--encoding=UTF-8'];
+    if (follow) args.push('--follow');
+    args.push('--format=' + HISTORY_FORMAT);
+    if (all) {
+      args.push('--all');
+      if (headPresent) args.push('HEAD');
+    } else args.push(rev);
+    args.push('--', rel);
+    const r = await runGit(repo, args, { maxBuffer: 128 * 1024 * 1024, timeout: 60000, env: { GIT_LITERAL_PATHSPECS: '1' } });
+    if (!r.ok) throw gitErrorFromResult(r);
+    commits = parseHistoryCommits(r.stdout);
   }
-  args.push('--', rel);
-  const r = await runGit(repo, args, { maxBuffer: 128 * 1024 * 1024, timeout: 60000, env: { GIT_LITERAL_PATHSPECS: '1' } });
-  if (!r.ok) throw gitErrorFromResult(r);
-  const commits = parseHistoryCommits(r.stdout);
   const total = commits.length;
   const page = commits.slice(skip, skip + limit);
   return { file: rel, rev: rev || null, all, follow, commits: page, total, hasMore: skip + page.length < total, limit, skip };

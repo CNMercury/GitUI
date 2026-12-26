@@ -261,6 +261,7 @@ body.has-modal, body.has-palette { overflow: hidden; }
 .ref-badge--branch.ref-badge--current { background: var(--branch-current-bg); color: var(--branch-current-text); }
 .ref-badge--remote { background: var(--remote-bg); color: var(--remote-text); }
 .ref-badge--tag { background: var(--tag-bg); color: var(--tag-text); }
+.ref-badge--other { background: var(--surface-2); color: var(--text-2); }
 .ref-badge.is-muted { opacity: 0.62; }
 
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border: 1px solid transparent; border-radius: 99px; font-size: 10.5px; font-weight: 680; line-height: 1.3; white-space: nowrap; }

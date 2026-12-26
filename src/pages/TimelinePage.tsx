@@ -63,6 +63,7 @@ export function TimelinePage() {
   const detailPreviousFocusRef = useRef<HTMLElement | null>(null);
   const searchQuery = query.trim();
   const searchActive = searchQuery.length > 0;
+  const searchGenerationRef = useRef(0);
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -77,17 +78,19 @@ export function TimelinePage() {
   }, [repo.path, version, scope, reloadTick]);
   useEffect(() => {
     if (!searchActive) {
+      searchGenerationRef.current += 1;
       setSearchState('idle'); setSearchResult(null); setSearchError(null);
       return;
     }
+    const generation = ++searchGenerationRef.current;
     let alive = true;
     setSearchState('loading'); setSearchError(null);
     const timer = window.setTimeout(() => {
       gitApi.search(repo.path, { q: searchQuery, scope, limit: 100 }).then((result) => {
-        if (!alive) return;
+        if (!alive || generation !== searchGenerationRef.current) return;
         setSearchResult(result); setSearchState('ready');
       }).catch((caught) => {
-        if (!alive) return;
+        if (!alive || generation !== searchGenerationRef.current) return;
         setSearchError(caught instanceof Error ? caught.message : '搜索失败，请稍后重试。'); setSearchState('error');
       });
     }, 180);
@@ -182,15 +185,18 @@ export function TimelinePage() {
   }
   async function loadMoreSearch() {
     if (!searchResult || searchLoadingMore) return;
+    const generation = searchGenerationRef.current;
     setSearchLoadingMore(true);
     try {
       const next = await gitApi.search(repo.path, { q: searchQuery, scope, limit: 100, skip: searchResult.commits.length });
+      if (generation !== searchGenerationRef.current) return;
       setSearchResult((previous) => {
-        if (!previous) return next;
+        if (!previous || generation !== searchGenerationRef.current) return previous;
         const known = new Set(previous.commits.map((commit) => commit.hash));
         return { ...next, commits: [...previous.commits, ...next.commits.filter((commit) => !known.has(commit.hash))], refs: { ...previous.refs, ...next.refs } };
       });
     } catch (caught) {
+      if (generation !== searchGenerationRef.current) return;
       toast(caught instanceof Error ? caught.message : '加载更多搜索结果失败', 'error');
     } finally { setSearchLoadingMore(false); }
   }

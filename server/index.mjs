@@ -66,8 +66,11 @@ app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (origin) {
     let originHost = '';
-    try { originHost = new URL(String(origin)).hostname.toLowerCase(); } catch { /* rejected below */ }
-    if (originHost !== '127.0.0.1' && originHost !== 'localhost') {
+    try { originHost = new URL(String(origin)).host.toLowerCase(); } catch { /* rejected below */ }
+    // The Origin must be this exact loopback host:port (including the Vite dev
+    // proxy origin, whose Host header is preserved). Other localhost ports are
+    // different origins and must not receive the bootstrap session token.
+    if (originHost !== hostHeader) {
       return res.status(403).json({ error: '已拒绝来自其他站点的请求。', code: 'UNTRUSTED_ORIGIN' });
     }
   }

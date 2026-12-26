@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronRight, CircleAlert, FileClock, FileSearch, GitCommitHorizontal, LoaderCircle, RefreshCw,
 } from 'lucide-react';
@@ -16,7 +16,8 @@ function errorMessage(caught: unknown, fallback: string) {
 export function FileHistoryModal({
   file, rev, revLabel, all, onClose,
 }: { file: string; rev?: string; revLabel?: string; all?: boolean; onClose: () => void }) {
-  const { repo, viewCommit, closeModal } = useApp();
+  const { repo, viewCommit, closeModal, toast } = useApp();
+  const generationRef = useRef(0);
   const [scopeAll, setScopeAll] = useState<boolean>(Boolean(all ?? !rev));
   const [data, setData] = useState<FileHistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -24,30 +25,34 @@ export function FileHistoryModal({
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {
-    let alive = true;
-    setLoading(true); setError(null); setData(null);
+    const generation = ++generationRef.current;
+    setLoading(true); setError(null); setData(null); setLoadingMore(false);
     gitApi.fileHistory(repo.path, file, { rev: scopeAll ? undefined : rev, all: scopeAll, limit: 50 }).then((result) => {
-      if (!alive) return;
+      if (generation !== generationRef.current) return;
       setData(result); setLoading(false);
     }).catch((caught) => {
-      if (!alive) return;
+      if (generation !== generationRef.current) return;
       setError(errorMessage(caught, '读取文件历史失败')); setLoading(false);
     });
-    return () => { alive = false; };
+    return () => { generationRef.current += 1; };
   }, [repo.path, file, rev, scopeAll, tick]);
   async function loadMore() {
     if (!data || loadingMore) return;
+    const generation = generationRef.current;
     setLoadingMore(true);
     try {
       const next = await gitApi.fileHistory(repo.path, file, { rev: scopeAll ? undefined : rev, all: scopeAll, limit: 50, skip: data.commits.length });
+      if (generation !== generationRef.current) return;
       setData((previous) => {
-        if (!previous) return next;
+        if (!previous || generation !== generationRef.current) return previous;
         const known = new Set(previous.commits.map((commit) => commit.hash));
         return { ...next, commits: [...previous.commits, ...next.commits.filter((commit) => !known.has(commit.hash))] };
       });
     } catch (caught) {
-      setError(errorMessage(caught, '加载更早的文件历史失败'));
-    } finally { setLoadingMore(false); }
+      if (generation === generationRef.current) toast(errorMessage(caught, '加载更早的文件历史失败'), 'error');
+    } finally {
+      if (generation === generationRef.current) setLoadingMore(false);
+    }
   }
   function locate(hash: string) { closeModal(); viewCommit(hash); }
   const scopeLabel = scopeAll ? '全部引用' : (revLabel || '所选提交') + ' 及之前';

@@ -58,26 +58,31 @@ function toQuery(params: Record<string, string | number | boolean | undefined | 
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const method = (init?.method || 'GET').toUpperCase();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init?.headers as Record<string, string> | undefined) };
-  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
-    const token = await ensureSessionToken();
-    if (token) headers['X-Gitrail-Token'] = token;
-  }
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      ...init,
-      headers,
-    });
-  } catch {
-    throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
-  }
-  const data = await response.json().catch(() => ({}));
-  rememberSessionToken(data);
-  if (!response.ok) {
+  const mutating = method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init?.headers as Record<string, string> | undefined) };
+    if (mutating) {
+      const token = await ensureSessionToken();
+      if (token) headers['X-Gitrail-Token'] = token;
+    }
+    let response: Response;
+    try {
+      response = await fetch(url, { ...init, headers });
+    } catch {
+      throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
+    }
+    const data = await response.json().catch(() => ({}));
+    rememberSessionToken(data);
+    if (response.ok) return data as T;
+    // The server keeps its session token in memory. After a service restart an
+    // already-open page has the old token: refresh it once and retry the write.
+    if (mutating && attempt === 0 && response.status === 403 && data.code === 'SESSION_TOKEN_INVALID') {
+      sessionToken = null;
+      continue;
+    }
     throw new ApiError(data.error || '操作失败，请稍后重试。', response.status, data.code || 'UNKNOWN', data.detail || null);
   }
-  return data as T;
+  throw new ApiError('操作失败，请稍后重试。', 403, 'SESSION_TOKEN_INVALID', null);
 }
 
 function get<T>(endpoint: string, params: Record<string, string | number | boolean | undefined | null> = {}) {
@@ -89,21 +94,26 @@ function post<T>(endpoint: string, body: Record<string, unknown>) {
 }
 
 async function requestRaw<T>(url: string, body: Blob, contentType: string): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': contentType };
-  const token = await ensureSessionToken();
-  if (token) headers['X-Gitrail-Token'] = token;
-  let response: Response;
-  try {
-    response = await fetch(url, { method: 'POST', headers, body });
-  } catch {
-    throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
-  }
-  const data = await response.json().catch(() => ({}));
-  rememberSessionToken(data);
-  if (!response.ok) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const headers: Record<string, string> = { 'Content-Type': contentType };
+    const token = await ensureSessionToken();
+    if (token) headers['X-Gitrail-Token'] = token;
+    let response: Response;
+    try {
+      response = await fetch(url, { method: 'POST', headers, body });
+    } catch {
+      throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
+    }
+    const data = await response.json().catch(() => ({}));
+    rememberSessionToken(data);
+    if (response.ok) return data as T;
+    if (attempt === 0 && response.status === 403 && data.code === 'SESSION_TOKEN_INVALID') {
+      sessionToken = null;
+      continue;
+    }
     throw new ApiError(data.error || '上传产物失败，请稍后重试。', response.status, data.code || 'UNKNOWN', data.detail || null);
   }
-  return data as T;
+  throw new ApiError('上传产物失败，请稍后重试。', 403, 'SESSION_TOKEN_INVALID', null);
 }
 
 export const gitApi = {

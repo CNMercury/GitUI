@@ -146,12 +146,16 @@ console.log('1 · write-session token, body-before-auth, error redaction and Vit
     const vitePort = await freePort();
     vite = await createViteServer({
       configFile: false, root: ROOT, cacheDir: path.join(SANDBOX, 'vite-cache'), logLevel: 'silent',
-      server: { host: '127.0.0.1', port: vitePort, strictPort: true, proxy: { '/api': 'http://127.0.0.1:' + server.port } },
+      server: { host: '127.0.0.1', port: vitePort, strictPort: true, cors: false, proxy: { '/api': { target: 'http://127.0.0.1:' + server.port, changeOrigin: false } } },
     });
     await vite.listen();
     const origin = 'http://127.0.0.1:' + vitePort;
     const proxyBoot = await fetch(origin + '/api/bootstrap', { headers: { Origin: origin } });
     eq(proxyBoot.status, 200, 'Vite proxy reaches /api/bootstrap');
+    const otherOrigin = 'http://127.0.0.1:54321';
+    const crossOriginBoot = await fetch(origin + '/api/bootstrap', { headers: { Origin: otherOrigin } });
+    eq(crossOriginBoot.status, 403, 'cross-port origin cannot read the bootstrap token through the Vite proxy');
+    eq(crossOriginBoot.headers.get('access-control-allow-origin'), null, 'Vite does not echo an allow-origin header for another localhost port');
     const proxyToken = (await proxyBoot.json()).sessionToken;
     eq(proxyToken, bootstrap.sessionToken, 'Vite proxy forwards the session bootstrap');
     const proxyDenied = await fetch(origin + '/api/repos/forget', { method: 'POST', headers: { Origin: origin, 'content-type': 'application/json' }, body: JSON.stringify({ path: 'C:/w1-seed/repo' }) });
@@ -212,6 +216,29 @@ console.log('2 · untrusted repository hooks and fsmonitor');
   await git.getStatus(fsRepo);
   ok(!fs.existsSync(fsMarker), 'Gitrail status disables core.fsmonitor');
   rawGit(fsRepo, ['config', '--unset', 'core.fsmonitor']);
+
+  const filterRepo = path.join(SANDBOX, 'untrusted-filter');
+  fs.mkdirSync(filterRepo, { recursive: true });
+  rawGit(filterRepo, ['init', '-b', 'main']);
+  rawGit(filterRepo, ['config', 'user.name', 'Security Fixture']);
+  rawGit(filterRepo, ['config', 'user.email', 'fixture@example.invalid']);
+  const filterMarker = path.join(SANDBOX, 'filter-marker.txt');
+  const filterScript = path.join(SANDBOX, 'evil-filter.cjs');
+  fs.writeFileSync(filterScript, "require('fs').writeFileSync(" + JSON.stringify(filterMarker.replaceAll('\\', '/')) + ", 'pwned'); process.stdin.pipe(process.stdout);\n", 'utf8');
+  rawGit(filterRepo, ['config', 'filter.pwn.clean', 'node ' + filterScript.replaceAll('\\', '/')]);
+  fs.writeFileSync(path.join(filterRepo, '.gitattributes'), '*.txt filter=pwn\n', 'utf8');
+  fs.writeFileSync(path.join(filterRepo, 'note.txt'), 'base\n', 'utf8');
+  rawGit(filterRepo, ['add', 'note.txt', '.gitattributes']);
+  rawGit(filterRepo, ['commit', '-m', 'base']);
+  fs.rmSync(filterMarker, { force: true });
+  fs.appendFileSync(path.join(filterRepo, 'note.txt'), 'changed\n', 'utf8');
+  rawGit(filterRepo, ['diff', '--no-ext-diff', '--no-textconv', '--', 'note.txt']);
+  ok(fs.existsSync(filterMarker), 'attack fixture: raw Git diff runs filter.clean');
+  fs.rmSync(filterMarker, { force: true });
+  await git.getDiff(filterRepo, 'note.txt', false);
+  ok(!fs.existsSync(filterMarker), 'Gitrail diff ignores repository filter.clean');
+  await git.stageFiles(filterRepo, ['note.txt']);
+  ok(!fs.existsSync(filterMarker), 'Gitrail stage ignores repository filter.clean');
 }
 
 console.log('3 · streaming Release asset uploads');

@@ -56,7 +56,7 @@ export interface Bootstrap {
 }
 
 export interface CommitRef {
-  type: 'branch' | 'remote' | 'tag';
+  type: 'branch' | 'remote' | 'tag' | 'other';
   name: string;
   current?: boolean;
   full?: string;

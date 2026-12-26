@@ -4,10 +4,11 @@ import { cn } from '../lib/format';
 
 export function RefBadge({ reference, muted = false }: { reference: CommitRef; muted?: boolean }) {
   const Icon = reference.type === 'tag' ? Tag : reference.type === 'remote' ? Cloud : GitBranch;
+  const label = reference.type === 'tag' ? '标签 ' : reference.type === 'remote' ? '远程分支 ' : reference.type === 'branch' ? '分支 ' : '引用 ';
   return (
     <span
       className={cn('ref-badge', 'ref-badge--' + reference.type, reference.current && 'ref-badge--current', muted && 'is-muted')}
-      title={reference.type === 'tag' ? '标签 ' + reference.name : reference.type === 'remote' ? '远程分支 ' + reference.name : '分支 ' + reference.name}
+      title={label + reference.name}
     >
       <Icon size={11} strokeWidth={2.3} aria-hidden="true" />
       <span className="ref-badge__name">{reference.name}</span>
