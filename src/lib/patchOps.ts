@@ -64,14 +64,18 @@ export interface ConflictWorkbenchData {
   operation: string | null;
   conflicted: boolean;
   digest: string;
-  working: { exists: boolean; binary: boolean; size: number; text: string | null; truncated: boolean; lineCount: number | null };
+  working: { exists: boolean; binary: boolean; encodingInvalid: boolean; size: number; text: string | null; truncated: boolean; lineCount: number | null };
   base: ConflictVersion;
   ours: ConflictVersion;
   theirs: ConflictVersion;
   blocks: ConflictBlock[];
+  /** Total blocks, including files too large or non-UTF-8 to return as preview blocks. */
+  blockCount: number;
   residualMarkers: ConflictMarkerInfo[];
   markerCount: number;
   canApplyBlocks: boolean;
+  /** Server-side gate for the file-row "mark resolved" action. */
+  canMarkResolved: boolean;
 }
 
 export interface ResolveBlocksInput {

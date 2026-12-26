@@ -19,23 +19,23 @@
 - `src/pages/ChangesPage.tsx`：W3 选择状态与操作、工作台接入、残留标记检查的「标记已解决」入口。
 - `src/styles/changes.css`：W3 选择条、冲突工作台、响应式容器查询。
 
-未改：`server/index.mjs`、`server/git.mjs`、`src/App.tsx`、`src/api.ts`、`src/types.ts`、`package.json`、`README.md`、`server/version.mjs`。
+善后修复已接线：`server/index.mjs`（注册 patch routes）、`server/git.mjs`（重命名感知 diff）、`src/lib/patchOps.ts`（新增守卫字段）、`package.json`（W3 测试脚本）、`README.md`（能力说明已更新）。未改：`src/App.tsx`、`src/api.ts`、`src/types.ts`、`server/version.mjs`。
 
-## 需要集成者接线（仅这两处）
+## 路由接线（已在分支完成，集成时不要重复注册）
 
-在 `server/index.mjs` 的 git 模块 import 之后加：
+已在 `server/index.mjs` 的 git 模块 import 之后加入：
 
 ```js
 import { registerPatchRoutes } from './patch-ops.mjs';
 ```
 
-在 `async function mutate(...)` / `rootOf` 已定义之后、`app.get('/api/health'` 之前（基线约第 118 行）加：
+已在 `async function mutate(...)` / `rootOf` 已定义之后、`app.get('/api/health'` 之前调用：
 
 ```js
 registerPatchRoutes(app, { wrap, mutate, rootOf });
 ```
 
-它必须位于 `app.use(express.json(...))` 之后，借助 `mutate` 复用仓库写锁。注册后新增：
+它位于 `app.use(express.json(...))` 之后，借助 `mutate` 复用仓库写锁。注册后新增：
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
@@ -46,9 +46,9 @@ registerPatchRoutes(app, { wrap, mutate, rootOf });
 其余仍走既有接口：整侧解决 `/api/conflict/resolve`（modify/delete 与二进制冲突的整侧选择）、`/api/stage`、`/api/unstage`、`/api/diff`、`/api/status`。
 
 契约要点：
-- POST `/api/patch/apply` 输入 `{ path, file, scope: 'staged'|'unstaged', action: 'stage'|'unstage'|'discard', selections: [{hunk: number, lines: number[]}], digest }`。`lines` 是该 hunk `lines` 中新增/删除行的下标；`digest` 是原始 diff 文本的 SHA-256（客户端计算；服务端重新生成 diff 校验，变化时返回 409 `PATCH_STALE`）。
+- POST `/api/patch/apply` 输入 `{ path, file, scope: 'staged'|'unstaged', action: 'stage'|'unstage'|'discard', selections: [{hunk: number, lines: number[]}], digest }`。`lines` 是该 hunk `lines` 中新增/删除行的下标；`digest` 必填，是原始 diff 文本的 SHA-256（缺失返回 400 `PATCH_DIGEST_REQUIRED`；服务端重新生成 diff 校验，变化时返回 409 `PATCH_STALE`）。含 U+FFFD（非 UTF-8 解码）的差异返回 409 `NON_UTF8_TEXT_UNSUPPORTED`，不做部分行操作。
 - 服务端绝不接受浏览器提交的 patch 文本或路径；文件来自当前 status 列表，路径拒绝绝对路径、`..`、盘符、`.git` 与仓库外真实路径。
-- GET workbench 返回 `base` / `ours` / `theirs`（含 exists、文本、二进制/截断标志）、`blocks`（ours/theirs/base 行、起止行号、标签）、`residualMarkers`、`markerCount`、`digest`、`kind`（both-modified/both-added/modify-delete/delete-modify/…）。
+- GET workbench 返回 `base` / `ours` / `theirs`（含 exists、文本、二进制/截断/`encodingInvalid` 标志）、`blocks`（ours/theirs/base 行、起止行号、标签）、`blockCount`（即使大文件不返回预览块也会计数）、`residualMarkers`、`markerCount`、`digest`、`kind`（both-modified/both-added/modify-delete/delete-modify/…）、`canMarkResolved`（文件行「标记已解决」守卫）。
 - POST `/api/conflict/blocks` 输入 `{ path, file, digest, choices: ('ours'|'theirs'|'both')[] }`；必须覆盖全部冲突块，写入后自动暂存；发现残留标记返回 409 `RESIDUAL_CONFLICT_MARKERS`，不会覆盖文件。
 
 ## 交互摘要
@@ -62,11 +62,11 @@ registerPatchRoutes(app, { wrap, mutate, rootOf });
 
 ## 验证命令与结果（最终构建）
 
-- `node scripts/test-patch-ops.mjs` → `PATCH_OPS_OK checks=134`
-  - hunk 暂存 / 同一文件两次提交；丢弃不影响其他 hunk；hunk 取消暂存；单 hunk 内任意新增/删除行选择；未跟踪文件行级暂存与丢弃；EOF 无换行变化（整块允许、拆行明确拒绝）；路径越界；无效选择；过期 digest；UU 两块混合选择；AA 双方保留；UD/DU 元数据与整侧解决；残留标记拦截。
+- `node scripts/test-patch-ops.mjs` → `PATCH_OPS_OK checks=179`（善后修复后复跑）
+  - 原有 134 项 + 善后新增 45 项：新文件部分取消暂存、已删文件部分暂存、重命名感知 diff 与部分取消暂存；digest 必填；非 UTF-8 拒绝且索引不变；9 字符冲突标记解析/解决；>1MB 冲突块计数与「标记已解决」守卫；非 UTF-8 冲突拒绝按块写回且文件字节不变。
 - `UI_TEST_BASE=http://127.0.0.1:4377 node scripts/ui-dom-w3.mjs` → `W3_UI_FLOW_OK checks=75`
   - 通过真实界面：hunk 分两次提交；同一 hunk 的行级丢弃 / 暂存 / hunk 取消暂存；整块丢弃；modify/modify 两块分别选 ours/theirs；modify/delete 两个方向；add/add「两者都保留」；手工残留标记提示与按钮禁用。测试经 `/api/repos/init` 建临时仓库，不依赖 demo 数据。
-  - 该测试需要已按上文接线并启动服务；脚本不需要改 `package.json`，如要 npm script，由集成者添加。
+  - 该测试需要已构建并启动当前分支服务（路由已在分支内接线）；`package.json` 已加 `test:ui:w3` 与 `test:patch-ops` script。
 - `npm run build`（tsc + UI 构建）通过；`node scripts/check-css.mjs` 全部 CSS OK。
 - `npm test`：后端 143 项 + GitHub 406 项通过。
 - 既有 UI 回归（均对最终构建）：`test:ui` 42、`test:ui:mutate` 19、`test:ui:conflict` 13、`test:ui:history` 6 通过。`landing` / `readonly` / `github` 未在本工作流单独复跑（未改这些区域），建议集成按全量脚本再跑。
@@ -76,6 +76,6 @@ registerPatchRoutes(app, { wrap, mutate, rootOf });
 
 - 二进制差异、`getDiff` 截断的超大差异不做 hunk/行操作，界面会隐藏选择控件并使用整文件操作；后端返回明确错误码。
 - hunk 含 `\ No newline at end of file` 时支持整块 / 整文件，不支持只拆其中几行（`PARTIAL_NEWLINE_UNSUPPORTED`），避免生成不安全补丁。
-- 冲突块解析支持默认 merge（3 段）与 diff3（带 `|||||||` base 段）标记；标准 7 字符冲突标记。逐块 base 只在 diff3 时内嵌，否则指向上方由 stage 1 得到的 BASE 全文预览。
+- 冲突块解析支持默认 merge（3 段）与 diff3（带 `|||||||` base 段）标记；支持 7 个及以上等宽标记（含 `conflict-marker-size`）。逐块 base 只在 diff3 时内嵌，否则指向上方由 stage 1 得到的 BASE 全文预览。超过 1 MB 的冲突文件仍做标记扫描和 `blockCount` 守卫，但不在响应里返回逐块预览；非 UTF-8 文本不提供按块重写（仅整侧版本）。
 - 整侧 modify/delete 继续使用既有 `/api/conflict/resolve`；新增的后端并不重复实现它。
-- `README.md` 仍写着「按 hunk / 行暂存尚未支持」，属于共享文件，请集成者更新说明与能力清单。
+- `README.md` 已同步更新能力说明与 W3 测试脚本，不再是“按 hunk / 行暂存尚未支持”。

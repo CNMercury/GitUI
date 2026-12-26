@@ -13,6 +13,18 @@ const MAX_PATCH_BYTES = 4 * 1024 * 1024;
 const ACTIONS = new Set(['stage', 'unstage', 'discard']);
 const SCOPES = new Set(['staged', 'unstaged']);
 const CHOICES = new Set(['ours', 'theirs', 'both']);
+const UTF8_VALIDATOR = new TextDecoder('utf-8', { fatal: true });
+
+// Decoding through execFile/toString('utf8') replaces invalid bytes with
+// U+FFFD. Building a patch from that text and re-encoding it as UTF-8 would
+// silently corrupt a non-UTF-8 file, so patch writes must be refused first.
+export function isValidUtf8(buffer) {
+  try { UTF8_VALIDATOR.decode(buffer); return true; } catch { return false; }
+}
+
+function hasReplacementChar(text) {
+  return typeof text === 'string' && text.includes('\uFFFD');
+}
 
 function fail(message, code, status = 400, detail = null) {
   return new GitrailError(message, { status, code, detail });
@@ -201,6 +213,53 @@ function formatRange(start, count) {
   return String(start) + ',' + String(count);
 }
 
+// File-level headers describe the whole file, while buildSelectionPatch only
+// emits a subset of hunks. A partial selection of a brand-new file must no
+// longer look like "new file mode" (and a partial selection of a deleted file
+// must no longer look like "deleted file mode"), otherwise git apply rejects
+// the patch with "depends on old contents" / "still has contents". A staged
+// rename keeps its rename metadata in the input diff, but a hunk-only unstage
+// must only touch the new path and leave the rename itself staged.
+function classifyFileHeader(headerLines) {
+  let diffLine = null;
+  let minus = null;
+  let plus = null;
+  let isNew = false;
+  let isDeleted = false;
+  let isRename = false;
+  for (const line of headerLines) {
+    if (line.startsWith('diff --git ')) diffLine = line;
+    else if (line.startsWith('new file mode ')) isNew = true;
+    else if (line.startsWith('deleted file mode ')) isDeleted = true;
+    else if (line.startsWith('rename from ') || line.startsWith('rename to ')
+      || line.startsWith('copy from ') || line.startsWith('copy to ')) isRename = true;
+    else if (line.startsWith('--- ')) minus = line.slice(4);
+    else if (line.startsWith('+++ ')) plus = line.slice(4);
+  }
+  if (minus === '/dev/null') isNew = true;
+  if (plus === '/dev/null') isDeleted = true;
+  return { diffLine, minus, plus, isNew, isDeleted, isRename };
+}
+
+function pathWithPrefix(token, prefix) {
+  if (typeof token !== 'string') return token;
+  if (token.startsWith('a/') || token.startsWith('b/')) return prefix + '/' + token.slice(2);
+  if (token.startsWith('"a/') || token.startsWith('"b/')) return '"' + prefix + '/' + token.slice(3);
+  return token;
+}
+
+// Build a plain "modify existing file" header for a partial patch. The index
+// line and rename/mode metadata are deliberately dropped: they describe the
+// original full change and do not match the intermediate blob/tree created by
+// selecting only some lines.
+function existingFileHeader(info) {
+  const source = info.plus && info.plus !== '/dev/null' ? info.plus : info.minus;
+  if (!source) return null;
+  const minus = pathWithPrefix(source, 'a');
+  const plus = pathWithPrefix(source, 'b');
+  return ['diff --git ' + minus + ' ' + plus, '--- ' + minus, '+++ ' + plus];
+}
+
 // Build a patch for a subset of change lines.
 //   direction='apply':  old (index/worktree) -> partially changed new side.
 //                       Used with: git apply --cached (stage).
@@ -213,6 +272,8 @@ export function buildSelectionPatch(parsed, selections, direction = 'apply') {
   if (direction !== 'apply' && direction !== 'revert') throw new Error('invalid direction');
   const normalized = normalizeSelections(parsed, selections);
   let deltaBefore = 0;
+  let totalOldCount = 0;
+  let totalNewCount = 0;
   const outputLines = [];
   for (const selection of normalized) {
     const hunk = parsed.hunks[selection.hunk];
@@ -268,8 +329,18 @@ export function buildSelectionPatch(parsed, selections, direction = 'apply') {
     outputLines.push('@@ -' + formatRange(oldStart, oldCount) + ' +' + formatRange(newStart, newCount) + ' @@' + hunk.suffix);
     for (const line of emitted) outputLines.push(line);
     deltaBefore += newCount - oldCount;
+    totalOldCount += oldCount;
+    totalNewCount += newCount;
   }
-  const result = parsed.headerLines.concat(outputLines).join('\n') + (parsed.endNewline ? '\n' : '');
+  const headerInfo = classifyFileHeader(parsed.headerLines);
+  let headerLines = parsed.headerLines;
+  const partialHeader = existingFileHeader(headerInfo);
+  if (partialHeader) {
+    if (headerInfo.isRename) headerLines = partialHeader;
+    else if (direction === 'apply' && headerInfo.isDeleted && totalNewCount > 0) headerLines = partialHeader;
+    else if (direction === 'revert' && headerInfo.isNew && totalOldCount > 0) headerLines = partialHeader;
+  }
+  const result = headerLines.concat(outputLines).join('\n') + (parsed.endNewline ? '\n' : '');
   return { patch: result, selections: normalized };
 }
 
@@ -349,10 +420,13 @@ export async function applyPatchSelection(repo, input = {}) {
   const diff = await getDiff(repo, rel, scope === 'staged');
   if (diff.binary) throw fail('二进制文件不支持按块或按行操作，请使用整文件操作。', 'BINARY_PATCH_UNSUPPORTED', 409);
   if (diff.truncated) throw fail('差异内容过大，无法安全按块操作。', 'PATCH_TOO_LARGE', 409);
-  const digest = sha256Hex(diff.patch);
-  if (typeof input.digest === 'string' && input.digest && input.digest.toLowerCase() !== digest) {
-    throw fail('差异已变化，请刷新后重新选择。', 'PATCH_STALE', 409);
+  if (hasReplacementChar(diff.patch)) {
+    throw fail('该文件不是有效的 UTF-8 文本。为避免写坏文件，已拒绝按块/按行操作，请使用整文件暂存、取消暂存或丢弃。', 'NON_UTF8_TEXT_UNSUPPORTED', 409);
   }
+  const digest = sha256Hex(diff.patch);
+  const suppliedDigest = typeof input.digest === 'string' ? input.digest.trim().toLowerCase() : '';
+  if (!suppliedDigest) throw fail('缺少差异指纹，请刷新后重试。', 'PATCH_DIGEST_REQUIRED', 400);
+  if (suppliedDigest !== digest) throw fail('差异已变化，请刷新后重新选择。', 'PATCH_STALE', 409);
   const parsed = parseSelectionDiff(diff.patch);
   if (parsed.hunks.length === 0) throw fail('该文件没有可操作的文本改动。', 'NO_TEXT_CHANGES', 409);
   const normalized = normalizeSelections(parsed, input.selections);
@@ -394,21 +468,35 @@ const CONFLICT_KINDS = {
   DD: 'both-deleted',
 };
 
-function cleanLine(line) {
-  return line.endsWith('\r') ? line.slice(0, -1) : line;
+// Git's conflict-marker-size attribute allows marker runs longer than the
+// default seven characters. Detect seven-or-more runs and require the markers
+// of one block to be the same width (so content that happens to contain a
+// shorter "=======" line does not get mistaken for the separator).
+const MARKER_PATTERNS = [
+  ['open', /^<{7,}(?=[ \t]|$)/],
+  ['base', /^\|{7,}(?=[ \t]|$)/],
+  ['separator', /^={7,}(?=[ \t]|$)/],
+  ['close', /^>{7,}(?=[ \t]|$)/],
+];
+
+function markerInfo(line) {
+  for (const [kind, pattern] of MARKER_PATTERNS) {
+    const match = pattern.exec(line);
+    if (match) return { kind, width: match[0].length };
+  }
+  return null;
 }
 
-function isOpenMarker(line) { return /^<{7}(?: |\t|$)/.test(line); }
-function isBaseMarker(line) { return /^\|{7}(?: |\t|$)/.test(line); }
-function isSepMarker(line) { return /^={7}(?: |\t|$)/.test(line); }
-function isCloseMarker(line) { return /^>{7}(?: |\t|$)/.test(line); }
-
 function markerKind(line) {
-  if (isOpenMarker(line)) return 'open';
-  if (isBaseMarker(line)) return 'base';
-  if (isSepMarker(line)) return 'separator';
-  if (isCloseMarker(line)) return 'close';
-  return null;
+  const info = markerInfo(line);
+  return info ? info.kind : null;
+}
+
+function markerLabel(line) {
+  const info = markerInfo(line);
+  if (!info) return null;
+  const label = line.slice(info.width).replace(/^[ \t]/, '').replace(/\r$/, '');
+  return label || null;
 }
 
 function cleanConflictLine(line) {
@@ -425,19 +513,22 @@ export function analyzeConflictText(text) {
   let i = 0;
   while (i < lines.length) {
     const line = cleanConflictLine(lines[i]);
-    if (!isOpenMarker(line)) {
+    const open = markerInfo(line);
+    if (!open || open.kind !== 'open') {
       if (line === '' || lines[i] === '') { i += 1; continue; }
       i += 1;
       continue;
     }
+    const width = open.width;
     let j = i + 1;
     let baseAt = -1;
     let sepAt = -1;
     while (j < lines.length) {
       const cur = cleanConflictLine(lines[j]);
-      if (isOpenMarker(cur)) break;
-      if (isBaseMarker(cur) && baseAt === -1) baseAt = j;
-      if (isSepMarker(cur)) { sepAt = j; break; }
+      const info = markerInfo(cur);
+      if (info && info.kind === 'open') break;
+      if (info && info.kind === 'base' && info.width === width && baseAt === -1) { baseAt = j; j += 1; continue; }
+      if (info && info.kind === 'separator' && info.width === width) { sepAt = j; break; }
       j += 1;
     }
     if (sepAt === -1 || (baseAt !== -1 && baseAt > sepAt)) {
@@ -448,8 +539,9 @@ export function analyzeConflictText(text) {
     let k = sepAt + 1;
     while (k < lines.length) {
       const cur = cleanConflictLine(lines[k]);
-      if (isOpenMarker(cur)) break;
-      if (isCloseMarker(cur)) { closeAt = k; break; }
+      const info = markerInfo(cur);
+      if (info && info.kind === 'open') break;
+      if (info && info.kind === 'close' && info.width === width) { closeAt = k; break; }
       k += 1;
     }
     if (closeAt === -1) {
@@ -464,9 +556,9 @@ export function analyzeConflictText(text) {
       index: blocks.length,
       startLine: i + 1,
       endLine: closeAt + 1,
-      oursLabel: cleanConflictLine(line).replace(/^<{7}\s?/, '') || null,
-      baseLabel: baseAt === -1 ? null : (cleanConflictLine(lines[baseAt]).replace(/^\|{7}\s?/, '') || null),
-      theirsLabel: cleanConflictLine(lines[closeAt]).replace(/^>{7}\s?/, '') || null,
+      oursLabel: markerLabel(line),
+      baseLabel: baseAt === -1 ? null : markerLabel(cleanConflictLine(lines[baseAt])),
+      theirsLabel: markerLabel(cleanConflictLine(lines[closeAt])),
       ours: oursLines,
       base: baseLines,
       theirs: theirsLines,
@@ -546,7 +638,10 @@ async function readStageVersion(repo, hash, mode) {
   const res = await runGit(repo, ['cat-file', 'blob', hash], { maxBuffer: PREVIEW_LIMIT * 2 + 65536 });
   if (!res.ok) throw fail('无法读取该侧的冲突版本。', 'CONFLICT_STAGE_READ_FAILED', 500, res.output || null);
   const text = res.stdout;
-  const binary = text.includes('\u0000');
+  // runGit decoded the blob as UTF-8; a replacement character means the blob
+  // is not valid UTF-8. Treat it as non-previewable instead of showing or
+  // feeding corrupted text into a later write.
+  const binary = text.includes('\u0000') || text.includes('\uFFFD');
   return { exists: true, mode, size, binary, text: binary ? null : text, truncated: false };
 }
 
@@ -582,29 +677,35 @@ export async function getConflictWorkbench(repo, requestedFile) {
   try { workingStat = await fs.stat(abs); } catch (error) { if (!error || error.code !== 'ENOENT') throw error; }
   let workingText = null;
   let workingBinary = false;
+  let workingEncodingInvalid = false;
   let workingSize = 0;
   let workingTruncated = false;
   let digest = '';
-  if (workingStat) {
-    if (!workingStat.isFile()) throw fail('冲突路径不是普通文件。', 'UNSAFE_PATH');
-    workingSize = workingStat.size;
-    if (workingSize > PREVIEW_LIMIT) {
-      workingTruncated = true;
-      digest = sha256Hex(await fs.readFile(abs));
-    } else {
-      const buffer = await fs.readFile(abs);
-      digest = sha256Hex(buffer);
-      workingBinary = buffer.includes(0);
-      workingText = workingBinary ? null : buffer.toString('utf8');
-    }
-  }
   let analysis = { blocks: [], residualMarkers: [] };
   let markerCount = 0;
-  if (workingText !== null) {
-    analysis = analyzeConflictText(workingText);
-    const lines = workingText.split('\n');
-    markerCount = lines.reduce((total, line) => total + (markerKind(cleanConflictLine(line)) ? 1 : 0), 0);
+  if (workingStat) {
+    if (!workingStat.isFile()) throw fail('冲突路径不是普通文件。', 'UNSAFE_PATH');
+    const buffer = await fs.readFile(abs);
+    workingSize = buffer.length;
+    digest = sha256Hex(buffer);
+    workingTruncated = workingSize > PREVIEW_LIMIT;
+    workingBinary = buffer.includes(0);
+    if (!workingBinary) {
+      const valid = isValidUtf8(buffer);
+      workingEncodingInvalid = !valid;
+      // Marker detection must not depend on whether we can return a full text
+      // preview. Large files and invalid UTF-8 text still get scanned (invalid
+      // bytes become U+FFFD but ASCII conflict markers remain intact), so the
+      // "mark resolved" guard cannot be bypassed by size or encoding.
+      const text = buffer.toString('utf8');
+      analysis = analyzeConflictText(text);
+      const lines = text.split('\n');
+      markerCount = lines.reduce((total, line) => total + (markerKind(cleanConflictLine(line)) ? 1 : 0), 0);
+      if (valid && !workingTruncated) workingText = text;
+    }
   }
+  const previewable = workingText !== null;
+  const canMarkResolved = workingBinary || (analysis.blocks.length === 0 && analysis.residualMarkers.length === 0);
   return {
     file: rel,
     code: entry.code,
@@ -615,6 +716,7 @@ export async function getConflictWorkbench(repo, requestedFile) {
     working: {
       exists: Boolean(workingStat),
       binary: workingBinary,
+      encodingInvalid: workingEncodingInvalid,
       size: workingSize,
       text: workingText,
       truncated: workingTruncated,
@@ -623,10 +725,12 @@ export async function getConflictWorkbench(repo, requestedFile) {
     base: publicVersion(stages.base),
     ours: publicVersion(stages.ours),
     theirs: publicVersion(stages.theirs),
-    blocks: publicBlocks(analysis.blocks),
+    blocks: previewable ? publicBlocks(analysis.blocks) : [],
+    blockCount: analysis.blocks.length,
     residualMarkers: analysis.residualMarkers,
     markerCount,
-    canApplyBlocks: analysis.blocks.length > 0 && workingText !== null,
+    canApplyBlocks: analysis.blocks.length > 0 && previewable,
+    canMarkResolved,
   };
 }
 
@@ -643,6 +747,9 @@ export async function resolveConflictBlocks(repo, input = {}) {
     throw error;
   }
   if (buffer.includes(0)) throw fail('二进制冲突无法按文本块解决，请采用整侧版本。', 'BINARY_CONFLICT', 409);
+  if (!isValidUtf8(buffer)) {
+    throw fail('该冲突文件不是有效的 UTF-8 文本，按块重写会破坏内容。请采用整侧版本，或手动处理后重试。', 'NON_UTF8_TEXT_UNSUPPORTED', 409);
+  }
   const text = buffer.toString('utf8');
   const digest = sha256Hex(buffer);
   if (typeof input.digest !== 'string' || input.digest !== digest) {

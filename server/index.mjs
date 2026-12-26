@@ -17,6 +17,7 @@ import {
   listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
   listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts,
 } from './git.mjs';
+import { registerPatchRoutes } from './patch-ops.mjs';
 
 const github = createGitHubService();
 const oauthStateReady = (async () => {
@@ -115,6 +116,8 @@ async function mutate(req, handler) {
   const root = await rootOf(req);
   return withLock(root, () => handler(root, req));
 }
+
+registerPatchRoutes(app, { wrap, mutate, rootOf });
 
 app.get('/api/health', (req, res) => {
   res.json({ ok: true, name: 'Gitrail', version: APP_VERSION, bundled: IS_SEA, dataDir: DATA_DIR, time: new Date().toISOString() });

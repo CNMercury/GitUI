@@ -330,6 +330,143 @@ try {
     includes(built.patch, '@@ -1,1 +1,1 @@', 'apply patch rebuilds header counts');
   }
 
+  // 6 · repaired file-level partial operations: new/deleted/renamed files and guards
+  console.log('6 · new/deleted/renamed partial operations, digest and encoding guards');
+  {
+    const t = await makeRepo('newfile-partial-unstage');
+    await t.write('seed.txt', 'seed\n'); await t.okGit('add', '.'); await t.okGit('commit', '-m', 'base');
+    await t.write('new.txt', 'a1\na2\na3\na4\na5\na6\n'); await t.okGit('add', 'new.txt');
+    let d = await selectedDiff(t.repo, 'new.txt', true);
+    eq(d.parsed.hunks.length, 1, 'staged new file has one hunk');
+    const addLines = d.parsed.hunks[0].lines.map((line, index) => line.kind === 'add' ? index : -1).filter((index) => index >= 0).slice(1);
+    await applyPatchSelection(t.repo, { file: 'new.txt', scope: 'staged', action: 'unstage', selections: [{ hunk: 0, lines: addLines }], digest: d.digest });
+    eq((await t.git('show', ':new.txt')).stdout, 'a1\n', 'partial unstage of a new file keeps only the unselected lines');
+    d = await selectedDiff(t.repo, 'new.txt', true);
+    await applyPatchSelection(t.repo, { file: 'new.txt', scope: 'staged', action: 'unstage', selections: allHunkSelections(d.parsed), digest: d.digest });
+    eq((await getStatus(t.repo)).files.find((file) => file.path === 'new.txt')?.untracked, true, 'after partial unstage, unstage all returns the new file to untracked');
+    await t.okGit('reset', '--hard', 'HEAD'); await t.okGit('clean', '-fd');
+  }
+  {
+    const t = await makeRepo('deleted-partial-stage');
+    await t.write('gone.txt', 'g1\ng2\ng3\ng4\ng5\ng6\n'); await t.okGit('add', '.'); await t.okGit('commit', '-m', 'base');
+    await fs.rm(path.join(t.repo, 'gone.txt'));
+    const d = await selectedDiff(t.repo, 'gone.txt', false);
+    eq(d.parsed.hunks.length, 1, 'deleted worktree file has one hunk');
+    await applyPatchSelection(t.repo, { file: 'gone.txt', scope: 'unstaged', action: 'stage', selections: [{ hunk: 0, lines: [2, 3] }], digest: d.digest });
+    eq((await t.git('show', ':gone.txt')).stdout, 'g1\ng2\ng5\ng6\n', 'partial stage of a deleted file keeps the unselected lines in the index');
+  }
+  {
+    const t = await makeRepo('rename-partial-unstage');
+    const rows = Array.from({ length: 14 }, (_, index) => 'r' + (index + 1));
+    await t.write('old.txt', rows.join('\n') + '\n'); await t.okGit('add', '.'); await t.okGit('commit', '-m', 'base');
+    await t.okGit('mv', 'old.txt', 'new.txt');
+    const edited = rows.slice(); edited[1] = 'r2 changed'; edited[9] = 'r10 changed';
+    await t.write('new.txt', edited.join('\n') + '\n'); await t.okGit('add', 'new.txt');
+    const status = await getStatus(t.repo);
+    eq(status.files.find((file) => file.path === 'new.txt')?.origPath, 'old.txt', 'rename status exposes origPath');
+    let d = await selectedDiff(t.repo, 'new.txt', true);
+    includes(d.parsed.headerLines.join('\n'), 'rename from old.txt', 'staged rename diff keeps rename metadata');
+    includes(d.parsed.headerLines.join('\n'), 'rename to new.txt', 'staged rename diff keeps new path');
+    eq(d.parsed.hunks.length, 2, 'rename diff only contains the two modified hunks');
+    const firstHunkLines = d.parsed.hunks[0].lines.map((line, index) => (line.kind === 'add' || line.kind === 'del' ? index : -1)).filter((index) => index >= 0);
+    await applyPatchSelection(t.repo, { file: 'new.txt', scope: 'staged', action: 'unstage', selections: [{ hunk: 0, lines: firstHunkLines }], digest: d.digest });
+    const expected = rows.slice(); expected[9] = 'r10 changed';
+    eq((await t.git('show', ':new.txt')).stdout, expected.join('\n') + '\n', 'partial unstage of a rename restores only the selected hunk in new path');
+    ok(!(await t.git('show', ':old.txt')).ok, 'rename itself stays staged after partial hunk unstage');
+  }
+  {
+    const t = await makeRepo('guards');
+    await t.write('d.txt', 'a\nb\nc\nd\ne\nf\ng\n'); await t.okGit('add', '.'); await t.okGit('commit', '-m', 'base');
+    await t.write('d.txt', 'a\nB\nc\nd\ne\nf\nG\n');
+    const d = await selectedDiff(t.repo, 'd.txt', false);
+    await expectReject(applyPatchSelection(t.repo, { file: 'd.txt', scope: 'unstaged', action: 'stage', selections: d.selections }), 'PATCH_DIGEST_REQUIRED', 'missing digest is rejected');
+    await expectReject(applyPatchSelection(t.repo, { file: 'd.txt', scope: 'unstaged', action: 'stage', selections: d.selections, digest: '' }), 'PATCH_DIGEST_REQUIRED', 'empty digest is rejected');
+    eq((await getStatus(t.repo)).files.find((file) => file.path === 'd.txt')?.staged, false, 'missing digest did not change the index');
+  }
+  {
+    const t = await makeRepo('encoding');
+    await t.write('g.txt', 'alpha\nbeta\ngamma\n'); await t.okGit('add', '.'); await t.okGit('commit', '-m', 'base');
+    const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]); // 中文 in GBK
+    await fs.writeFile(path.join(t.repo, 'g.txt'), Buffer.concat([Buffer.from('alpha\n'), gbk, Buffer.from('\nbeta\ngamma\n')]));
+    const d = await selectedDiff(t.repo, 'g.txt', false);
+    await expectReject(applyPatchSelection(t.repo, { file: 'g.txt', scope: 'unstaged', action: 'stage', selections: d.selections, digest: d.digest }), 'NON_UTF8_TEXT_UNSUPPORTED', 'non-UTF-8 line staging is explicitly rejected');
+    eq((await t.git('show', ':g.txt')).stdout, 'alpha\nbeta\ngamma\n', 'rejected non-UTF-8 staging leaves the index bytes unchanged');
+  }
+
+  // 7 · conflict marker widths, large conflicts and invalid-encoding guard
+  console.log('7 · conflict marker width, large file guard and invalid encoding');
+  {
+    const t = await makeRepo('marker-width');
+    await t.write('.gitattributes', 'm.txt conflict-marker-size=9\n'); await t.okGit('add', '.'); await t.okGit('commit', '-m', 'attrs');
+    const baseText = 'a\nb\nc\nd\ne\nf\n';
+    await t.write('m.txt', baseText); await t.okGit('add', '.'); await t.okGit('commit', '-m', 'base');
+    await t.okGit('branch', 'feature');
+    await t.write('m.txt', baseText.replace('c\n', 'c MAIN\n')); await t.okGit('commit', '-am', 'main edit');
+    await t.okGit('checkout', 'feature');
+    await t.write('m.txt', baseText.replace('c\n', 'c FEATURE\n')); await t.okGit('commit', '-am', 'feature edit');
+    await t.okGit('checkout', 'main');
+    const merge = await t.git('merge', '--no-edit', 'feature'); ok(!merge.ok, 'marker-width merge conflicts');
+    const wb = await getConflictWorkbench(t.repo, 'm.txt');
+    eq(wb.blocks.length, 1, '9-character conflict block parsed');
+    eq(wb.blockCount, 1, '9-character block counted');
+    eq(wb.residualMarkers.length, 0, '9-character block markers are not residual');
+    eq(wb.blocks[0].oursLabel, 'HEAD', '9-character open marker label parsed');
+    eq(wb.canMarkResolved, false, 'file-row mark-resolved is blocked while a block remains');
+    await resolveConflictBlocks(t.repo, { file: 'm.txt', digest: wb.digest, choices: ['theirs'] });
+    eq(await t.read('m.txt'), baseText.replace('c\n', 'c FEATURE\n'), '9-character block resolves to the chosen side');
+    const parsed = analyzeConflictText('x\n<<<<<<<<< HEAD\nours\n||||||||| base\nbase\n=========\ntheirs\n>>>>>>>>> feat\ny\n');
+    eq(parsed.blocks.length, 1, 'pure parser handles 9-character diff3 blocks');
+    eq(parsed.blocks[0].base[0], 'base', 'pure parser reads 9-character base section');
+    eq(parsed.blocks[0].theirsLabel, 'feat', 'pure parser strips the full 9-character marker width');
+  }
+  {
+    const t = await makeRepo('large-conflict');
+    const rows = Array.from({ length: 12000 }, (_, index) => 'row ' + String(index).padStart(5, '0') + ' ' + 'x'.repeat(100));
+    const baseText = rows.join('\n') + '\n';
+    const mainRows = rows.slice(); mainRows[10] += ' MAIN'; mainRows[9000] += ' MAIN';
+    const featureRows = rows.slice(); featureRows[10] += ' FEATURE'; featureRows[9000] += ' FEATURE';
+    await t.write('big.txt', baseText); await t.okGit('add', '.'); await t.okGit('commit', '-m', 'base');
+    await t.okGit('branch', 'feature');
+    await t.write('big.txt', mainRows.join('\n') + '\n'); await t.okGit('commit', '-am', 'main edit');
+    await t.okGit('checkout', 'feature');
+    await t.write('big.txt', featureRows.join('\n') + '\n'); await t.okGit('commit', '-am', 'feature edit');
+    await t.okGit('checkout', 'main');
+    const merge = await t.git('merge', '--no-edit', 'feature'); ok(!merge.ok, 'large merge conflicts');
+    const wb = await getConflictWorkbench(t.repo, 'big.txt');
+    eq(wb.working.truncated, true, 'large conflicted file is truncated for preview');
+    eq(wb.blocks.length, 0, 'large conflicted file does not return preview blocks');
+    eq(wb.blockCount, 2, 'large conflicted file still reports its conflict block count');
+    eq(wb.markerCount, 6, 'large conflicted file still counts markers');
+    eq(wb.canMarkResolved, false, 'large conflicted file blocks the mark-resolved shortcut');
+    eq(wb.canApplyBlocks, false, 'large conflicted file cannot apply preview blocks');
+  }
+  {
+    const t = await makeRepo('conflict-bad-encoding');
+    const baseText = 'alpha\nbeta\ngamma\ndelta\n';
+    await t.write('u.txt', baseText); await t.okGit('add', '.'); await t.okGit('commit', '-m', 'base');
+    await t.okGit('branch', 'feature');
+    await t.write('u.txt', baseText.replace('beta\n', 'beta MAIN\n')); await t.okGit('commit', '-am', 'main edit');
+    await t.okGit('checkout', 'feature');
+    await t.write('u.txt', baseText.replace('beta\n', 'beta FEATURE\n')); await t.okGit('commit', '-am', 'feature edit');
+    await t.okGit('checkout', 'main');
+    const merge = await t.git('merge', '--no-edit', 'feature'); ok(!merge.ok, 'encoding merge conflicts');
+    const file = path.join(t.repo, 'u.txt');
+    const before = Buffer.from((await fs.readFile(file)).toString('utf8').replace('beta MAIN', 'beta \u4e2d\u6587'), 'utf8');
+    const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4]);
+    const needle = Buffer.from('\u4e2d\u6587', 'utf8');
+    const at = before.indexOf(needle);
+    const raw = Buffer.concat([before.subarray(0, at), gbk, before.subarray(at + needle.length)]);
+    await fs.writeFile(file, raw);
+    const wb = await getConflictWorkbench(t.repo, 'u.txt');
+    eq(wb.working.binary, false, 'invalid UTF-8 text is not mislabelled as binary');
+    eq(wb.working.encodingInvalid, true, 'invalid UTF-8 working text is flagged');
+    eq(wb.blocks.length, 0, 'invalid UTF-8 text does not expose preview blocks');
+    eq(wb.canApplyBlocks, false, 'invalid UTF-8 text cannot apply blocks');
+    eq(wb.canMarkResolved, false, 'invalid UTF-8 text stops the mark-resolved shortcut');
+    await expectReject(resolveConflictBlocks(t.repo, { file: 'u.txt', digest: wb.digest, choices: ['ours'] }), 'NON_UTF8_TEXT_UNSUPPORTED', 'invalid UTF-8 block write is rejected');
+    ok(Buffer.compare(await fs.readFile(file), raw) === 0, 'rejected invalid UTF-8 block write leaves the file byte-identical');
+  }
+
   console.log('PATCH_OPS_OK checks=' + checks);
 } finally {
   await fs.rm(ROOT, { recursive: true, force: true }).catch(() => {});

@@ -285,8 +285,17 @@ export function ChangesPage() {
         setSelection(makeSelection(file, 'conflict'));
         return;
       }
-      if (workbench.blocks.length > 0) {
-        toast('仍有 ' + workbench.blocks.length + ' 个冲突块没有选择解决方式。', 'error');
+      // blockCount also covers files too large (or not UTF-8) to return as
+      // preview blocks; blocks may be empty in that case while conflict
+      // markers still exist on disk.
+      const unresolvedBlocks = typeof workbench.blockCount === 'number' ? workbench.blockCount : workbench.blocks.length;
+      if (unresolvedBlocks > 0) {
+        toast('仍有 ' + unresolvedBlocks + ' 个冲突块没有选择解决方式。', 'error');
+        setSelection(makeSelection(file, 'conflict'));
+        return;
+      }
+      if (workbench.canMarkResolved === false) {
+        toast('无法确认该冲突文件已没有残留标记，请先在冲突工作台查看并处理，再重试。', 'error');
         setSelection(makeSelection(file, 'conflict'));
         return;
       }

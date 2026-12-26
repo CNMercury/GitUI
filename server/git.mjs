@@ -495,7 +495,17 @@ export async function getDiff(repo, file, staged = false) {
   if (!untracked) {
     const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=3'];
     if (staged) args.push('--cached');
-    args.push('--', spec);
+    // A staged rename is reported by status as path=new (+origPath=old). A
+    // pathspec limited to the new path makes Git print the file as brand new,
+    // hiding the rename and making partial unstage impossible to reason about.
+    // Include both sides and explicitly ask for rename detection so the diff
+    // contains only the real modifications plus rename metadata.
+    let specs = [spec];
+    if (changed.origPath) {
+      specs = [literalPathspec(changed.path), literalPathspec(changed.origPath)];
+      args.push('--find-renames');
+    }
+    args.push('--', ...specs);
     const r = await runGit(repo, args, { allowNoDiff: true });
     if (!r.ok && r.code !== 1) throw gitErrorFromResult(r);
     patch = r.stdout;

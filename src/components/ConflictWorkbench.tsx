@@ -160,6 +160,7 @@ export function ConflictWorkbench({ repoPath, file, refreshKey, onResolveWhole }
   if (!data) return null;
 
   const blockCount = data.blocks.length;
+  const totalBlockCount = typeof data.blockCount === 'number' ? data.blockCount : blockCount;
   const chosenCount = choices.filter(Boolean).length;
   const allChosen = blockCount > 0 && chosenCount === blockCount;
   const hasResidual = data.residualMarkers.length > 0;
@@ -198,19 +199,26 @@ export function ConflictWorkbench({ repoPath, file, refreshKey, onResolveWhole }
       ? { text: '当前分支删除了此文件，传入版本修改了它。请选择要保留的结果。', ours: '接受当前分支的删除（ours）', theirs: '保留传入版本的修改（theirs）', theirsDanger: false }
       : data.kind === 'both-deleted'
         ? { text: '双方都删除了这个文件。', ours: '确认删除（ours）', theirs: '采用传入版本（theirs）', theirsDanger: false }
-        : { text: data.working.binary ? '这是一个二进制冲突，无法按文本块选择。请采用整侧版本。' : '当前文件没有可解析的文本冲突块。请采用整侧版本，或手动编辑后重新读取。', ours: '采用当前分支版本（ours）', theirs: '采用传入版本（theirs）', theirsDanger: false };
+        : { text: data.working.encodingInvalid
+          ? '该冲突文件不是有效的 UTF-8 文本，无法安全按文本块匹配或重写。请采用整侧版本，或手动处理后重试。'
+          : data.working.truncated
+            ? '冲突文件超过 1 MB，无法在此逐块预览。请采用整侧版本，或手动处理后重新读取。'
+            : data.working.binary
+              ? '这是一个二进制冲突，无法按文本块选择。请采用整侧版本。'
+              : '当前文件没有可解析的文本冲突块。请采用整侧版本，或手动编辑后重新读取。', ours: '采用当前分支版本（ours）', theirs: '采用传入版本（theirs）', theirsDanger: false };
 
   return (
     <div className="conflict-workbench">
       {error ? <div className="inline-warning changes-stale-warning" role="alert"><CircleAlert size={16} /><span>刷新冲突工作台失败，显示的是上次结果。{error}</span><button type="button" className="btn btn--secondary btn--tiny" onClick={() => setTick((value) => value + 1)}>重新读取</button></div> : null}
       <div className="conflict-workbench__summary">
         <span className="conflict-kind-badge">{KIND_LABELS[data.kind] || data.code}</span>
-        <span>{blockCount > 0 ? '共 ' + blockCount + ' 个冲突块' : '文件级冲突'}</span>
+        <span>{totalBlockCount > 0 ? '共 ' + totalBlockCount + ' 个冲突块' : '文件级冲突'}</span>
         <span className="conflict-workbench__marker-count">冲突标记 {data.markerCount} 行</span>
         <button type="button" className="btn btn--ghost btn--tiny conflict-refresh" onClick={() => { void reload(); }} disabled={loading || busy}><RefreshCw size={13} className={loading ? 'spin' : ''} />重新读取</button>
       </div>
 
       {data.working.truncated ? <div className="inline-warning" role="alert"><TriangleAlert size={16} /><span>冲突文件超过 1 MB，无法在此按块预览。请使用整侧版本或手动处理。</span></div> : null}
+      {data.working.encodingInvalid ? <div className="inline-warning" role="alert"><TriangleAlert size={16} /><span>冲突文件不是有效的 UTF-8 文本，无法在此按块预览或重写。请使用整侧版本或手动处理。</span></div> : null}
 
       <section className="conflict-versions-section" aria-label="base、ours、theirs 三方预览">
         <div className="conflict-section-head">
@@ -231,10 +239,10 @@ export function ConflictWorkbench({ repoPath, file, refreshKey, onResolveWhole }
           <div><strong>检测到 {data.residualMarkers.length} 处残留冲突标记（第 {residualLines} 行）</strong>
             <p>文件里仍有无法归入冲突块的标记。请手动修正，或采用整侧版本后再标记已解决。残留标记存在时不会自动暂存。</p></div>
         </div>
-      ) : blockCount > 0 ? (
+      ) : totalBlockCount > 0 ? (
         <div className="conflict-marker-warning conflict-marker-warning--pending" role="status">
           <TriangleAlert size={17} aria-hidden="true" />
-          <div><strong>工作区仍有 {blockCount} 个冲突块未解决</strong>
+          <div><strong>工作区仍有 {totalBlockCount} 个冲突块未解决</strong>
             <p>文件目前包含 {data.markerCount} 行冲突标记。请在每个块中选择，再点击「应用并标记已解决」。</p></div>
         </div>
       ) : null}
