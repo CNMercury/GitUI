@@ -8,6 +8,7 @@ const LOCK_FILE = STATE_FILE + '.lock';
 const LOCK_STALE_MS = 30000;
 const LOCK_TIMEOUT_MS = 8000;
 let stateQueue = Promise.resolve();
+let stateNotice = null;
 
 function normalizeState(raw) {
   const recents = Array.isArray(raw?.recents) ? raw.recents.filter((r) => r && typeof r.path === 'string') : [];
@@ -19,13 +20,69 @@ function normalizeState(raw) {
   };
 }
 
-export async function loadState() {
+function parseState(raw) {
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return normalizeState(parsed);
+}
+
+function setStateNotice(message) {
+  stateNotice = message;
+  console.warn('[gitrail] ' + message);
+}
+
+/** A user-facing notice (without absolute paths) when a corrupt state file was quarantined. */
+export function getStateNotice() {
+  return stateNotice;
+}
+
+async function quarantineCorruptState() {
+  const backupName = path.basename(STATE_FILE) + '.corrupt-' + Date.now() + '-' + randomBytes(4).toString('hex');
+  const backupPath = path.join(path.dirname(STATE_FILE), backupName);
   try {
-    const raw = await fs.readFile(STATE_FILE, 'utf8');
-    return normalizeState(JSON.parse(raw));
-  } catch {
-    return { ...EMPTY, recents: [] };
+    await fs.rename(STATE_FILE, backupPath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      // Another process/request already quarantined the same corrupt file.
+      if (!stateNotice) setStateNotice('Gitrail 状态文件已损坏，原文件已备份隔离并重置为空状态；最近仓库和 OAuth Client ID 需要重新配置。');
+      return null;
+    }
+    try {
+      await fs.copyFile(STATE_FILE, backupPath);
+      await fs.chmod(backupPath, 0o600).catch(() => {});
+      await fs.unlink(STATE_FILE).catch(() => {});
+    } catch (copyError) {
+      if (copyError?.code === 'ENOENT') {
+        if (!stateNotice) setStateNotice('Gitrail 状态文件已损坏，原文件已备份隔离并重置为空状态；最近仓库和 OAuth Client ID 需要重新配置。');
+        return null;
+      }
+      throw copyError;
+    }
   }
+  setStateNotice('Gitrail 状态文件已损坏，原文件已备份为 ' + backupName + ' 并隔离；最近仓库和 OAuth Client ID 已重置。');
+  return backupName;
+}
+
+export async function loadState() {
+  let raw;
+  try {
+    raw = await fs.readFile(STATE_FILE, 'utf8');
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { ...EMPTY, recents: [] };
+    throw error;
+  }
+  const parsed = parseState(raw);
+  if (parsed) return parsed;
+  try {
+    await quarantineCorruptState();
+  } catch {
+    setStateNotice('Gitrail 状态文件已损坏且无法备份，已停止写入以避免覆盖原文件；请检查数据目录权限。');
+    const failure = new Error(stateNotice);
+    failure.code = 'STATE_CORRUPT_BACKUP_FAILED';
+    throw failure;
+  }
+  return { ...EMPTY, recents: [] };
 }
 
 function enqueue(task) {

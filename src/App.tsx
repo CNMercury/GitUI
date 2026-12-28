@@ -99,6 +99,7 @@ export default function App() {
         if (!alive) return;
         setServiceOnline(true);
         setBootstrapInfo(boot);
+        if (boot.stateNotice) toast(boot.stateNotice, 'error');
         let preferred: string | null = null;
         if (window.location.hash !== '#/welcome') {
           try { preferred = window.localStorage.getItem(LAST_REPO_KEY); } catch {}
@@ -286,7 +287,7 @@ export default function App() {
   }
   if (!repo) {
     const boot = bootstrapInfo ?? { version: '1.4.0', recents: [], defaultRepo: null, demoPresent: false };
-    return <><LandingPage bootstrap={boot} theme={themeState} setTheme={changeTheme} onOpened={handleOpened} initialNotice={landingNotice} serviceOnline={serviceOnline} /><ToastStack toasts={toasts} onDismiss={handleToastDismiss} /></>;
+    return <><LandingPage bootstrap={boot} theme={themeState} setTheme={changeTheme} onOpened={handleOpened} initialNotice={landingNotice || boot.stateNotice || null} serviceOnline={serviceOnline} /><ToastStack toasts={toasts} onDismiss={handleToastDismiss} /></>;
   }
   const value = {
     repo, version, refresh, navigate, viewCommit, focusCommit, clearFocusCommit, toast, openModal, closeModal, confirm,

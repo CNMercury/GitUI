@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { sanitizeErrorText } from './security.mjs';
 
 // A small in-memory task registry for cancellable Git network operations.
 // Git commands run in child processes; the task AbortSignal is forwarded to them
@@ -24,10 +25,10 @@ export function isCancellation(error) {
 function serializeError(error) {
   if (!error) return { message: '操作失败', code: 'UNKNOWN', status: null, detail: null };
   return {
-    message: typeof error.message === 'string' && error.message ? error.message : '操作失败',
+    message: typeof error.message === 'string' && error.message ? (sanitizeErrorText(error.message, { maxLength: 1000 }) || '操作失败') : '操作失败',
     code: typeof error.code === 'string' ? error.code : 'UNKNOWN',
     status: typeof error.status === 'number' ? error.status : null,
-    detail: typeof error.detail === 'string' ? error.detail.slice(0, 4000) : null,
+    detail: typeof error.detail === 'string' ? (sanitizeErrorText(error.detail, { maxLength: 4000 }) || null) : null,
   };
 }
 

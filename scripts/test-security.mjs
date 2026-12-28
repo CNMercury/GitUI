@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import * as git from '../server/git.mjs';
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from '../server/github.mjs';
+import { validateCloneRequest } from '../server/repos.mjs';
 import { createSessionToken, sanitizeErrorText, sessionTokenMatches } from '../server/security.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -291,7 +292,7 @@ console.log('3 · streaming Release asset uploads');
   eq(uploads.length, 1, 'empty stream is rejected');
 }
 
-console.log('4 · OAuth flow concurrency');
+console.log('4 · OAuth flow concurrency and latest-generation guard');
 {
   const repo = path.join(SANDBOX, 'oauth-repo');
   fs.mkdirSync(repo, { recursive: true });
@@ -318,48 +319,73 @@ console.log('4 · OAuth flow concurrency');
       return jsonResponse({ message: 'not found' }, 404);
     };
     const service = createGitHubService({ fetchImpl, env: {}, ghTokenProvider: async () => null, oauthClientId: 'Ov23liSecurityClient01' });
+    // Starting a newer flow supersedes the earlier pending flow, and coalesces overlapping polls for the latest one.
     const first = await service.startDeviceAuthorization();
     const second = await service.startDeviceAuthorization();
     now += 5000;
-    const pollFirst1 = service.pollDeviceAuthorization(first.flowId);
-    const pollFirst2 = service.pollDeviceAuthorization(first.flowId);
+    eq((await service.pollDeviceAuthorization(first.flowId)).status, 'cancelled', 'starting a newer flow cancels the older pending flow');
+    eq(tokenRequests.length, 0, 'superseded flow is not exchanged at GitHub');
+    const pollSecond1 = service.pollDeviceAuthorization(second.flowId);
+    const pollSecond2 = service.pollDeviceAuthorization(second.flowId);
     await new Promise((resolve) => setImmediate(resolve));
-    eq(tokenRequests.length, 1, 'overlapping polls for one flow make a single token request');
-    pending.get('device-1').resolve(jsonResponse({ access_token: 'oauth-token-A' }));
-    const [resultFirst1, resultFirst2] = await Promise.all([pollFirst1, pollFirst2]);
-    eq(resultFirst1.status, 'complete', 'first overlapping poll completes');
-    eq(resultFirst2.status, 'complete', 'second overlapping poll shares the same result');
-    eq((await service.pollDeviceAuthorization(second.flowId)).status, 'cancelled', 'another pending flow cannot overwrite the winner');
+    eq(tokenRequests.length, 1, 'overlapping polls for the latest flow make a single token request');
+    eq(tokenRequests[0], 'device-2', 'only the latest flow is polled');
+    pending.get('device-2').resolve(jsonResponse({ access_token: 'oauth-token-B' }));
+    const [resultSecond1, resultSecond2] = await Promise.all([pollSecond1, pollSecond2]);
+    eq(resultSecond1.status, 'complete', 'latest overlapping poll completes');
+    eq(resultSecond2.status, 'complete', 'second overlapping poll shares the same result');
     let overview = await service.overview(repo);
-    eq(overview.auth.source, 'oauth', 'winner is active oauth source'); eq(overview.auth.login, 'user-A', 'winner session is active');
+    eq(overview.auth.source, 'oauth', 'winner is active oauth source'); eq(overview.auth.login, 'user-B', 'winner session is active');
 
-    const third = await service.startDeviceAuthorization(); now += 5000;
+    // An older poll already in flight when a new flow starts must never verify or install its token.
+    const third = await service.startDeviceAuthorization();
+    now += 5000;
     const pollThird = service.pollDeviceAuthorization(third.flowId);
     await new Promise((resolve) => setImmediate(resolve));
     eq(tokenRequests.at(-1), 'device-3', 'third flow requested a token');
-    eq(service.cancelDeviceAuthorization(third.flowId).status, 'cancelled', 'cancel accepted while poll is in flight');
+    const fourth = await service.startDeviceAuthorization();
     pending.get('device-3').resolve(jsonResponse({ access_token: 'oauth-token-C' }));
-    eq((await pollThird).status, 'cancelled', 'late token response cannot revive a cancelled flow');
-    ok(!userTokens.includes('oauth-token-C'), 'cancelled token is never verified or installed');
-
-    const fourth = await service.startDeviceAuthorization(); now += 5000;
+    eq((await pollThird).status, 'cancelled', 'late token of a superseded flow is discarded');
+    ok(!userTokens.includes('oauth-token-C'), 'superseded token is never verified or installed');
+    overview = await service.overview(repo);
+    eq(overview.auth.login, 'user-B', 'superseded flow does not overwrite the current session');
+    now += 5000;
     const pollFourth = service.pollDeviceAuthorization(fourth.flowId);
     await new Promise((resolve) => setImmediate(resolve));
-    await service.disconnect();
     pending.get('device-4').resolve(jsonResponse({ access_token: 'oauth-token-D' }));
-    eq((await pollFourth).status, 'cancelled', 'disconnect cancels the in-flight flow');
+    eq((await pollFourth).status, 'complete', 'newest flow completes after the older late response');
+    overview = await service.overview(repo);
+    eq(overview.auth.login, 'user-D', 'newest flow owns the session');
+
+    // Cancel while the token exchange is in flight.
+    const fifth = await service.startDeviceAuthorization(); now += 5000;
+    const pollFifth = service.pollDeviceAuthorization(fifth.flowId);
+    await new Promise((resolve) => setImmediate(resolve));
+    eq(service.cancelDeviceAuthorization(fifth.flowId).status, 'cancelled', 'cancel accepted while poll is in flight');
+    pending.get('device-5').resolve(jsonResponse({ access_token: 'oauth-token-E' }));
+    eq((await pollFifth).status, 'cancelled', 'late token response cannot revive a cancelled flow');
+    ok(!userTokens.includes('oauth-token-E'), 'cancelled token is never verified or installed');
+
+    // Disconnect supersedes any pending flow; a late token cannot reconnect.
+    const sixth = await service.startDeviceAuthorization(); now += 5000;
+    const pollSixth = service.pollDeviceAuthorization(sixth.flowId);
+    await new Promise((resolve) => setImmediate(resolve));
+    await service.disconnect();
+    pending.get('device-6').resolve(jsonResponse({ access_token: 'oauth-token-F' }));
+    eq((await pollSixth).status, 'cancelled', 'disconnect cancels the in-flight flow');
     overview = await service.overview(repo);
     eq(overview.auth.authenticated, false, 'late token after disconnect does not reconnect');
 
-    const fifth = await service.startDeviceAuthorization(); const sixth = await service.startDeviceAuthorization(); now += 5000;
-    const pollFifth = service.pollDeviceAuthorization(fifth.flowId); const pollSixth = service.pollDeviceAuthorization(sixth.flowId);
+    // A personal-token login supersedes an in-flight OAuth flow as well.
+    const seventh = await service.startDeviceAuthorization(); now += 5000;
+    const pollSeventh = service.pollDeviceAuthorization(seventh.flowId);
     await new Promise((resolve) => setImmediate(resolve));
-    pending.get('device-5').resolve(jsonResponse({ access_token: 'oauth-token-E' }));
-    eq((await pollFifth).status, 'complete', 'first racing flow wins');
-    pending.get('device-6').resolve(jsonResponse({ access_token: 'oauth-token-F' }));
-    eq((await pollSixth).status, 'cancelled', 'second racing flow cannot overwrite the winner');
+    await service.connect('github_pat_connect_test_123456789');
+    pending.get('device-7').resolve(jsonResponse({ access_token: 'oauth-token-G' }));
+    eq((await pollSeventh).status, 'cancelled', 'token login cancels the in-flight OAuth flow');
+    ok(!userTokens.includes('oauth-token-G'), 'stale OAuth token is not verified after token login');
     overview = await service.overview(repo);
-    eq(overview.auth.login, 'user-E', 'winner remains active after the late response');
+    eq(overview.auth.source, 'session', 'token login remains the active source');
   } finally { Date.now = realNow; }
 }
 
@@ -412,6 +438,61 @@ console.log('5 · state.json read-modify-write concurrency');
   ok(!fs.existsSync(path.join(crossDir, 'state.json.lock')), 'cross-process lock released');
 }
 
+console.log('5b · corrupt state.json is quarantined, backed up and reported');
+{
+  const stateUrl = pathToFileURL(path.join(ROOT, 'server', 'state.mjs')).href;
+  const corruptText = '{"recents":[{"path":"C:/keep/me","name":"keep-me"}],"githubOAuthClientId":"Ov23liKeepClient01"';
+  const corruptDir = path.join(SANDBOX, 'state-corrupt');
+  fs.mkdirSync(corruptDir, { recursive: true });
+  fs.writeFileSync(path.join(corruptDir, 'state.json'), corruptText);
+  const script = [
+    'const st = await import(' + JSON.stringify(stateUrl) + ');',
+    'const s = await st.loadState();',
+    'if (s.recents.length !== 0 || s.githubOAuthClientId !== null) throw new Error("corrupt content leaked into normalized state");',
+    'const notice = st.getStateNotice();',
+    'if (!notice || !notice.includes("损坏") || !notice.includes("备份")) throw new Error("missing state notice: " + notice);',
+    'if (notice.includes(process.env.GITRAIL_DATA_DIR)) throw new Error("notice leaks absolute path");',
+    'await st.rememberRepo("C:/recovered/repo", "recovered");',
+    'const next = await st.loadState();',
+    'if (!next.recents.some((entry) => entry.name === "recovered")) throw new Error("state not writable after quarantine");',
+    'console.log("STATE_CORRUPT_OK");',
+  ].join('\n');
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: ROOT, env: { ...process.env, GITRAIL_DATA_DIR: corruptDir }, encoding: 'utf8', timeout: 60000 });
+  eq(run.status, 0, 'corrupt state worker exits cleanly: ' + run.stderr);
+  const backups = fs.readdirSync(corruptDir).filter((name) => name.startsWith('state.json.corrupt-'));
+  eq(backups.length, 1, 'exactly one quarantine backup is created');
+  eq(fs.readFileSync(path.join(corruptDir, backups[0]), 'utf8'), corruptText, 'backup preserves the corrupt file bytes');
+  const recovered = JSON.parse(fs.readFileSync(path.join(corruptDir, 'state.json'), 'utf8'));
+  eq(recovered.recents[0].name, 'recovered', 'new state is written only after quarantine');
+  ok(!fs.existsSync(path.join(corruptDir, 'state.json.lock')), 'corrupt state lock released');
+
+  const arrayDir = path.join(SANDBOX, 'state-corrupt-array');
+  fs.mkdirSync(arrayDir, { recursive: true });
+  fs.writeFileSync(path.join(arrayDir, 'state.json'), '[]');
+  const arrayScript = 'const st = await import(' + JSON.stringify(stateUrl) + '); const s = await st.loadState(); if (s.recents.length !== 0 || !st.getStateNotice()) throw new Error("array state not quarantined");';
+  const arrayRun = spawnSync(process.execPath, ['--input-type=module', '-e', arrayScript], { cwd: ROOT, env: { ...process.env, GITRAIL_DATA_DIR: arrayDir }, encoding: 'utf8', timeout: 60000 });
+  eq(arrayRun.status, 0, 'non-object state JSON is quarantined: ' + arrayRun.stderr);
+  ok(fs.readdirSync(arrayDir).some((name) => name.startsWith('state.json.corrupt-')), 'non-object state gets a backup');
+
+  const httpDir = path.join(SANDBOX, 'state-corrupt-http');
+  fs.mkdirSync(httpDir, { recursive: true });
+  const httpCorrupt = '{"recents":[{"path":"C:/kept/repo","name":"kept-repo"}]';
+  fs.writeFileSync(path.join(httpDir, 'state.json'), httpCorrupt);
+  const server = await startTempServer(httpDir);
+  try {
+    const response = await fetch('http://127.0.0.1:' + server.port + '/api/bootstrap');
+    eq(response.status, 200, 'bootstrap still succeeds after state corruption');
+    const boot = await response.json();
+    eq(boot.recents.length, 0, 'corrupt recents are not silently restored');
+    ok(typeof boot.stateNotice === 'string' && boot.stateNotice.includes('损坏') && boot.stateNotice.includes('备份'), 'bootstrap carries the quarantine notice');
+    ok(!boot.stateNotice.includes(httpDir) && !boot.stateNotice.includes('\\\\'), 'notice does not leak an absolute path');
+    const backup = fs.readdirSync(httpDir).find((name) => name.startsWith('state.json.corrupt-'));
+    ok(backup, 'HTTP bootstrap quarantined the corrupt file');
+    eq(fs.readFileSync(path.join(httpDir, backup), 'utf8'), httpCorrupt, 'HTTP backup preserves original bytes');
+    ok(!fs.existsSync(path.join(httpDir, 'state.json')), 'corrupt state is moved out of the active path');
+  } finally { await stopTempServer(server); }
+}
+
 console.log('6 · Git bridge credential boundary and error redaction');
 {
   const oldBridge = process.env.GITRAIL_GIT_BRIDGE_DIR;
@@ -427,10 +508,35 @@ console.log('6 · Git bridge credential boundary and error redaction');
     ok(!fs.existsSync(requestDir) || fs.readdirSync(requestDir).length === 0, 'no credential-bearing bridge request file was written');
     const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
     ok(!walk(bridgeDir).some((file) => fs.readFileSync(file, 'utf8').includes(secret)), 'bridge directory contains no plaintext token');
+    const secretUrl = 'https://alice:supersecret@example.test/repo.git';
+    const urlBlocked = await expectReject(git.runGit(ROOT, ['fetch', secretUrl]), 'GIT_BRIDGE_CREDENTIALS_BLOCKED');
+    eq(urlBlocked.status, 500, 'bridge URL credential rejection is explicit');
+    ok(!fs.existsSync(requestDir) || fs.readdirSync(requestDir).length === 0, 'no bridge request file was written for a credential URL');
+    ok(!walk(bridgeDir).some((file) => fs.readFileSync(file, 'utf8').includes('supersecret')), 'bridge directory contains no URL credential');
   } finally {
     if (oldBridge === undefined) delete process.env.GITRAIL_GIT_BRIDGE_DIR; else process.env.GITRAIL_GIT_BRIDGE_DIR = oldBridge;
   }
 
+  const remoteRepo = path.join(SANDBOX, 'remote-url-repo');
+  fs.mkdirSync(remoteRepo, { recursive: true });
+  rawGit(remoteRepo, ['init', '-b', 'main']);
+  const directBlocked = await expectReject(git.addRemote(remoteRepo, 'leaky', 'https://alice:supersecret@example.test/repo.git'), 'INVALID_REMOTE_URL');
+  ok(directBlocked.message.includes('凭据'), 'addRemote rejects embedded URL credentials with a clear message');
+  await expectReject(git.addRemote(remoteRepo, 'leaky2', 'https://token@github.com/octo/demo.git'), 'INVALID_REMOTE_URL');
+  await git.addRemote(remoteRepo, 'ssh', 'ssh://git@github.com/octo/demo.git');
+  await git.addRemote(remoteRepo, 'scp', 'git@github.com:octo/demo.git');
+  const cloneBlocked = await expectReject(validateCloneRequest('https://alice:supersecret@example.test/repo.git', path.join(SANDBOX, 'clone-cred')), 'INVALID_REMOTE_URL');
+  ok(cloneBlocked.message.includes('凭据'), 'clone validation rejects embedded URL credentials');
+  rawGit(remoteRepo, ['remote', 'add', 'leaky', 'https://alice:supersecret@example.test/x.git?token=querysecret']);
+  const remotes = await git.listRemotes(remoteRepo);
+  const leaky = remotes.find((remote) => remote.name === 'leaky');
+  ok(leaky && !leaky.fetchUrl.includes('supersecret') && !leaky.fetchUrl.includes('querysecret') && leaky.fetchUrl.includes('***@'), 'remote listing redacts URL credentials and query tokens');
+  eq(remotes.find((remote) => remote.name === 'ssh').fetchUrl, 'ssh://git@github.com/octo/demo.git', 'conventional ssh git user is not redacted');
+
+  const pathLeak = sanitizeErrorText('fatal: cannot open "C:\\\\Users\\\\alice\\\\private\\\\repo\\\\.git\\\\index.lock"\nat /home/alice/secret/repo\nfile:///home/alice/secret/file\n\\\\server\\\\share\\\\secret');
+  ok(!pathLeak.includes('alice') && !pathLeak.includes('/home/') && !pathLeak.includes('server'), 'redactor strips Windows, POSIX, file URL and UNC absolute paths');
+  const pathErr = await expectReject(git.findRepoRoot(path.join(SANDBOX, 'missing-repo')), 'PATH_NOT_FOUND');
+  ok(!pathErr.message.includes(SANDBOX) && pathErr.message.includes('路径不存在'), 'missing repository errors do not expose absolute paths');
   const token = createSessionToken();
   ok(token.length >= 32 && sessionTokenMatches(token, token), 'session token matches itself');
   ok(!sessionTokenMatches(token, token + 'x') && !sessionTokenMatches(token, ''), 'session token comparison rejects altered values');

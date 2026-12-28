@@ -31,13 +31,29 @@ function sourceLabel(source: GitHubAuthState['source']): string | null {
 
 function authDescription(auth: GitHubAuthState): string {
   if (auth.authenticated) {
-    if (auth.source === 'session') return '使用本次会话中的个人访问令牌。令牌只保存在内存里，关闭 Gitrail 后会自动清除。';
-    if (auth.source === 'oauth') return '已通过 GitHub 账号授权（OAuth 设备码）登录。访问令牌只保存在本次 Gitrail 进程的内存中，关闭服务后自动清除。';
+    if (auth.source === 'session') return '使用本次会话中的个人访问令牌。令牌只保存在内存里，关闭 Gitrail 后会自动清除；断开连接只会清除本次会话令牌。';
+    if (auth.source === 'oauth') return '已通过 GitHub 账号授权（OAuth 设备码）登录。访问令牌只保存在本次 Gitrail 进程的内存中，关闭服务后自动清除；断开连接只会清除 Gitrail 的会话令牌，不会在 GitHub 上撤销应用授权。';
     if (auth.source === 'environment') return '凭据来自环境变量 GITHUB_TOKEN 或 GH_TOKEN，不保存在 Gitrail 的配置中。';
     return '已复用 GitHub CLI 的登录状态，无需在 Gitrail 中重复填写令牌。';
   }
   if (auth.invalid) return '检测到的 GitHub 凭据无效或已过期。当前以匿名方式读取公开仓库；私有仓库、创建 Pull Request 和发布 Release 产物需要重新连接。';
   return '当前为匿名访问。公开仓库可以直接浏览；私有仓库、创建 Pull Request、发布 Release 产物和更高的 API 配额需要连接 GitHub。推送仍可使用本机 Git 凭据。';
+}
+
+const OAUTH_SCOPE_DESCRIPTIONS: Record<string, string> = {
+  repo: '读写你有权限访问的仓库（含私有仓库）：代码、分支、Pull Request、Release 及产物。',
+  public_repo: '读写公开仓库：代码、分支、Pull Request、Release 及产物。',
+  'read:user': '读取你的 GitHub 基本个人资料（登录名、头像等）。',
+  'user:email': '读取你的 GitHub 邮箱地址。',
+  'read:org': '读取你所属的组织与团队。',
+  workflow: '更新仓库中的 GitHub Actions 工作流文件。',
+};
+
+function oauthScopeItems(scope: string): { name: string; description: string }[] {
+  return String(scope || '')
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map((name) => ({ name, description: OAUTH_SCOPE_DESCRIPTIONS[name] || '由 GitHub 定义的其他授权范围。' }));
 }
 
 function ExternalAnchor({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
@@ -72,7 +88,7 @@ function GitHubAccountCard({
       </div>
       <div className="github-account__actions">
         {sessionSource ? (
-          <button type="button" className="btn btn--ghost btn--small" onClick={onDisconnect} disabled={disconnecting}>
+          <button type="button" className="btn btn--ghost btn--small" onClick={onDisconnect} disabled={disconnecting} title={auth.source === 'oauth' ? '仅清除 Gitrail 内存中的会话令牌，不会在 GitHub 上撤销应用授权' : '仅清除 Gitrail 本次会话中的令牌'}>
             {disconnecting ? <LoaderCircle size={14} className="spin" /> : <LogOut size={14} />}{disconnecting ? '正在清除…' : (auth.invalid ? '清除凭据' : '断开连接')}
           </button>
         ) : null}
@@ -416,6 +432,7 @@ function GitHubAuthModal({ oauth, onClose, onConnected }: { oauth: GitHubOAuthIn
   const [error, setError] = useState<string | null>(null);
   const trimmedClientId = clientId.trim();
   const clientIdValid = /^[A-Za-z0-9._-]{6,100}$/.test(trimmedClientId);
+  const scopeItems = oauthScopeItems(oauth.scope);
 
   useEffect(() => {
     if (!flow || flowStatus !== 'pending') return;
@@ -527,6 +544,15 @@ function GitHubAuthModal({ oauth, onClose, onConnected }: { oauth: GitHubOAuthIn
 
       {method === 'oauth' ? (
         <section id="github-auth-panel-oauth" role="tabpanel" aria-labelledby="github-auth-tab-oauth" className="github-oauth-panel">
+          {scopeItems.length > 0 ? (
+            <div className="github-oauth-scope">
+              <strong>本次向 GitHub 申请的权限范围 <code>{oauth.scope}</code></strong>
+              <ul>
+                {scopeItems.map((item) => <li key={item.name}><code>{item.name}</code>：{item.description}</li>)}
+              </ul>
+              <small>Gitrail 只申请上述范围；个人访问令牌所需权限见“个人访问令牌”页签。</small>
+            </div>
+          ) : null}
           {!flow ? (
             <>
               {oauthEnabled ? (
@@ -577,7 +603,7 @@ function GitHubAuthModal({ oauth, onClose, onConnected }: { oauth: GitHubOAuthIn
                   {flowStatus === 'cancelled' ? <><CircleAlert size={14} aria-hidden="true" />授权已取消。</> : null}
                   {flowStatus === 'error' ? <><CircleAlert size={14} aria-hidden="true" />授权失败，请重新获取授权码。</> : null}
                 </div>
-                <small>授权完成后会自动连接并关闭此窗口。浏览器没有打开时，也可以手动访问 {flow.verificationUri}。</small>
+                <small>授权范围：{scopeItems.length > 0 ? scopeItems.map((item) => item.name).join('、') : oauth.scope}。授权完成后会自动连接并关闭此窗口。浏览器没有打开时，也可以手动访问 {flow.verificationUri}。</small>
               </div>
               {oauthError ? <div className="form-error" role="alert"><CircleAlert size={17} /><div className="form-error__copy"><strong>{oauthError}</strong></div></div> : null}
               <div className="modal__actions">
@@ -1080,7 +1106,9 @@ export function GitHubPage() {
     setDisconnecting(true);
     try {
       const result = await gitApi.disconnectGitHub();
-      toast(result.auth.authenticated ? '已清除会话令牌，仍检测到其他 GitHub 登录方式' : '已清除 GitHub 会话凭据', 'success');
+      toast(result.auth.authenticated
+        ? (result.clearedSession ? '已清除 Gitrail 会话令牌，仍检测到其他 GitHub 登录方式' : '没有可清除的 Gitrail 会话令牌，当前仍使用其他 GitHub 登录方式')
+        : (result.clearedSession ? '已清除 Gitrail 会话令牌（不会撤销 GitHub 上的应用授权）' : '没有可清除的 Gitrail 会话令牌'), 'success');
       reload();
     } catch (caught) { toast(caught instanceof Error ? caught.message : '断开 GitHub 连接失败', 'error'); }
     finally { setDisconnecting(false); }

@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
 const DEFAULT_API_BASE = 'https://api.github.com';
 const DEFAULT_UPLOAD_BASE = 'https://uploads.github.com';
 const DEFAULT_OAUTH_BASE = 'https://github.com';
-const DEFAULT_OAUTH_SCOPE = 'repo read:user';
+export const DEFAULT_OAUTH_SCOPE = 'repo read:user';
 const ACCEPT_HEADER = 'application/vnd.github+json';
 const API_VERSION = '2022-11-28';
 const REQUEST_TIMEOUT_MS = 15000;
@@ -133,6 +133,8 @@ function createApiError(status, payload, context = {}) {
   const validationDetails = flattenedValidation(payload);
   const detail = [raw, ...validationDetails].filter(Boolean).join(' | ').slice(0, 3000) || null;
   const rate = context.rateLimit || null;
+  const authSource = typeof context.authSource === 'string' ? context.authSource : null;
+  const oauthScope = typeof context.oauthScope === 'string' && context.oauthScope.trim() ? context.oauthScope.trim() : DEFAULT_OAUTH_SCOPE;
   let code = 'GITHUB_API_ERROR';
   let message = 'GitHub API 请求失败（HTTP ' + status + '）。';
   let outStatus = status;
@@ -144,13 +146,25 @@ function createApiError(status, payload, context = {}) {
   } else if ((status === 403 || status === 429) && (rate?.remaining === 0 || /rate limit|secondary rate/i.test(raw))) {
     code = 'GITHUB_RATE_LIMITED';
     outStatus = 429;
-    message = 'GitHub API 请求次数已达上限，请稍后重试' + resetHint(rate) + '。连接 GitHub 账号可获得更高配额。';
+    message = 'GitHub API 请求次数已达上限，请稍后重试' + resetHint(rate) + '。'
+      + (authSource ? '已连接的 GitHub 账号同样受配额限制，请等待配额重置。' : '连接 GitHub 账号可获得更高配额。');
   } else if (status === 403) {
     code = 'GITHUB_FORBIDDEN';
     outStatus = 403;
-    message = context.forbiddenMessage || (/not accessible|resource not accessible|permission/i.test(raw)
-      ? '当前 GitHub 凭据缺少执行此操作所需的权限。创建 Pull Request 需要 Pull requests 写入权限；读取私有仓库需要仓库读取权限。'
-      : '当前 GitHub 凭据无权执行此操作，请确认你拥有该仓库的访问权限。');
+    const oauthHint = authSource === 'oauth'
+      ? '当前使用 GitHub 账号授权（申请的 scope：' + oauthScope + '）；若仍被拒绝，请检查组织权限、仓库规则或 SAML SSO 授权。'
+      : '';
+    if (context.forbiddenMessage) {
+      message = context.forbiddenMessage + (oauthHint ? ' ' + oauthHint : '');
+    } else if (authSource === 'oauth') {
+      message = (/not accessible|resource not accessible|permission/i.test(raw)
+        ? 'GitHub 拒绝了这次操作。'
+        : '当前 GitHub 账号无权执行此操作，请确认你拥有该仓库的访问权限。') + oauthHint;
+    } else {
+      message = /not accessible|resource not accessible|permission/i.test(raw)
+        ? '当前 GitHub 凭据缺少执行此操作所需的权限。读取私有仓库至少需要 Contents 读取（classic：repo）；创建 Pull Request 需要 Pull requests 写入；发布 Release 及附件需要 Contents 写入；创建仓库需要 Administration 或 Repository creation 写入（classic：repo）。'
+        : '当前 GitHub 凭据无权执行此操作，请确认你拥有该仓库的访问权限。';
+    }
   } else if (status === 404) {
     code = 'GITHUB_REPO_NOT_FOUND';
     outStatus = 404;
@@ -413,6 +427,10 @@ export function createGitHubService(options = {}) {
   const deviceFlows = new Map();
   let sessionToken = null;
   let sessionTokenSource = null;
+  // Monotonic generation for the latest OAuth flow. Starting a flow, a token
+  // login or a disconnect advances it so older in-flight polls can never
+  // install a stale session.
+  let oauthGeneration = 0;
 
   async function apiRequest(token, apiPath, requestOptions = {}) {
     const url = apiBase + apiPath;
@@ -451,6 +469,8 @@ export function createGitHubService(options = {}) {
     if (!response.ok) {
       throw createApiError(response.status, payload, {
         rateLimit,
+        authSource: requestOptions.authSource || null,
+        oauthScope,
         notFoundMessage: requestOptions.notFoundMessage,
         mapValidationMessage: requestOptions.mapValidationMessage,
         forbiddenMessage: requestOptions.forbiddenMessage,
@@ -474,7 +494,7 @@ export function createGitHubService(options = {}) {
     const candidate = await candidateToken();
     if (!candidate) return { token: null, auth: emptyAuth(), rateLimit: null };
     try {
-      const result = await apiRequest(candidate.token, '/user');
+      const result = await apiRequest(candidate.token, '/user', { authSource: candidate.source });
       return { token: candidate.token, auth: sourceIdentity(candidate.source, result.data), rateLimit: result.rateLimit };
     } catch (error) {
       if (error instanceof GitrailError && (error.status === 401 || error.code === 'GITHUB_AUTH_INVALID')) {
@@ -518,6 +538,7 @@ export function createGitHubService(options = {}) {
     let repoResult;
     try {
       repoResult = await apiRequest(context.token, repoApiPath(result.remote), {
+        authSource: context.auth.source,
         notFoundMessage: '找不到 GitHub 仓库 ' + result.remote.fullName + '。它可能是私有仓库，或当前凭据没有访问权限。',
       });
     } catch (error) {
@@ -529,9 +550,9 @@ export function createGitHubService(options = {}) {
     result.rateLimit = mergeRateLimit(result.rateLimit, repoResult.rateLimit);
     const listSuffix = '?state=open&sort=updated&direction=desc&per_page=30';
     const [pullsResult, issuesResult, releasesResult] = await Promise.allSettled([
-      apiRequest(context.token, repoApiPath(result.remote) + '/pulls' + listSuffix),
-      apiRequest(context.token, repoApiPath(result.remote) + '/issues' + listSuffix),
-      apiRequest(context.token, repoApiPath(result.remote) + '/releases?per_page=10&sort=created&direction=desc'),
+      apiRequest(context.token, repoApiPath(result.remote) + '/pulls' + listSuffix, { authSource: context.auth.source }),
+      apiRequest(context.token, repoApiPath(result.remote) + '/issues' + listSuffix, { authSource: context.auth.source }),
+      apiRequest(context.token, repoApiPath(result.remote) + '/releases?per_page=10&sort=created&direction=desc', { authSource: context.auth.source }),
     ]);
     let listError = null;
     if (pullsResult.status === 'fulfilled') {
@@ -570,7 +591,8 @@ export function createGitHubService(options = {}) {
     if (!token || token.length < 8 || token.length > 512 || /\s/.test(token)) {
       throw new GitrailError('请输入有效的 GitHub 个人访问令牌。', { status: 400, code: 'INVALID_GITHUB_TOKEN' });
     }
-    const result = await apiRequest(token, '/user');
+    const result = await apiRequest(token, '/user', { authSource: 'session' });
+    oauthGeneration += 1;
     cancelPendingDeviceFlows();
     sessionToken = token;
     sessionTokenSource = 'session';
@@ -579,6 +601,7 @@ export function createGitHubService(options = {}) {
 
   async function disconnect() {
     const hadSession = sessionToken !== null;
+    oauthGeneration += 1;
     sessionToken = null;
     sessionTokenSource = null;
     cancelPendingDeviceFlows();
@@ -653,6 +676,10 @@ export function createGitHubService(options = {}) {
     }
   }
 
+  function flowIsCurrent(flow) {
+    return flow.status === 'pending' && flow.generation === oauthGeneration && deviceFlows.get(flow.id) === flow;
+  }
+
   async function startDeviceAuthorization(input = {}) {
     let candidateClientId = oauthClientId;
     if (input && typeof input.clientId === 'string' && input.clientId.trim()) {
@@ -675,12 +702,16 @@ export function createGitHubService(options = {}) {
       throw new GitrailError('GitHub 返回了无法识别的设备授权响应，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
     }
     oauthClientId = candidateClientId;
+    const generation = ++oauthGeneration;
+    // A newly started flow replaces every older pending flow, including ones
+    // whose poll request is still in flight.
+    cancelPendingDeviceFlows();
     const flow = {
       id: randomUUID(), clientId: candidateClientId, deviceCode, userCode, verificationUri, verificationUriComplete,
       intervalMs: intervalSec * 1000, expiresAt: Date.now() + expiresIn * 1000,
       nextPollAt: Date.now() + intervalSec * 1000, status: 'pending',
       auth: null, error: null, code: null, rateLimit: null,
-      pollPromise: null,
+      pollPromise: null, generation,
     };
     deviceFlows.set(flow.id, flow);
     // Keep only recent snapshots so abandoned tabs cannot grow this map forever.
@@ -709,7 +740,7 @@ export function createGitHubService(options = {}) {
 
   async function pollDeviceFlowOnce(flow) {
     const now = Date.now();
-    if (flow.status !== 'pending') return deviceFlowSnapshot(flow);
+    if (!flowIsCurrent(flow)) return deviceFlowSnapshot(flow);
     if (now >= flow.expiresAt) {
       flow.status = 'expired'; flow.error = '授权码已过期，请重新获取。'; flow.code = 'expired_token';
       return deviceFlowSnapshot(flow);
@@ -723,7 +754,7 @@ export function createGitHubService(options = {}) {
         grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
       });
     } catch (error) {
-      if (flow.status !== 'pending' || deviceFlows.get(flow.id) !== flow) return deviceFlowSnapshot(flow);
+      if (!flowIsCurrent(flow)) return deviceFlowSnapshot(flow);
       flow.status = 'error';
       flow.error = error?.message || 'GitHub 账号授权失败，请重试。';
       flow.code = error?.code || 'GITHUB_OAUTH_ERROR';
@@ -731,12 +762,12 @@ export function createGitHubService(options = {}) {
     }
     // The flow may have been cancelled, superseded or invalidated by another
     // login while the network request was in flight. Never revive it.
-    if (flow.status !== 'pending' || deviceFlows.get(flow.id) !== flow) return deviceFlowSnapshot(flow);
+    if (!flowIsCurrent(flow)) return deviceFlowSnapshot(flow);
     if (typeof data.access_token === 'string' && data.access_token) {
       const accessToken = data.access_token;
       try {
-        const result = await apiRequest(accessToken, '/user');
-        if (flow.status !== 'pending' || deviceFlows.get(flow.id) !== flow) return deviceFlowSnapshot(flow);
+        const result = await apiRequest(accessToken, '/user', { authSource: 'oauth' });
+        if (!flowIsCurrent(flow)) return deviceFlowSnapshot(flow);
         sessionToken = accessToken;
         sessionTokenSource = 'oauth';
         flow.status = 'complete';
@@ -748,7 +779,7 @@ export function createGitHubService(options = {}) {
         // flow overwrite the freshly connected session afterwards.
         cancelPendingDeviceFlows(flow.id);
       } catch (error) {
-        if (flow.status !== 'pending' || deviceFlows.get(flow.id) !== flow) return deviceFlowSnapshot(flow);
+        if (!flowIsCurrent(flow)) return deviceFlowSnapshot(flow);
         flow.status = 'error';
         flow.error = error instanceof GitrailError ? error.message : '无法验证 GitHub 账号授权，请重试。';
         flow.code = error?.code || 'GITHUB_OAUTH_ERROR';
@@ -798,6 +829,7 @@ export function createGitHubService(options = {}) {
     const branches = [];
     for (let page = 1; page <= 10; page++) {
       const result = await apiRequest(context.token, repoApiPath(remote) + '/branches?per_page=100&page=' + page, {
+        authSource: context.auth.source,
         notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
         forbiddenMessage: '当前 GitHub 凭据没有读取这个仓库分支列表的权限。',
       });
@@ -811,7 +843,7 @@ export function createGitHubService(options = {}) {
     }
     let defaultBranch = '';
     try {
-      const repoResult = await apiRequest(context.token, repoApiPath(remote), { notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。' });
+      const repoResult = await apiRequest(context.token, repoApiPath(remote), { authSource: context.auth.source, notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。' });
       defaultBranch = stringOrNull(repoResult.data?.default_branch) || '';
       rateLimit = mergeRateLimit(rateLimit, repoResult.rateLimit);
     } catch { /* default can also come from the overview payload */ }
@@ -841,6 +873,7 @@ export function createGitHubService(options = {}) {
     }
     if (!base) {
       const repoResult = await apiRequest(context.token, repoApiPath(remote), {
+        authSource: context.auth.source,
         notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
       });
       rateLimit = mergeRateLimit(rateLimit, repoResult.rateLimit);
@@ -852,6 +885,7 @@ export function createGitHubService(options = {}) {
     const result = await apiRequest(context.token, repoApiPath(remote) + '/pulls', {
       method: 'POST',
       body: { title, body, head, base, draft },
+      authSource: context.auth.source,
       notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
       mapValidationMessage: mapPullRequestValidation,
     });
@@ -913,6 +947,7 @@ export function createGitHubService(options = {}) {
     const createdResult = await apiRequest(token, '/user/repos', {
       method: 'POST',
       body: { name, description, private: isPrivate, auto_init: false },
+      authSource: context.auth.source,
       mapValidationMessage: mapRepositoryValidation,
       forbiddenMessage: '当前 GitHub 凭据没有创建仓库的权限。经典令牌需要 repo 范围；细粒度令牌需要 Administration 或 Repository creation 的读写权限。',
     });
@@ -970,6 +1005,7 @@ export function createGitHubService(options = {}) {
     const result = await apiRequest(context.token, repoApiPath(remote) + '/releases', {
       method: 'POST',
       body: payload,
+      authSource: context.auth.source,
       mapValidationMessage: mapReleaseValidation,
       forbiddenMessage: '当前 GitHub 凭据没有发布 Release 的权限。需要目标仓库的 Contents 写入权限（fine-grained）或 repo 范围（classic）。',
       notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
@@ -1044,6 +1080,8 @@ export function createGitHubService(options = {}) {
     if (!response.ok) {
       throw createApiError(response.status, payload, {
         rateLimit,
+        authSource: context.auth.source,
+        oauthScope,
         mapValidationMessage: mapReleaseAssetValidation,
         forbiddenMessage: '当前 GitHub 凭据没有上传 Release 附件的权限。需要目标仓库的 Contents 写入权限（fine-grained）或 repo 范围（classic）。',
         notFoundMessage: '找不到要上传产物的 Release（可能已被删除）。请刷新页面后重试。',
