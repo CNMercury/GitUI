@@ -616,6 +616,16 @@ export function computeRepoCapabilities(input) {
   if (!pullReason && !input.branch) pullReason = '当前处于分离 HEAD 状态，无法拉取；请先切换到一个本地分支。';
   if (!pullReason) pullReason = noRemoteReason || upstreamMissingReason || upstreamGoneReason || divergedReason;
 
+  let forcePushReason = null;
+  if (readOnlyReason) forcePushReason = readOnlyReason;
+  else if (!input.branch) forcePushReason = '当前处于分离 HEAD 状态，请先切换到分支后再安全强推。';
+  else if (input.empty) forcePushReason = '仓库还没有提交，请先创建第一个版本。';
+  else if (!input.remoteCount) forcePushReason = noRemoteReason;
+  else if (!input.upstream) forcePushReason = '当前分支尚未配置上游分支，无法安全强推。';
+  else if (input.upstreamGone) forcePushReason = upstreamGoneReason;
+  else if (input.upstreamMatchesBranch === false) forcePushReason = '当前分支的上游指向了其他分支，安全强推只允许推送到与当前分支同名的已配置上游。';
+  else if (input.behind === 0) forcePushReason = '当前分支无需强推：本地已经包含全部远端提交，可以直接快进推送。';
+
   let continueReason = readOnlyReason;
   if (!continueReason && !input.operation) continueReason = '当前没有进行中的操作。';
   else if (!continueReason && input.operation.type === 'bisect') continueReason = '暂不支持继续该类型的操作。';
@@ -636,6 +646,7 @@ export function computeRepoCapabilities(input) {
     fetch: capability(!readOnlyReason && !noRemoteReason, readOnlyReason || noRemoteReason),
     pull: capability(!pullReason, pullReason),
     push: capability(!pushReason, pushReason),
+    forcePush: capability(!forcePushReason, forcePushReason),
     createBranch: capability(!readOnlyReason && !noCommitsReason, readOnlyReason || noCommitsReason),
     merge: capability(!readOnlyReason && !operationReason && !noCommitsReason, readOnlyReason || operationReason || noCommitsReason),
     rebase: capability(!readOnlyReason && !operationReason && !noCommitsReason, readOnlyReason || operationReason || noCommitsReason),
@@ -705,10 +716,12 @@ export async function getRepoInfo(repo) {
   const writable = await probeRepoWritable(repo);
   const user = { name: nameRes.ok ? nameRes.stdout.trim() : '', email: emailRes.ok ? emailRes.stdout.trim() : '' };
   const remoteNames = remoteRes.ok ? remoteRes.stdout.split(/\r?\n/).filter(Boolean) : [];
+  const upstreamTarget = branch && upstream && !upstreamGone ? await currentUpstreamTarget(repo, branch) : null;
+  const upstreamMatchesBranch = upstreamTarget ? upstreamTarget.ref === 'refs/heads/' + branch : true;
   const capabilities = computeRepoCapabilities({
     writable, empty: !headPresent, branch, detached: !branch && headPresent,
     upstream, upstreamGone, ahead, behind, counts, user, operation, remoteCount,
-    hasOrigin: remoteNames.includes('origin'),
+    hasOrigin: remoteNames.includes('origin'), upstreamMatchesBranch,
   });
   return {
     path: repo,
@@ -2100,7 +2113,7 @@ async function currentUpstreamTarget(repo, branch) {
 }
 
 export async function syncRemote(repo, action, remoteName = null, options = {}) {
-  if (!['fetch', 'pull', 'push'].includes(action)) throw new GitrailError('未知的同步操作。', { code: 'INVALID_SYNC_ACTION' });
+  if (!['fetch', 'pull', 'push', 'force-push'].includes(action)) throw new GitrailError('未知的同步操作。', { code: 'INVALID_SYNC_ACTION' });
   const signal = options.signal;
   const remotes = await listRemotes(repo);
   if (remotes.length === 0) throw new GitrailError('此仓库尚未配置远程仓库。', { code: 'NO_REMOTES' });
@@ -2108,6 +2121,15 @@ export async function syncRemote(repo, action, remoteName = null, options = {}) 
   if (remoteName !== null && remoteName !== undefined && String(remoteName).trim()) {
     selectedRemote = remotes.find((remote) => remote.name === String(remoteName).trim());
     if (!selectedRemote) throw new GitrailError('找不到指定的远程仓库。', { status: 404, code: 'REMOTE_NOT_FOUND' });
+  }
+  if (action === 'force-push') {
+    return forcePushWithLease(repo, {
+      expectedOid: options.expectedOid,
+      confirm: options.confirm,
+      remoteName: selectedRemote ? selectedRemote.name : null,
+      token: options.token,
+      signal,
+    });
   }
   const netEnv = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
   let args;
@@ -2224,11 +2246,196 @@ function pushErrorFromResult(result) {
   return gitErrorFromResult(result);
 }
 
+function isSafeBranchRef(ref) {
+  if (typeof ref !== 'string' || !ref.startsWith('refs/heads/')) return false;
+  const name = ref.slice('refs/heads/'.length);
+  if (!name || name.length > 250) return false;
+  if (name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.') || name.endsWith('.lock')) return false;
+  if (name.includes('..') || name.includes('@{') || name.includes('//')) return false;
+  if (/[\x00-\x20\x7f~^:?*\[\\]/.test(name)) return false;
+  return true;
+}
+
+function validLeaseOid(value) {
+  return typeof value === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(value);
+}
+
+/**
+ * Pure argument builder for a safe force push. It always binds the push to an
+ * explicit expected lease (ref + expected commit) and never emits a bare
+ * --force/-f or a valueless --force-with-lease.
+ */
+export function buildForcePushArgs({ remoteName, upstreamRef, expectedOid }) {
+  if (typeof remoteName !== 'string' || !remoteName || remoteName.startsWith('-')) {
+    throw new GitrailError('请选择要推送到的远程仓库。', { code: 'REMOTE_REQUIRED' });
+  }
+  if (!isSafeBranchRef(upstreamRef)) {
+    throw new GitrailError('上游分支引用不合法，无法安全强推。', { code: 'INVALID_UPSTREAM_REF' });
+  }
+  if (!validLeaseOid(expectedOid)) {
+    throw new GitrailError('缺少或无效的远端 lease 提交。请重新打开安全强推确认窗口。', { status: 400, code: 'FORCE_PUSH_LEASE_REQUIRED' });
+  }
+  return ['push', '--force-with-lease=' + upstreamRef + ':' + expectedOid, remoteName, 'HEAD:' + upstreamRef];
+}
+
+/**
+ * Build the complete safe force-push invocation. Credentials only ever travel
+ * through temporary GIT_CONFIG_* environment entries, never through argv.
+ */
+export function buildForcePushInvocation({ remoteName, upstreamRef, expectedOid, remoteUrl, token } = {}) {
+  const args = [];
+  const env = {};
+  const secrets = [];
+  const secret = typeof token === 'string' ? token.trim() : '';
+  const authEnv = secret ? buildGitHubAuthEnv(remoteUrl, secret) : {};
+  if (Object.keys(authEnv).length > 0) {
+    Object.assign(env, authEnv);
+    // Keep the connected token as the only HTTPS credential for this attempt.
+    args.push('-c', 'credential.helper=');
+    secrets.push(secret, Buffer.from('x-access-token:' + secret, 'utf8').toString('base64'));
+  }
+  args.push(...buildForcePushArgs({ remoteName, upstreamRef, expectedOid }));
+  return { args, env, secrets };
+}
+
+/**
+ * Inspect what a safe force push of the current branch to its configured
+ * upstream would overwrite. The lease is the exact commit of the upstream's
+ * remote-tracking ref, so the caller can display both the overwritten commits
+ * and the expected remote state before asking for confirmation.
+ */
+export async function getForcePushPreview(repo) {
+  const branchRes = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+  const branch = branchRes.ok ? branchRes.stdout.trim() : '';
+  if (!branch) throw new GitrailError('当前处于分离 HEAD 状态，无法安全强推。请先切换到分支。', { code: 'DETACHED_HEAD' });
+  if (branch.startsWith('-')) throw new GitrailError('当前分支名称不合法，无法安全强推。', { code: 'INVALID_BRANCH_NAME' });
+  const headRes = await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (!headRes.ok) throw new GitrailError('当前仓库还没有提交，无法安全强推。', { code: 'EMPTY_REPO' });
+  const upstreamRes = await runGit(repo, ['for-each-ref', '--format=%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)', 'refs/heads/' + branch]);
+  const [trackingRefRaw, remoteName, upstreamRef] = upstreamRes.ok ? upstreamRes.stdout.replace(/\r?\n$/, '').split('\0') : [];
+  if (!remoteName || !upstreamRef) {
+    throw new GitrailError('当前分支尚未配置上游分支，无法安全强推。请先设置上游。', { code: 'NO_UPSTREAM' });
+  }
+  if (remoteName.startsWith('-')) throw new GitrailError('上游远程名称不合法，无法安全强推。', { code: 'INVALID_REMOTE_NAME' });
+  if (!isSafeBranchRef(upstreamRef)) throw new GitrailError('上游分支引用不合法，无法安全强推。', { code: 'INVALID_UPSTREAM_REF' });
+  if (upstreamRef !== 'refs/heads/' + branch) {
+    throw new GitrailError('当前分支的上游指向了其他分支。安全强推只允许推送到与当前分支同名的已配置上游。', { status: 409, code: 'FORCE_PUSH_UPSTREAM_MISMATCH' });
+  }
+  const remotes = await listRemotes(repo);
+  const remote = remotes.find((item) => item.name === remoteName);
+  if (!remote) throw new GitrailError('找不到当前分支的上游远程仓库。', { status: 404, code: 'UPSTREAM_REMOTE_NOT_FOUND' });
+  let leaseOid = '';
+  if (trackingRefRaw) {
+    const rev = await runGit(repo, ['rev-parse', '--verify', '--quiet', trackingRefRaw + '^{commit}']);
+    if (rev.ok) leaseOid = rev.stdout.trim().toLowerCase();
+  }
+  if (!validLeaseOid(leaseOid)) {
+    throw new GitrailError('上游分支在本地没有可用的远程跟踪引用。请先获取远程更新，确认远端状态后再安全强推。', { status: 409, code: 'UPSTREAM_NOT_FETCHED' });
+  }
+  const countsRes = await runGit(repo, ['rev-list', '--left-right', '--count', 'HEAD...' + leaseOid]);
+  let ahead = 0;
+  let behind = 0;
+  if (countsRes.ok) {
+    const [a, b] = countsRes.stdout.trim().split(/\s+/).map(Number);
+    ahead = a || 0;
+    behind = b || 0;
+  }
+  const countRes = await runGit(repo, ['rev-list', '--count', leaseOid, '^HEAD']);
+  const total = countRes.ok ? Number(countRes.stdout.trim()) || 0 : behind;
+  const logRes = await runGit(repo, ['log', '--no-show-signature', '--max-count=50', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%cI', leaseOid, '^HEAD']);
+  const commits = (logRes.ok ? logRes.stdout.split(/\r?\n/).filter(Boolean) : []).map((line) => {
+    const f = line.split('\x1f');
+    if (f.length < 5) return null;
+    return { hash: f[0], short: f[1], subject: f[2], author: f[3], date: f[4] };
+  }).filter(Boolean);
+  const localRes = await runGit(repo, ['log', '-1', '--no-show-signature', '--format=%H%x1f%h%x1f%s', 'HEAD']);
+  const localParts = localRes.ok ? localRes.stdout.trim().split('\x1f') : [];
+  const remoteRes = await runGit(repo, ['log', '-1', '--no-show-signature', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%cI', leaseOid]);
+  const remoteParts = remoteRes.ok ? remoteRes.stdout.trim().split('\x1f') : [];
+  const leaseFlag = '--force-with-lease=' + upstreamRef + ':' + leaseOid;
+  return {
+    branch,
+    remoteName,
+    upstream: remoteName + '/' + upstreamRef.slice('refs/heads/'.length),
+    upstreamRef,
+    trackingRef: trackingRefRaw || '',
+    lease: { ref: upstreamRef, oid: leaseOid, short: leaseOid.slice(0, 7), trackingRef: trackingRefRaw || '' },
+    leaseFlag,
+    local: { hash: localParts[0] || headRes.stdout.trim(), short: localParts[1] || '', subject: localParts[2] || '' },
+    remote: { hash: remoteParts[0] || leaseOid, short: remoteParts[1] || leaseOid.slice(0, 7), subject: remoteParts[2] || '', author: remoteParts[3] || '', date: remoteParts[4] || '' },
+    ahead,
+    behind,
+    needsForce: behind > 0,
+    discarded: { total, truncated: total > commits.length, commits },
+  };
+}
+
+function forcePushErrorFromResult(result) {
+  const rawDetail = [result.stdout, result.stderr].filter(Boolean).join('\n').trim().slice(0, 8000);
+  const detail = sanitizeErrorText(rawDetail, { maxLength: 8000 }) || null;
+  if (result.timedOut) return new GitrailError('Git 安全强推超时，请检查网络后重新确认。', { status: 504, code: 'GIT_TIMEOUT', detail });
+  if (/stale info|fetch first|non-fast-forward|updates were rejected because the remote contains work|updates were rejected because the tip of your current branch is behind|\[rejected\]/i.test(rawDetail)) {
+    return new GitrailError('安全强推被拒绝：远端分支在确认后发生了变化，或 lease 不匹配。未覆盖远端历史，也不会自动重试；请重新获取远程更新并确认。', { status: 409, code: 'GIT_FORCE_PUSH_STALE', detail });
+  }
+  return pushErrorFromResult(result);
+}
+
+/**
+ * Force push the current branch to its configured upstream using an explicit
+ * --force-with-lease=<ref>:<expected-oid>. Requires an explicit confirmation,
+ * a fresh lease matching the remote-tracking ref, and a diverged branch. Any
+ * failure is reported once and never retried automatically.
+ */
+export async function forcePushWithLease(repo, options = {}) {
+  if (options.confirm !== true) {
+    throw new GitrailError('安全强推需要明确确认。请查看将被覆盖的远端提交与 lease 后再确认。', { status: 400, code: 'FORCE_PUSH_CONFIRM_REQUIRED' });
+  }
+  const expectedOid = typeof options.expectedOid === 'string' ? options.expectedOid.trim().toLowerCase() : '';
+  if (!validLeaseOid(expectedOid)) {
+    throw new GitrailError('缺少或无效的远端 lease 提交。请重新打开安全强推确认窗口。', { status: 400, code: 'FORCE_PUSH_LEASE_REQUIRED' });
+  }
+  const preview = await getForcePushPreview(repo);
+  if (options.remoteName !== undefined && options.remoteName !== null && String(options.remoteName) !== preview.remoteName) {
+    throw new GitrailError('安全强推只支持当前分支已配置的上游分支，不能推送到其他远程。', { status: 409, code: 'FORCE_PUSH_UPSTREAM_ONLY' });
+  }
+  if (preview.behind === 0) {
+    throw new GitrailError('当前分支无需强推：本地已经包含全部远端提交，可以直接快进推送。', { status: 409, code: 'FORCE_PUSH_NOT_NEEDED' });
+  }
+  if (preview.lease.oid !== expectedOid) {
+    throw new GitrailError('远端跟踪状态在确认后发生了变化。为避免覆盖未确认的提交，本次安全强推已取消；请重新获取并确认。', { status: 409, code: 'FORCE_PUSH_LEASE_STALE' });
+  }
+  const remote = (await listRemotes(repo)).find((item) => item.name === preview.remoteName);
+  if (!remote) throw new GitrailError('找不到当前分支的上游远程仓库。', { status: 404, code: 'UPSTREAM_REMOTE_NOT_FOUND' });
+  const invocation = buildForcePushInvocation({
+    remoteName: preview.remoteName,
+    upstreamRef: preview.upstreamRef,
+    expectedOid,
+    remoteUrl: remote.pushUrl || remote.fetchUrl,
+    token: options.token,
+  });
+  const env = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', ...invocation.env };
+  let result = await runGit(repo, invocation.args, { allowFail: true, timeout: 180000, env, signal: options.signal });
+  if (invocation.secrets.length > 0) result = redactGitResult(result, invocation.secrets);
+  if (options.signal?.aborted) throw new GitrailError('操作已取消。', { status: 499, code: 'GIT_CANCELLED' });
+  if (!result.ok) throw forcePushErrorFromResult(result);
+  return {
+    branch: preview.branch,
+    remoteName: preview.remoteName,
+    upstream: preview.upstream,
+    upstreamRef: preview.upstreamRef,
+    lease: { ref: preview.upstreamRef, oid: expectedOid, short: expectedOid.slice(0, 7) },
+    discarded: preview.discarded,
+    forced: true,
+    output: sanitizeErrorText(cleanOutput(result), { maxLength: 12000 }) || '',
+  };
+}
+
 /**
  * Push the current branch to one explicit remote without ever forcing it.
  * The first push (or a push to a new target) sets the branch upstream. A
  * connected GitHub token is only used for HTTPS github.com remotes, and can
  * optionally fall back to the machine's Git credentials when rejected.
+ * Safe force push is a separate confirmed action (forcePushWithLease).
  */
 export async function pushBranchToRemote(repo, options = {}) {
   const info = await getRepoInfo(repo);
@@ -2264,7 +2471,8 @@ export async function pushBranchToRemote(repo, options = {}) {
   args.push('push');
   if (!trackingTarget) args.push('--set-upstream');
   // Always use the validated remote name and the branch checked out right now.
-  // Never add --force or --force-with-lease: rejected history is reported to the user.
+  // Never add --force or --force-with-lease here: rejected history is reported
+  // to the user, and safe force push has its own confirmed action.
   args.push(remoteName, branch);
   let result = await runGit(repo, args, { allowFail: true, timeout: 180000, env });
   if (secrets.length > 0) result = redactGitResult(result, secrets);

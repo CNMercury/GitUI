@@ -21,7 +21,7 @@ import {
   mergeBranch, rebaseBranch, cherryPickCommit, revertCommit, continueOperation, abortOperation,
   skipOperation,
   getRebaseRange, previewInteractiveRebase, startInteractiveRebase, recoverInteractiveRebase,
-  listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
+  listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote, getForcePushPreview,
   listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts, getGitDir, getGitCommonDir,
   searchRepository, getFileHistory, getBlame,
 
@@ -163,6 +163,7 @@ const repoWatcher = createRepoWatcher({ debounceMs: 250 });
 function syncTaskLabel(action, remoteName) {
   if (action === 'fetch') return remoteName ? '获取 ' + remoteName + ' 的远程更新' : '获取所有远程更新';
   if (action === 'pull') return '快进拉取远程更新';
+  if (action === 'force-push') return remoteName ? '安全强推当前分支到 ' + remoteName : '安全强推当前分支';
   return remoteName ? '推送当前分支到 ' + remoteName : '推送当前分支';
 }
 
@@ -542,11 +543,32 @@ app.post('/api/remotes/remove', wrap(async (req, res) => {
   res.json({ ok: true, ...result });
 }));
 
+app.get('/api/sync/force-preview', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await getForcePushPreview(root));
+}));
+
 app.post('/api/sync', wrap(async (req, res) => {
   const root = await rootOf(req);
   const action = req.body?.action;
-  if (!['fetch', 'pull', 'push'].includes(action)) throw new GitrailError('未知的同步操作。', { code: 'INVALID_SYNC_ACTION' });
-  const remoteName = req.body?.remoteName ?? null;
+  if (!['fetch', 'pull', 'push', 'force-push'].includes(action)) throw new GitrailError('未知的同步操作。', { code: 'INVALID_SYNC_ACTION' });
+  const rawRemoteName = req.body?.remoteName ?? null;
+  if (action === 'force-push' && rawRemoteName !== null && typeof rawRemoteName !== 'string') {
+    throw new GitrailError('远程名称无效。', { status: 400, code: 'INVALID_REMOTE_NAME' });
+  }
+  const remoteName = rawRemoteName === null ? null : (action === 'force-push' ? (rawRemoteName.trim() || null) : (rawRemoteName ? String(rawRemoteName) : null));
+  const forceOptions = {};
+  if (action === 'force-push') {
+    if (req.body?.confirm !== true) {
+      throw new GitrailError('安全强推需要明确确认。请查看将被覆盖的远端提交与 lease 后再确认。', { status: 400, code: 'FORCE_PUSH_CONFIRM_REQUIRED' });
+    }
+    const expectedOid = typeof req.body?.expectedOid === 'string' ? req.body.expectedOid.trim().toLowerCase() : '';
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(expectedOid)) {
+      throw new GitrailError('缺少或无效的远端 lease 提交。请重新打开安全强推确认窗口。', { status: 400, code: 'FORCE_PUSH_LEASE_REQUIRED' });
+    }
+    forceOptions.expectedOid = expectedOid;
+    forceOptions.confirm = true;
+  }
   const task = tasks.start({
     kind: 'sync', action, repo: root, remoteName: remoteName ? String(remoteName) : null,
     label: syncTaskLabel(action, remoteName),
@@ -556,7 +578,19 @@ app.post('/api/sync', wrap(async (req, res) => {
       const commonDir = await getGitCommonDir(root);
       const artifacts = await snapshotGitArtifacts(gitDir, commonDir);
       try {
-        context.setProgress(action === 'fetch' ? '正在获取远程引用…' : action === 'pull' ? '正在拉取远程更新…' : '正在推送提交…');
+        context.setProgress(action === 'fetch' ? '正在获取远程引用…' : action === 'pull' ? '正在拉取远程更新…' : action === 'force-push' ? '正在安全强推当前分支…' : '正在推送提交…');
+        if (action === 'force-push') {
+          const preview = await getForcePushPreview(root);
+          if (remoteName && preview.remoteName !== remoteName) {
+            throw new GitrailError('安全强推只支持当前分支已配置的上游分支，不能推送到其他远程。', { status: 409, code: 'FORCE_PUSH_UPSTREAM_ONLY' });
+          }
+          if (preview.lease.oid !== forceOptions.expectedOid) {
+            throw new GitrailError('远端跟踪状态在确认后发生了变化。为避免覆盖未确认的提交，本次安全强推已取消；请重新获取并确认。', { status: 409, code: 'FORCE_PUSH_LEASE_STALE' });
+          }
+          const token = await github.gitTokenForRepo(root, preview.remoteName);
+          context.throwIfCancelled();
+          return await syncRemote(root, action, null, { signal: context.signal, ...forceOptions, token });
+        }
         return await syncRemote(root, action, remoteName, { signal: context.signal });
       } catch (error) {
         // Record-only: another Git process (terminal, IDE, linked worktree)

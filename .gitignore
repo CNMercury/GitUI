@@ -11,6 +11,8 @@ release/
 .test-sandbox/
 .test-github-sandbox/
 .test-security-sandbox/
+.test-force-sandbox/
+.test-force-ui-sandbox/
 .ui-sandbox/
 .w6-*/
 .test-w6-data/

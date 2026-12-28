@@ -15,6 +15,11 @@ export function capabilityOf(repo: RepoInfo, name: keyof RepoCapabilities): Capa
   const needsIdle: Array<keyof RepoCapabilities> = ['pull', 'merge', 'rebase', 'cherryPick', 'revert', 'checkoutDetached', 'rollback', 'stash', 'continueOperation', 'skipOperation', 'abortOperation'];
   if (repo.operation && needsIdle.includes(name)) return deny('当前有未完成的操作，请先继续或中止它。');
   if (repo.empty && (name === 'createBranch' || name === 'merge' || name === 'rebase' || name === 'rollback')) return deny('仓库还没有提交，请先创建第一个版本。');
+  if (name === 'forcePush') {
+    if (!repo.upstream) return deny('当前分支尚未配置上游分支，无法安全强推。');
+    if (repo.upstreamGone) return deny('上游分支已不存在，请先在远程页重新设置。');
+    if (repo.behind === 0) return deny('当前分支无需强推：本地已经包含全部远端提交，可以直接快进推送。');
+  }
   return allow();
 }
 

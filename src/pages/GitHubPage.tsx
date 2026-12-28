@@ -2,15 +2,16 @@ import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 're
 import {
   ArrowDown, ArrowRight, ArrowUp, CircleAlert, CircleDot, Clock3, CloudUpload, ExternalLink, Eye, GitBranch, GitFork,
   GitPullRequest, Github, Globe2, KeyRound, LoaderCircle, Lock, LogOut, MessageSquare, PackageOpen, Plus, RefreshCw,
-  Rocket, ShieldCheck, Star, Tag, Check, Copy, FileUp, PackagePlus, X,
+  Rocket, ShieldAlert, ShieldCheck, Star, Tag, Check, Copy, FileUp, PackagePlus, X,
 } from 'lucide-react';
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type {
   GitHubAuthState, GitHubIssue, GitHubOAuthInfo, GitHubOAuthStartResponse, GitHubOverview,
-  GitHubPublishResponse, GitHubPullRequest, GitHubRelease, GitHubRemote, GitHubRemoteBranch, GitHubRepository, PageId, RepoInfo,
+  GitHubPublishResponse, GitHubPullRequest, GitHubRelease, GitHubRemote, GitHubRemoteBranch, GitHubRepository, PageId, RepoInfo, Capability,
 } from '../types';
 import { absoluteTime, cn, formatBytes, relativeTime, timeOnly } from '../lib/format';
+import { capabilityOf } from '../lib/capabilities';
 import { Avatar } from '../components/Avatar';
 import { ModalShell } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
@@ -316,10 +317,11 @@ function GitHubReleaseList({
 }
 
 function BranchPushPanel({
-  repo, remote, authenticated, pushing, error, onPush, onNavigate,
+  repo, remote, authenticated, pushing, error, onPush, onNavigate, forcePushCap, syncing, onForcePush,
 }: {
   repo: RepoInfo; remote: GitHubRemote; authenticated: boolean; pushing: boolean; error: string | null;
   onPush: () => void; onNavigate: (page: PageId) => void;
+  forcePushCap: Capability; syncing: boolean; onForcePush: () => void;
 }) {
   const branch = repo.branch;
   const target = branch ? remote.remoteName + '/' + branch : remote.remoteName + '/…';
@@ -355,7 +357,7 @@ function BranchPushPanel({
   } else {
     detail = '尚未设置 GitHub 上游。推送后会把 ' + target + ' 设为上游。';
   }
-  const disabled = pushing || !branch || repo.empty || behind > 0 || upToDate;
+  const disabled = pushing || syncing || !branch || repo.empty || behind > 0 || upToDate;
   const uncommitted = repo.counts.changed;
   return (
     <section className="paper-panel github-branch" aria-labelledby="github-branch-heading" aria-busy={pushing || undefined}>
@@ -385,6 +387,17 @@ function BranchPushPanel({
           {pushing ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <CloudUpload size={14} aria-hidden="true" />}
           {pushing ? '正在推送…' : label}
         </button>
+        {trackingTarget && branch ? (
+          <button
+            type="button"
+            className="btn btn--secondary btn--small github-branch__force"
+            onClick={onForcePush}
+            disabled={pushing || syncing || !forcePushCap.enabled}
+            title={pushing || syncing ? '推送任务进行中' : forcePushCap.reason || '仅用带显式 lease 的 --force-with-lease 覆盖 ' + target + ' 的远端提交'}
+          >
+            <ShieldAlert size={14} aria-hidden="true" />安全强推…
+          </button>
+        ) : null}
         {nav ? <button type="button" className="text-link github-branch__link" onClick={() => onNavigate(nav.page)}>{nav.label}</button> : null}
       </div>
       {error ? <div className="github-branch__error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{error}</span></div> : null}
@@ -1038,7 +1051,7 @@ function CreatePullRequestModal({
 }
 
 export function GitHubPage() {
-  const { repo, version, navigate, toast, refresh } = useApp();
+  const { repo, version, navigate, toast, refresh, openModal, syncing } = useApp();
   const [data, setData] = useState<GitHubOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1097,6 +1110,7 @@ export function GitHubPage() {
     } finally { setPushing(false); }
   }
   const authenticated = Boolean(data?.auth.authenticated);
+  const forcePushCap = capabilityOf(repo, 'forcePush');
   const canPublish = Boolean(authenticated && repo.branch && !repo.empty);
   const publishBlockedReason = authenticated
     ? (!repo.branch ? '当前处于分离 HEAD 状态，请先切换到一个本地分支，再发布到 GitHub。' : repo.empty ? '当前仓库还没有提交，请先提交第一个版本，再发布到 GitHub。' : null)
@@ -1153,6 +1167,9 @@ export function GitHubPage() {
                   error={pushError}
                   onPush={() => { void handlePush(); }}
                   onNavigate={navigate}
+                  forcePushCap={forcePushCap}
+                  syncing={syncing !== null}
+                  onForcePush={() => openModal({ type: 'force-push' })}
                 />
               ) : null}
               {dataError || error ? <div className="github-inline-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{dataError?.message || error}</span><button type="button" className="text-link" onClick={reload}>重新获取</button></div> : null}

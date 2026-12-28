@@ -22,7 +22,8 @@ export type ModalSpec =
   | { type: 'file-history'; file: string; rev?: string; revLabel?: string; all?: boolean }
   | { type: 'blame'; file: string; rev?: string; revLabel?: string }
   | { type: 'rebase'; base?: string; startHash?: string }
-  | { type: 'rebase-complete'; completion: RebaseCompletion };
+  | { type: 'rebase-complete'; completion: RebaseCompletion }
+  | { type: 'force-push' };
 
 
 export interface AppContextValue {
@@ -42,7 +43,7 @@ export interface AppContextValue {
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
   openPalette: () => void;
-  runSync: (action: 'fetch' | 'pull' | 'push', remoteName?: string) => Promise<void>;
+  runSync: (action: 'fetch' | 'pull' | 'push' | 'force-push', remoteName?: string, options?: { expectedOid?: string; confirm?: boolean }) => Promise<void>;
   syncing: string | null;
   syncTask: TaskSnapshot | null;
   cancelSync: () => Promise<void>;
