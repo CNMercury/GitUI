@@ -3,8 +3,9 @@ import {
   AlertTriangle, Archive, ChevronDown, ChevronUp, CircleAlert, GitCommitHorizontal, History,
   Layers, LoaderCircle, RefreshCw, RotateCcw, ShieldAlert, ShieldCheck, Trash2, Undo2,
 } from 'lucide-react';
-import { ApiError } from '../api';
+import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
+import type { RebaseBackup } from '../types';
 import { PageHeader } from '../components/PageHeader';
 import { DiffView } from '../components/DiffView';
 import { cn, relativeTime, absoluteTime } from '../lib/format';
@@ -146,8 +147,11 @@ export function RecoveryPage() {
   const [stashDetailLoading, setStashDetailLoading] = useState(false);
   const [stashDetailError, setStashDetailError] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
+  const [rebaseBackups, setRebaseBackups] = useState<RebaseBackup[] | null>(null);
+  const [rebaseLoading, setRebaseLoading] = useState(true);
+  const [rebaseError, setRebaseError] = useState<string | null>(null);
 
-  useEffect(() => { setExpandedBackup(null); setExpandedStash(null); setBackupDetail(null); setStashDetail(null); setOverview(null); }, [repo.path]);
+  useEffect(() => { setExpandedBackup(null); setExpandedStash(null); setBackupDetail(null); setStashDetail(null); setOverview(null); setRebaseBackups(null); }, [repo.path]);
 
   useEffect(() => {
     let alive = true;
@@ -161,6 +165,20 @@ export function RecoveryPage() {
       setLoading(false);
     });
     return () => { alive = false; };
+  }, [repo.path, version, tick]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let alive = true;
+    setRebaseLoading(true); setRebaseError(null);
+    gitApi.rebaseBackups(repo.path, controller.signal).then((result) => {
+      if (!alive) return;
+      setRebaseBackups(result.backups); setRebaseLoading(false);
+    }).catch((caught) => {
+      if (!alive || controller.signal.aborted) return;
+      setRebaseError(caught instanceof Error ? caught.message : '读取变基备份失败'); setRebaseLoading(false);
+    });
+    return () => { alive = false; controller.abort(); };
   }, [repo.path, version, tick]);
 
   useEffect(() => {
@@ -243,6 +261,36 @@ export function RecoveryPage() {
     });
   }
 
+  function restoreRebaseBackup(backup: RebaseBackup) {
+    if (!backup.canRestore || !backup.resultHead || pending !== null) return;
+    confirm({
+      title: '恢复变基前的状态？',
+      description: '将把 ' + (backup.branchKnown ? (backup.previousBranch ?? 'HEAD') : '当前分支') + ' 移回 ' + backup.oldShort + '，并丢弃本次变基产生的新历史。',
+      details: (
+        <div className="recovery-confirm">
+          <p className="confirm-note">备份提交是 {backup.oldShort} {backup.oldSubject}。当前 HEAD 必须仍是变基后的 {backup.resultShort}，且没有未提交的更改；否则会被安全拒绝。</p>
+          <code>{backup.ref}</code>
+        </div>
+      ),
+      tone: 'danger',
+      confirmLabel: '确认恢复变基前状态',
+      action: async () => {
+        setPending('rebase:' + backup.ref);
+        try {
+          await gitApi.recoverRebase(repo.path, {
+            backupRef: backup.ref,
+            expectedHead: backup.resultHead as string,
+            ...(backup.branchKnown ? { previousBranch: backup.previousBranch } : {}),
+          });
+          toast('已恢复到变基前的版本 ' + backup.oldShort, 'success');
+          await reload();
+        } finally {
+          setPending(null);
+        }
+      },
+    });
+  }
+
   async function applyStash(stash: RecoveryStash, drop: boolean) {
     if (pending !== null) return;
     setPending((drop ? 'pop:' : 'apply:') + stash.hash);
@@ -280,7 +328,7 @@ export function RecoveryPage() {
       <PageHeader
         eyebrow="RECOVERY / 安全网"
         title="恢复中心"
-        description="回退前保存的原 HEAD、暂存区与未提交更改都留在仓库内部。关闭提示条、刷新页面或切换仓库后，仍然可以从这里预览并恢复。"
+        description="回退与交互式变基前保存的原 HEAD、暂存区与未提交更改都留在仓库内部。关闭提示条、刷新页面或切换仓库后，仍然可以从这里预览并恢复。"
         actions={<button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>}
       />
 
@@ -295,6 +343,7 @@ export function RecoveryPage() {
             <div><span>当前 HEAD</span><strong><code>{shortHash(overview.current.head)}</code></strong></div>
             <div><span>工作区</span><strong>{overview.current.counts.changed} 项未提交</strong><small>暂存 {overview.current.counts.staged} · 未暂存 {overview.current.counts.unstaged} · 未跟踪 {overview.current.counts.untracked}</small></div>
             <div><span>回退备份</span><strong>{overview.backups.length}</strong><small>refs/gitrail/backups</small></div>
+            <div><span>变基备份</span><strong>{rebaseBackups?.length ?? 0}</strong><small>refs/gitrail/rebase-backups</small></div>
             <div><span>自动储藏</span><strong>{overview.autoStashes.length}</strong><small>共 {overview.totalStashes} 条储藏</small></div>
           </section>
           {overview.current.operation ? (
@@ -345,6 +394,47 @@ export function RecoveryPage() {
                     </article>
                   );
                 })}
+              </div>
+            )}
+          </section>
+
+          <section className="recovery-section" aria-labelledby="recovery-rebase-title">
+            <div className="recovery-section__head">
+              <div><span className="section-label">REBASE BACKUPS</span><h2 id="recovery-rebase-title">变基备份 <span>{rebaseBackups?.length ?? 0}</span></h2></div>
+              <p>每次交互式变基前自动保存的原 HEAD；刷新页面后仍可确认并恢复。恢复会丢弃本次变基产生的新历史。</p>
+            </div>
+            {rebaseLoading && !rebaseBackups ? (
+              <div className="recovery-skeleton" aria-hidden="true">{[0].map((item) => <span key={item} className="skeleton recovery-skeleton__card" />)}</div>
+            ) : rebaseError && !rebaseBackups ? (
+              <div className="inline-warning recovery-operation"><CircleAlert size={16} aria-hidden="true" /><span>{rebaseError}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setTick((value) => value + 1)}>重试</button></div>
+            ) : !rebaseBackups || rebaseBackups.length === 0 ? (
+              <div className="state-block recovery-empty"><span className="state-block__icon"><ShieldCheck size={27} /></span><strong>目前没有变基备份</strong><span>下次在时间线执行交互式变基时，Gitrail 会先在这里保存一份可恢复到变基前状态的备份。</span></div>
+            ) : (
+              <div className="recovery-list">
+                {rebaseBackups.map((backup) => (
+                  <article className="recovery-card recovery-card--backup recovery-card--rebase" key={backup.ref} data-rebase-backup-ref={backup.ref}>
+                    <div className="recovery-card__main">
+                      <div className="recovery-card__icon"><History size={18} aria-hidden="true" /></div>
+                      <div className="recovery-card__copy">
+                        <div className="recovery-card__eyebrow">
+                          <span className="recovery-mode">交互式变基</span>
+                          <span>{backup.branchKnown ? (backup.previousBranch ? '分支 ' + backup.previousBranch : '分离 HEAD') : '原分支未知'}</span>
+                          <time dateTime={backup.at || undefined}>{backup.at ? relativeTime(backup.at) : '时间未知'}</time>
+                        </div>
+                        <h3><span>原 HEAD <code>{backup.oldShort}</code></span><span className="recovery-arrow" aria-hidden="true">→</span><span>变基后 <code>{backup.resultShort || '—'}</code></span></h3>
+                        <p className="recovery-card__subject">{backup.oldSubject || '（无法读取原提交信息）'}</p>
+                        <small>{backup.oldAuthor ? backup.oldAuthor + ' · ' : ''}{backup.oldDate ? absoluteTime(backup.oldDate) : ''} · <code>{backup.id}</code></small>
+                        <div className="recovery-card__badges">
+                          {backup.canRestore ? <span className="recovery-pill recovery-pill--ok"><ShieldCheck size={13} aria-hidden="true" />可恢复</span> : backup.hasMetadata ? <span className="recovery-pill recovery-pill--warn"><ShieldAlert size={13} aria-hidden="true" />需要处理</span> : <span className="recovery-pill recovery-pill--muted">缺少恢复记录</span>}
+                        </div>
+                      </div>
+                      <div className="recovery-card__actions">
+                        <button type="button" className="btn btn--primary btn--small" onClick={() => restoreRebaseBackup(backup)} disabled={!backup.canRestore || busy} title={backup.canRestore ? '把分支移回变基前的提交并丢弃变基后的新历史' : '当前状态不满足恢复条件，请查看下方保护提示'}>{pending === 'rebase:' + backup.ref ? <LoaderCircle size={14} className="spin" /> : <Undo2 size={14} />}恢复变基前状态</button>
+                      </div>
+                    </div>
+                    <GuardList blockers={backup.blockers} warnings={[]} />
+                  </article>
+                ))}
               </div>
             )}
           </section>

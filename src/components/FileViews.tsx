@@ -18,6 +18,8 @@ export function FileHistoryModal({
 }: { file: string; rev?: string; revLabel?: string; all?: boolean; onClose: () => void }) {
   const { repo, viewCommit, closeModal, toast } = useApp();
   const generationRef = useRef(0);
+  const moreAbortRef = useRef<AbortController | null>(null);
+  const nextSkipRef = useRef(0);
   const [scopeAll, setScopeAll] = useState<boolean>(Boolean(all ?? !rev));
   const [data, setData] = useState<FileHistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -25,33 +27,44 @@ export function FileHistoryModal({
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {
+    const controller = new AbortController();
     const generation = ++generationRef.current;
+    moreAbortRef.current?.abort();
+    moreAbortRef.current = null;
+    nextSkipRef.current = 0;
     setLoading(true); setError(null); setData(null); setLoadingMore(false);
-    gitApi.fileHistory(repo.path, file, { rev: scopeAll ? undefined : rev, all: scopeAll, limit: 50 }).then((result) => {
-      if (generation !== generationRef.current) return;
+    gitApi.fileHistory(repo.path, file, { rev: scopeAll ? undefined : rev, all: scopeAll, limit: 50, signal: controller.signal }).then((result) => {
+      if (generation !== generationRef.current || controller.signal.aborted) return;
+      nextSkipRef.current = result.skip + result.commits.length;
       setData(result); setLoading(false);
     }).catch((caught) => {
-      if (generation !== generationRef.current) return;
+      if (generation !== generationRef.current || controller.signal.aborted) return;
       setError(errorMessage(caught, '读取文件历史失败')); setLoading(false);
     });
-    return () => { generationRef.current += 1; };
+    return () => { generationRef.current += 1; controller.abort(); };
   }, [repo.path, file, rev, scopeAll, tick]);
   async function loadMore() {
-    if (!data || loadingMore) return;
+    if (!data || loadingMore || moreAbortRef.current) return;
     const generation = generationRef.current;
+    const controller = new AbortController();
+    moreAbortRef.current = controller;
     setLoadingMore(true);
     try {
-      const next = await gitApi.fileHistory(repo.path, file, { rev: scopeAll ? undefined : rev, all: scopeAll, limit: 50, skip: data.commits.length });
-      if (generation !== generationRef.current) return;
+      const next = await gitApi.fileHistory(repo.path, file, { rev: scopeAll ? undefined : rev, all: scopeAll, limit: 50, skip: nextSkipRef.current, signal: controller.signal });
+      if (generation !== generationRef.current || controller.signal.aborted) return;
+      nextSkipRef.current = next.skip + next.commits.length;
       setData((previous) => {
         if (!previous || generation !== generationRef.current) return previous;
         const known = new Set(previous.commits.map((commit) => commit.hash));
         return { ...next, commits: [...previous.commits, ...next.commits.filter((commit) => !known.has(commit.hash))] };
       });
     } catch (caught) {
-      if (generation === generationRef.current) toast(errorMessage(caught, '加载更早的文件历史失败'), 'error');
+      if (generation === generationRef.current && !controller.signal.aborted) toast(errorMessage(caught, '加载更早的文件历史失败'), 'error');
     } finally {
-      if (generation === generationRef.current) setLoadingMore(false);
+      if (moreAbortRef.current === controller) {
+        moreAbortRef.current = null;
+        if (generation === generationRef.current) setLoadingMore(false);
+      }
     }
   }
   function locate(hash: string) { closeModal(); viewCommit(hash); }

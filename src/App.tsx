@@ -248,6 +248,9 @@ export default function App() {
     try {
       const result = await gitApi.cancelTask(current.id);
       setSyncTask(result.task);
+      if (result.task.cancelOutcome === 'not-cancellable') {
+        toast(result.task.phaseMessage || '本地快进正在完成，无法中途取消。', 'info');
+      }
     } catch (caught) { toast(caught instanceof Error ? caught.message : '取消任务失败', 'error'); }
   }, [syncTask, toast]);
   // Auto-refresh: in browsers, EventSource receives debounced repository-change

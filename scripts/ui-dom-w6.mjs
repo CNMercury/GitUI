@@ -21,6 +21,10 @@ async function waitFor(predicate, timeout = 20000, label = '') {
 }
 
 fs.rmSync(SANDBOX, { recursive: true, force: true });
+function setNativeInputValue(element, value) {
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(element, value);
+  element.dispatchEvent(new window.Event('input', { bubbles: true }));
+}
 fs.mkdirSync(SANDBOX, { recursive: true });
 fs.cpSync(path.join(ROOT, 'demo-repo'), repoPath, { recursive: true });
 fs.cpSync(path.join(ROOT, 'demo-origin.git'), path.join(SANDBOX, 'origin.git'), { recursive: true });
@@ -55,9 +59,31 @@ window.localStorage.setItem('gitrail.theme', 'light');
 
 const realFetch = globalThis.fetch.bind(globalThis);
 let repoFetches = 0;
+let mockCriticalPull = false;
+let criticalPolls = 0;
+function criticalTask(status = 'running') {
+  return {
+    id: 'tsk_critical_ui', kind: 'sync', action: 'pull', repo: repoPath, remoteName: null,
+    label: '快进拉取远程更新', status, createdAt: 1, startedAt: 1, endedAt: status === 'running' ? null : 2,
+    cancelRequested: false, cancellable: false, phase: 'local-fast-forward',
+    phaseMessage: '正在完成本地快进，无法中途取消…', progress: '正在拉取远程更新…',
+    error: null, result: status === 'succeeded' ? { action: 'pull', output: 'Already up to date.' } : null,
+  };
+}
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
 const fetchWrapper = (input, init) => {
   const raw = typeof input === 'string' ? input : input.url;
   const url = new URL(raw, BASE);
+  if (mockCriticalPull) {
+    if (url.pathname === '/api/sync') return Promise.resolve(jsonResponse({ ok: true, taskId: 'tsk_critical_ui', task: criticalTask() }, 202));
+    if (url.pathname === '/api/tasks/tsk_critical_ui') {
+      criticalPolls += 1;
+      return Promise.resolve(jsonResponse({ task: criticalTask(criticalPolls >= 6 ? 'succeeded' : 'running') }));
+    }
+    if (url.pathname === '/api/tasks/tsk_critical_ui/cancel') return Promise.resolve(jsonResponse({ ok: true, task: { ...criticalTask(), cancelOutcome: 'not-cancellable' } }));
+  }
   if (url.pathname === '/api/repo') repoFetches += 1;
   return realFetch(url.toString(), init);
 };
@@ -142,6 +168,25 @@ try {
   ok(repoFetches >= 1 && repoFetches <= 2, 'rapid external writes are coalesced into at most two refreshes (got ' + repoFetches + ')');
   console.log('burst debounce passed, repo fetches', repoFetches);
 
+  console.log('2b · pull critical phase is visibly non-cancellable');
+  {
+    mockCriticalPull = true;
+    criticalPolls = 0;
+    document.querySelector('button[aria-label="拉取远程更新"]').click();
+    await waitFor(() => Boolean(document.querySelector('.task-banner')), 8000, 'critical pull banner appears');
+    const criticalBanner = document.querySelector('.task-banner');
+    ok(criticalBanner.textContent.includes('快进拉取远程更新'), 'critical pull banner shows the pull label');
+    ok(criticalBanner.textContent.includes('正在完成本地快进，无法中途取消'), 'critical pull banner explains local fast-forward cannot be cancelled');
+    const criticalCancel = criticalBanner.querySelector('.task-banner__cancel');
+    ok(criticalCancel && criticalCancel.disabled, 'critical pull cancel button is disabled');
+    ok(criticalCancel.textContent.includes('本地快进中，无法取消'), 'critical pull cancel button text states it is unavailable');
+    ok(criticalCancel.title.includes('本地快进'), 'critical pull cancel button tooltip explains the phase');
+    await waitFor(() => !document.querySelector('.task-banner'), 8000, 'critical pull completes safely');
+    mockCriticalPull = false;
+    await waitFor(() => document.body.textContent.includes('已拉取远程更新'), 5000, 'completed pull reports success');
+    console.log('critical pull non-cancellable banner passed');
+  }
+
   // 3 · capability model: diverge the branch; the previously clickable pull button
   //     must become disabled with an explanatory title after auto-refresh.
   const pullButton = () => document.querySelector('button[aria-label="拉取远程更新"]');
@@ -173,6 +218,33 @@ try {
   await waitFor(() => hangSockets.size === 0, 8000, 'cancelled fetch connection closed');
   ok(!fs.existsSync(path.join(repoPath, '.git', 'index.lock')), 'no index.lock left after cancel');
   console.log('task banner cancel flow passed');
+
+  console.log('5 · auto refresh keeps an active search input intact');
+  {
+    window.location.hash = '#/timeline';
+    window.dispatchEvent(new window.Event('hashchange'));
+    await waitFor(() => Boolean(document.querySelector('.timeline-page')), 15000, 'timeline page after navigation');
+    await waitFor(() => document.querySelectorAll('.commit-row').length > 0, 15000, 'timeline rows loaded');
+    const searchInput = document.querySelector('.timeline-search input');
+    ok(searchInput && !searchInput.disabled, 'timeline search input is initially enabled');
+    searchInput.focus();
+    setNativeInputValue(searchInput, 'auto-refresh-input-guard');
+    await waitFor(() => searchInput.value === 'auto-refresh-input-guard', 3000, 'typed search text appears');
+    await sleep(240);
+    const beforeTypingRefresh = repoFetches;
+    fs.writeFileSync(path.join(repoPath, 'external-while-typing.md'), '# external edit during typing\n');
+    await waitFor(() => repoFetches > beforeTypingRefresh, 12000, 'external write triggers auto refresh while typing');
+    await sleep(350);
+    const currentInput = document.querySelector('.timeline-search input');
+    ok(currentInput === searchInput && currentInput.isConnected, 'auto refresh does not replace the active search input');
+    equal(currentInput.value, 'auto-refresh-input-guard', 'auto refresh keeps the typed search value');
+    equal(document.activeElement, currentInput, 'auto refresh keeps focus in the search input');
+    equal(currentInput.disabled, false, 'auto refresh does not disable the active search input');
+    setNativeInputValue(currentInput, 'auto-refresh-input-guard!');
+    await waitFor(() => currentInput.value === 'auto-refresh-input-guard!', 3000, 'typing continues after auto refresh');
+    equal(document.activeElement, currentInput, 'focus stays in the input while continuing to type');
+    console.log('auto refresh input protection passed');
+  }
 
   equal(errors.length, 0, 'no captured page errors: ' + errors.join(' | '));
   console.log('W6_UI_FLOW_OK checks=' + checks);

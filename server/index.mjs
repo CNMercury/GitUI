@@ -23,7 +23,9 @@ import {
   mergeBranch, rebaseBranch, cherryPickCommit, revertCommit, continueOperation, abortOperation,
   skipOperation,
   getRebaseRange, previewInteractiveRebase, startInteractiveRebase, recoverInteractiveRebase,
+  listInteractiveRebaseBackups,
   listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote, getForcePushPreview,
+
   listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts, getGitDir, getGitCommonDir,
   searchRepository, getFileHistory, getBlame,
 
@@ -488,6 +490,11 @@ app.get('/api/rebase/range', wrap(async (req, res) => {
   res.json(await getRebaseRange(root, String(req.query.base || '')));
 }));
 
+app.get('/api/rebase/backups', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await listInteractiveRebaseBackups(root));
+}));
+
 app.post('/api/rebase/preview', wrap(async (req, res) => {
   const root = await rootOf(req);
   res.json(await previewInteractiveRebase(root, { base: req.body?.base, todo: req.body?.todo }));
@@ -598,9 +605,10 @@ app.post('/api/sync', wrap(async (req, res) => {
           }
           const token = await github.gitTokenForRepo(root, preview.remoteName);
           context.throwIfCancelled();
-          return await syncRemote(root, action, null, { signal: context.signal, ...forceOptions, token });
+          return await syncRemote(root, action, null, { signal: context.signal, ...forceOptions, token, onPhase: (phase) => context.setPhase(phase) });
         }
-        return await syncRemote(root, action, remoteName, { signal: context.signal });
+        return await syncRemote(root, action, remoteName, { signal: context.signal, onPhase: (phase) => context.setPhase(phase) });
+
       } catch (error) {
         // Record-only: another Git process (terminal, IDE, linked worktree)
         // does not know about our in-memory lock. Never unlink files just

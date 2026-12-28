@@ -56,6 +56,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const listRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const searchKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (!open) return;
     setQuery('');
@@ -63,11 +64,13 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     setSearchState('idle');
     setSearchResult(null);
     setSearchError(null);
+    searchKeyRef.current = null;
     setRecentCommits([]);
     previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const timer = window.setTimeout(() => inputRef.current?.focus(), 20);
+    const historyController = new AbortController();
     let alive = true;
-    gitApi.history(repo.path, { limit: 20 }).then((result) => { if (alive) setRecentCommits(result.commits); }).catch(() => { if (alive) setRecentCommits([]); });
+    gitApi.history(repo.path, { limit: 20, signal: historyController.signal }).then((result) => { if (alive) setRecentCommits(result.commits); }).catch(() => { if (alive) setRecentCommits([]); });
     document.body.classList.add('has-palette');
     function onWindowKey(event: globalThis.KeyboardEvent) {
       if (event.key === 'Escape') { onClose(); return; }
@@ -84,6 +87,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     window.addEventListener('keydown', onWindowKey);
     return () => {
       alive = false;
+      historyController.abort();
       window.clearTimeout(timer);
       window.removeEventListener('keydown', onWindowKey);
       document.body.classList.remove('has-palette');
@@ -93,23 +97,28 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   useEffect(() => {
     if (!open) return;
     const q = query.trim();
-    if (!q) { setSearchState('idle'); setSearchResult(null); setSearchError(null); return; }
+    if (!q) { searchKeyRef.current = null; setSearchState('idle'); setSearchResult(null); setSearchError(null); return; }
     let alive = true;
-    setSearchState('loading');
+    const controller = new AbortController();
+    const key = repo.path + '\0' + q;
+    const quiet = searchKeyRef.current === key;
+    if (!quiet) { searchKeyRef.current = null; setSearchState('loading'); }
     setSearchError(null);
     const timer = window.setTimeout(() => {
-      gitApi.search(repo.path, { q, limit: 30 }).then((result) => {
-        if (!alive) return;
+      gitApi.search(repo.path, { q, limit: 30, signal: controller.signal }).then((result) => {
+        if (!alive || controller.signal.aborted) return;
         setSearchResult(result);
+        searchKeyRef.current = key;
         setSearchState('ready');
       }).catch((caught) => {
-        if (!alive) return;
+        if (!alive || controller.signal.aborted) return;
+        searchKeyRef.current = null;
         setSearchResult(null);
         setSearchError(caught instanceof Error ? caught.message : '搜索失败，请稍后重试。');
         setSearchState('error');
       });
     }, 180);
-    return () => { alive = false; window.clearTimeout(timer); };
+    return () => { alive = false; window.clearTimeout(timer); controller.abort(); };
   }, [open, query, repo.path, version, searchTick]);
   const normalized = query.trim().toLowerCase();
   const sections = useMemo(() => {

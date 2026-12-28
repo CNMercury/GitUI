@@ -23,6 +23,7 @@ import type {
   WorktreesResponse, CreateWorktreeInput, CreateWorktreeResponse, RemoveWorktreeResponse, PruneWorktreesResponse,
   SubmodulesOverview, SubmoduleActionResult,
   LfsStatus, LfsAction,
+  RebaseBackupListResponse,
 
 
 } from './types';
@@ -78,7 +79,10 @@ export async function authedFetch(url: string, init?: RequestInit): Promise<Resp
     let response: Response;
     try {
       response = await fetch(url, { ...init, headers });
-    } catch {
+    } catch (caught) {
+      if (init?.signal?.aborted || (caught as { name?: string } | null)?.name === 'AbortError') {
+        throw new ApiError('请求已取消。', 0, 'REQUEST_ABORTED', null);
+      }
       throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
     }
     if (mutating && attempt === 0 && response.status === 403) {
@@ -111,7 +115,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     let response: Response;
     try {
       response = await fetch(url, { ...init, headers });
-    } catch {
+    } catch (caught) {
+      if (init?.signal?.aborted || (caught as { name?: string } | null)?.name === 'AbortError') {
+        throw new ApiError('请求已取消。', 0, 'REQUEST_ABORTED', null);
+      }
       throw new ApiError('无法连接本地 Gitrail 服务，请确认服务仍在运行。', 0, 'NETWORK_ERROR', null);
     }
     const data = await response.json().catch(() => ({}));
@@ -128,8 +135,8 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   throw new ApiError('操作失败，请稍后重试。', 403, 'SESSION_TOKEN_INVALID', null);
 }
 
-function get<T>(endpoint: string, params: Record<string, string | number | boolean | undefined | null> = {}) {
-  return request<T>('/api' + endpoint + toQuery(params));
+function get<T>(endpoint: string, params: Record<string, string | number | boolean | undefined | null> = {}, options: { signal?: AbortSignal } = {}) {
+  return request<T>('/api' + endpoint + toQuery(params), options.signal ? { signal: options.signal } : undefined);
 }
 
 function post<T>(endpoint: string, body: Record<string, unknown>) {
@@ -169,9 +176,9 @@ export const gitApi = {
   tasks: (path?: string) => get<{ tasks: TaskSnapshot[] }>('/tasks', path ? { path } : {}),
   loadDemo: (reset = false) => post<{ repo: RepoInfo }>('/repos/demo', { reset }),
   repo: (path: string) => get<{ repo: RepoInfo }>('/repo', { path }),
-  history: (path: string, options: { limit?: number; skip?: number; scope?: 'all' | 'current' } = {}) => get<HistoryResponse>('/history', { path, limit: options.limit ?? 100, skip: options.skip ?? 0, scope: options.scope ?? 'all' }),
-  search: (path: string, options: { q: string; scope?: 'all' | 'current'; limit?: number; skip?: number }) => get<SearchResponse>('/search', { path, q: options.q, scope: options.scope ?? 'all', limit: options.limit ?? 100, skip: options.skip ?? 0 }),
-  fileHistory: (path: string, file: string, options: { rev?: string; all?: boolean; limit?: number; skip?: number; follow?: boolean } = {}) => get<FileHistoryResponse>('/file-history', { path, file, rev: options.rev, all: options.all ? 1 : undefined, limit: options.limit ?? 50, skip: options.skip ?? 0, follow: options.follow === false ? 0 : undefined }),
+  history: (path: string, options: { limit?: number; skip?: number; scope?: 'all' | 'current'; signal?: AbortSignal } = {}) => get<HistoryResponse>('/history', { path, limit: options.limit ?? 100, skip: options.skip ?? 0, scope: options.scope ?? 'all' }, { signal: options.signal }),
+  search: (path: string, options: { q: string; scope?: 'all' | 'current'; limit?: number; skip?: number; signal?: AbortSignal }) => get<SearchResponse>('/search', { path, q: options.q, scope: options.scope ?? 'all', limit: options.limit ?? 100, skip: options.skip ?? 0 }, { signal: options.signal }),
+  fileHistory: (path: string, file: string, options: { rev?: string; all?: boolean; limit?: number; skip?: number; follow?: boolean; signal?: AbortSignal } = {}) => get<FileHistoryResponse>('/file-history', { path, file, rev: options.rev, all: options.all ? 1 : undefined, limit: options.limit ?? 50, skip: options.skip ?? 0, follow: options.follow === false ? 0 : undefined }, { signal: options.signal }),
   blame: (path: string, file: string, rev?: string) => get<BlameResponse>('/blame', { path, file, rev: rev || undefined }),
   commit: (path: string, hash: string) => get<CommitDetail>('/commit', { path, hash }),
   status: (path: string) => get<StatusResponse>('/status', { path }),
@@ -201,6 +208,7 @@ export const gitApi = {
   previewRebase: (path: string, base: string, todo: RebaseTodoItem[]) => post<RebasePreview>('/rebase/preview', { path, base, todo }),
   startRebase: (path: string, base: string, todo: RebaseTodoItem[]) => post<RebaseStartResponse>('/rebase/start', { path, base, todo }),
   recoverRebase: (path: string, payload: { backupRef: string; expectedHead: string; previousBranch?: string | null }) => post<RebaseRecoverResponse>('/rebase/recover', { path, ...payload }),
+  rebaseBackups: (path: string, signal?: AbortSignal) => get<RebaseBackupListResponse>('/rebase/backups', { path }, { signal }),
   continueOperation: (path: string) => post<ActionResponse & { rebaseCompleted?: RebaseCompletion }>('/sequence/continue', { path }),
   skipOperation: (path: string) => post<ActionResponse & { rebaseCompleted?: RebaseCompletion }>('/sequence/skip', { path }),
   abortOperation: (path: string) => post<ActionResponse>('/sequence/abort', { path }),

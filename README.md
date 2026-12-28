@@ -135,7 +135,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - **安全恢复**：回退前创建内部引用 `refs/gitrail/backups/<timestamp>-<random>` 并保存原暂存区树；
   撤销会校验原分支、当前 HEAD 与工作区：彻底回退的撤销会恢复原始暂存区与回退前自动储藏的未提交更改；若回退后又有了新的历史变动或未提交改动，会自动拒绝覆盖并说明原因；回退回执按仓库保存在浏览器中，刷新后仍可撤销；
 - **冲突流程**：合并 / 变基 / 拣选 / 还原发生冲突时，页面顶部显示操作横幅和冲突数量；可采用一侧解决，或在工作台对照 BASE / OURS / THEIRS 三方预览逐块选择；有残留标记或未选冲突块时文件行的“标记已解决”不会静默暂存；空提交可以显式跳过；
-- **交互式变基与提交历史编辑**：从时间线“交互式变基”按钮或提交详情菜单进入，选择最早要改写的提交，在待办列表中为每个提交设置 `pick` / `reword` / `squash` / `fixup` / `drop`，用上移 / 下移按钮重排，并可编辑改词与压缩后的提交信息。点击“预览变更”先查看将生成的提交历史与统计（不改动仓库），确认后才执行。运行前会把原 HEAD 备份到 `refs/gitrail/rebase-backups/…`；冲突时顶部横幅显示“第 x/y 步”与当前动作，可继续、跳过或中止（中止恢复原 HEAD）；跳过 squash/fixup 组的组长会被拒绝，避免把后续提交并入更早提交；无冲突直达完成或经冲突继续/跳过完成后，都可从完成面板恢复变基前状态。仅支持线性历史（不含合并提交）且要求工作区没有未提交的改动，一次最多 120 个提交；
+  - **交互式变基与提交历史编辑**：从时间线“交互式变基”按钮或提交详情菜单进入，选择最早要改写的提交，在待办列表中为每个提交设置 `pick` / `reword` / `squash` / `fixup` / `drop`，可拖动左侧手柄或用上移 / 下移按钮重排（上下按钮保留完整键盘等价操作），并可编辑改词与压缩后的提交信息。点击“预览变更”先查看将生成的提交历史与统计（不改动仓库），确认后才执行。运行前会把原 HEAD 备份到 `refs/gitrail/rebase-backups/…` 并写入仓库内恢复记录；冲突时顶部横幅显示“第 x/y 步”与当前动作，可继续、跳过或中止（中止恢复原 HEAD）；跳过 squash/fixup 组的组长会被拒绝，避免把后续提交并入更早提交；无冲突直达完成或经冲突继续/跳过完成后，可从完成面板恢复变基前状态。刷新页面或关闭完成面板后，时间线会显示持久备份入口，恢复中心也会列出变基备份，需二次确认后恢复（校验变基后 HEAD、分支与工作区）。仅支持线性历史（不含合并提交）且要求工作区没有未提交的改动，一次最多 120 个提交；
 
 - **提交级操作**：拣选（合并提交取第一父主线）、还原（生成反向提交）、分离 HEAD 检出；
 - **工作树管理**：侧栏“工作树”页展示 `git worktree list` 的路径、分支、HEAD、锁定原因与工作区更改统计；可在新工作树中新建分支（从 HEAD 或已有本地分支起步）或检出未占用的已有本地分支；创建 / 移除 / prune 都不切换当前窗口的仓库，只有确认“打开工作树”才会切换。主工作区与当前窗口工作树不可移除；脏工作树与锁定工作树需要强制确认（锁定需双重 `--force`）；目录缺失的记录只能通过 prune 清理且保留分支；失效且锁定的记录需先在终端执行 `git worktree unlock`；
@@ -182,7 +182,7 @@ Git hooks 管理、bisect UI；
 
 - “发布到 GitHub”只在用户打开弹窗并确认后创建仓库，默认私有；创建成功但推送失败时会保留已添加的远程，便于修复凭据后重试；
 - 回退 `hard` 前自动把未提交更改（包括未跟踪文件）存入一条新储藏；发生冲突会留下可恢复现场；
- - 交互式变基前创建 `refs/gitrail/rebase-backups/…` 备份；只允许干净工作区与线性历史，冲突时可继续 / 跳过 / 中止，中止会恢复原 HEAD；恢复变基前状态前会校验当前 HEAD 并拒绝覆盖未提交的改动；
+  - 交互式变基前创建 `refs/gitrail/rebase-backups/…` 备份并在仓库内持久记录原分支与变基后 HEAD；只允许干净工作区与线性历史，冲突时可继续 / 跳过 / 中止，中止会恢复原 HEAD；刷新后可从时间线入口或恢复中心发现备份，确认恢复前会校验当前 HEAD、原分支并拒绝覆盖未提交的改动；
 - 打开不可写仓库时显示只读横幅；权限失败返回 `REPO_PERMISSION_DENIED` 和处理指引。
 
 ## 快捷键
@@ -258,22 +258,23 @@ dist/                   已构建前端（npm start 直接读取）
 均为同源 `/api` JSON 接口，错误统一返回 `{ error, code, detail }`。`GET /api/bootstrap` 额外返回本次进程的 `sessionToken`；若 `state.json` 损坏，原文件会备份为 `state.json.corrupt-*` 隔离，并返回 `stateNotice` 提示（不会静默清空）。所有非 GET/HEAD/OPTIONS 的 `/api` 请求都需要带 `X-Gitrail-Token` 请求头（未带或错误返回 403 `SESSION_TOKEN_INVALID`）。
 
 - 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；`GET /api/repo` 同时返回 `capabilities`（统一的按钮可用性模型：每个动作是否可用及不可用原因）；
-- 异步任务：`POST /api/sync`（支持 `action=fetch|pull|push|force-push`，其中 `force-push` 必须同时携带 `confirm=true` 与 `expectedOid`）与 `POST /api/repos/clone` 返回 `202 { taskId, task }`；`GET /api/tasks/:id` 查询结果，`POST /api/tasks/:id/cancel` 取消并等待子进程树结束；拉取的网络 fetch 阶段可取消，已进入本地 fast-forward 的临界阶段会完成并如实记为 succeeded；克隆先写入同目录的私有 `.gitrail-clone-*` 暂存目录，成功才发布到目标路径；`GET /api/tasks?path=…` 列出最近任务。任务状态为 `running | succeeded | failed | cancelled`；同步失败/取消后新出现的 Git 锁与临时对象只记录为待检查候选，不自动删除（不能证明属于本任务）；
+- 异步任务：`POST /api/sync`（支持 `action=fetch|pull|push|force-push`，其中 `force-push` 必须同时携带 `confirm=true` 与 `expectedOid`）与 `POST /api/repos/clone` 返回 `202 { taskId, task }`；`GET /api/tasks/:id` 查询结果，`POST /api/tasks/:id/cancel` 取消并等待子进程树结束；拉取的网络 fetch 阶段可取消，已进入本地 fast-forward 的临界阶段会通过 `cancellable=false` / `phase=local-fast-forward` / `phaseMessage` 明确告知不可取消，取消接口返回 `cancelOutcome=not-cancellable`，该阶段会完成并如实记为 succeeded（若真实失败则记为 failed 而不是 cancelled）；克隆先写入同目录的私有 `.gitrail-clone-*` 暂存目录，成功才发布到目标路径；`GET /api/tasks?path=…` 列出最近任务。任务状态为 `running | succeeded | failed | cancelled`；同步失败/取消后新出现的 Git 锁与临时对象只记录为待检查候选，不自动删除（不能证明属于本任务）；
 - Git LFS：`GET /api/lfs/status?path=…` 返回 `available`/`version`、跟踪规则、已跟踪文件、缺失对象、远程名称、截断信息与告警（缺失依赖返回 200 且 `available:false`）；`POST /api/lfs/fetch` 与 `POST /api/lfs/pull`（`{ path, remoteName? }`）经会话令牌校验和远程/输入校验后返回 `202 { taskId, task }`，共用 `/api/tasks/:id` 查询进度与取消；`pull` 的安全检出结果包含 `checkedOut/skipped/unresolved`。
+- 自动刷新：`GET /api/events?path=…` 是 SSE 流，文件监听经 250ms 尾沿防抖、1200ms 最大等待后推送 `repo-changed` 事件；运行期监听错误会发送 `watch-error` 并带退避重启，恢复后补发一次刷新；前端再以 300ms 防抖合并刷新；后台刷新不替换时间线或禁用正在输入的搜索框，旧搜索/文件历史请求使用 `AbortController` 取消并以原始分页游标避免重复或漏页；
 
-- 自动刷新：`GET /api/events?path=…` 是 SSE 流，文件监听经 250ms 尾沿防抖、1200ms 最大等待后推送 `repo-changed` 事件；运行期监听错误会发送 `watch-error` 并带退避重启，恢复后补发一次刷新；前端再以 300ms 防抖合并刷新；
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
 - 安全强推预览：`GET /api/sync/force-preview?path=…` 返回当前分支已配置同名上游的显式 lease（ref / oid / `--force-with-lease=…`）、远端与本地提交，以及将被覆盖的远端提交列表；无上游、上游不存在或分支不一致时返回明确错误；
 - 全历史搜索与文件追溯：`GET /api/search`（`q`、`scope=all|current`、`limit`、`skip`，返回提交、分支、标签、作者、路径命中与分页信息）、`GET /api/file-history`（`file`、`rev` 或 `all=1`、`follow`、`limit`、`skip`；默认跟随重命名）、`GET /api/blame`（`file`、`rev`，逐行返回提交、作者、时间与内容）；
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
  - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|skip|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`；
- - 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
+- 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`GET /api/rebase/backups`（持久列出变基备份、恢复保护提示与可恢复状态）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消；只允许最新启动的流生效，旧流迟到的轮询结果会被丢弃，界面展示的权限范围与 `oauth.scope` 一致）。
 - GitHub PR 审阅（W2 G1）：`GET /api/github/pulls/:number`（详情聚合）、`GET /api/github/pulls/:number/files|commits|reviews|comments|threads`（分页/游标）、`POST /api/github/pulls/:number/reviews|comments|review-comments`、`POST /api/github/pulls/:number/review-comments/:commentId/replies`、`POST /api/github/pulls/:number/threads/:threadId/resolve`；完整字段、错误码与匿名/登录差异见 `docs/w2-github-pr-contract.md`。
 - GitHub Checks 与合并就绪（W2 G4）：`GET /api/github/pulls/:number/checks?path=…&page=…&perPage=…`（只读汇总当前 PR 最新提交的 Checks 检查与 commit status；Checks 每个名称、提交状态每个 context 取最新一项；成功/失败/进行中/跳过/中性/未知统一计数；列表分页读取并始终汇总所有页；匿名/权限不足/超时/解析失败降级为“未检查”而非通过）；完整字段、降级矩阵、合并就绪阻断 contract 与给 I1/G2 的集成点见 `docs/w2-g4-checks-contract.md`。
 
 - GitHub Issue：`GET /api/github/issues?path=…&state=open|closed|all&page=…&per_page=…`（分页 Issue 列表，过滤 Pull Request）、`GET /api/github/issue?path=…&number=…`（Issue 详情）、`GET /api/github/issue/comments?path=…&number=…&page=…&per_page=…`（分页评论）、`GET /api/github/issue-options?path=…`（仓库标签与可指派成员）；写入（需要连接 GitHub 且具备目标仓库 Issues 读写权限或 repo 范围）：`POST /api/github/issues`（新建）、`POST /api/github/issue/update`（仅更新提交的标题/正文/状态/标签/指派人字段）、`POST /api/github/issue/comments`（发表评论）。匿名仅可读取；失败保留前端草稿，403/404/422/限流返回可操作的中文说明。
 - 子模块：`GET /api/submodules?path=…`（`.gitmodules`、gitlink、检出/提交偏差/本地修改/地址不一致/操作锁）；`POST /api/submodules/init|update|sync|remove`（显式操作；`update` 默认不递归，可显式 `recursive: true` 递归更新已初始化的嵌套子模块；`remove` 使用 `submodulePath`，脏子模块需要 `force: true`）。
+
 
 
 `GET /api/repo` 的返回包含 `writable`（在 `.git` 中创建并删除一个探针文件的真实可写检测）。
@@ -283,6 +284,7 @@ dist/                   已构建前端（npm start 直接读取）
 ```bash
 npm test                    # 后端总回归：197 Git + 418 GitHub + 130 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置 + 217 Git LFS
 npm run test:lfs            # Git LFS 专项：缺失依赖、状态/缺失对象、fetch 进度/取消/超时、安全检出、安全边界与 HTTP API
+
 
 npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
@@ -302,12 +304,13 @@ UI_TEST_BASE=http://127.0.0.1:4481 npm run test:ui:github:checks  # W2 G4 happy-
 # 先启动当前源码构建的服务，然后：
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 12 条 happy-dom 界面流程（含 Git LFS 流程）
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:lfs    # Git LFS 页面专项回归
+
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项
 ```
 
-2026-12-26 在 Windows 源码环境：以上 `npm test` 通过；`npm run test:ui:all` 的 11 条流程（42+19+13+10+6+40+129+51+75+129+16 项）通过；`test:ui:readonly` 在可写环境自动跳过；`npm run test:ui:a11y` 的真实 Chrome E2E 174 项通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
+2026-12-28 在 Windows 源码环境：以上 `npm test` 各段通过；`npm run test:ui:all` 的 11 条流程（42+19+13+10+6+57+129+51+75+151+27 项，共 580 项）通过；`test:ui:readonly` 在可写环境自动跳过；`npm run test:ui:a11y` 的真实 Chrome E2E 174 项通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
 
-**尚未完成的质量债：** `pull` 本地快进临界阶段取消、拖拽排序、自动刷新部分边界仍待后续处理。
+**尚未完成的质量债：** 自动刷新部分边界仍待后续处理。
 
 **注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含本分支的安全与工作流修复，尚未重打包。
 

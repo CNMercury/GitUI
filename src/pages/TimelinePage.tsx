@@ -15,6 +15,7 @@ import { CommitDetailPanel } from '../components/CommitDetailPanel';
 import { CommitGraph, GRAPH_ROW_HEIGHT, graphMetrics } from '../components/CommitGraph';
 import { PageHeader } from '../components/PageHeader';
 import { RefBadge } from '../components/Pills';
+import { RebaseBackupNotice } from '../components/RebaseBackupNotice';
 
 function TimelineSkeleton() {
   return (
@@ -47,6 +48,7 @@ export function TimelinePage() {
   const [scope, setScope] = useState<'all' | 'current'>('all');
   const [history, setHistory] = useState<HistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -62,40 +64,84 @@ export function TimelinePage() {
   const focusedHashRef = useRef<string | null>(null);
   const focusLoadingRef = useRef(false);
   const detailPreviousFocusRef = useRef<HTMLElement | null>(null);
+  const historyKeyRef = useRef<string | null>(null);
+  const historySkipRef = useRef(0);
+  const historyMoreAbortRef = useRef<AbortController | null>(null);
+  const historyPendingRef = useRef(false);
   const searchQuery = query.trim();
   const searchActive = searchQuery.length > 0;
   const searchGenerationRef = useRef(0);
+  const searchKeyRef = useRef<string | null>(null);
+  const searchSkipRef = useRef(0);
+  const searchMoreAbortRef = useRef<AbortController | null>(null);
+  const searchPendingRef = useRef(false);
   useEffect(() => {
+    const controller = new AbortController();
     let alive = true;
-    setLoading(true); setError(null);
-    gitApi.history(repo.path, { limit: 100, scope }).then((result) => {
+    const key = repo.path + '\0' + scope;
+    const background = historyKeyRef.current === key;
+    historyMoreAbortRef.current?.abort();
+    historyMoreAbortRef.current = null;
+    historyPendingRef.current = true;
+    setLoadingMore(false);
+    if (background) setRefreshing(true);
+    else { setRefreshing(false); setLoading(true); setError(null); }
+    gitApi.history(repo.path, { limit: 100, scope, signal: controller.signal }).then((result) => {
       if (!alive) return;
-      setHistory(result); setLoading(false);
+      historyPendingRef.current = false;
+      setHistory(result);
+      historyKeyRef.current = key;
+      historySkipRef.current = result.skip + result.commits.length;
+      setError(null); setLoading(false); setRefreshing(false);
     }).catch((caught) => {
       if (!alive) return;
-      setError(caught instanceof Error ? caught.message : '读取历史失败'); setHistory(null); setLoading(false);
+      historyPendingRef.current = false;
+      if (background) {
+        setRefreshing(false);
+        toast('刷新提交历史失败：' + (caught instanceof Error ? caught.message : '未知错误'), 'error');
+        return;
+      }
+      setError(caught instanceof Error ? caught.message : '读取历史失败');
+      setHistory(null); historyKeyRef.current = null; setLoading(false);
     });
-    return () => { alive = false; };
+    return () => { alive = false; controller.abort(); if (historyPendingRef.current) historyPendingRef.current = false; };
   }, [repo.path, version, scope, reloadTick]);
   useEffect(() => {
+    searchMoreAbortRef.current?.abort();
+    searchMoreAbortRef.current = null;
+    setSearchLoadingMore(false);
     if (!searchActive) {
       searchGenerationRef.current += 1;
+      searchKeyRef.current = null;
+      searchSkipRef.current = 0;
+      searchPendingRef.current = false;
       setSearchState('idle'); setSearchResult(null); setSearchError(null);
       return;
     }
     const generation = ++searchGenerationRef.current;
+    searchPendingRef.current = true;
+    const key = repo.path + '\0' + scope + '\0' + searchQuery;
+    const quiet = searchKeyRef.current === key;
+    const controller = new AbortController();
     let alive = true;
-    setSearchState('loading'); setSearchError(null);
+    if (!quiet) { setSearchState('loading'); searchKeyRef.current = null; }
+    setSearchError(null);
     const timer = window.setTimeout(() => {
-      gitApi.search(repo.path, { q: searchQuery, scope, limit: 100 }).then((result) => {
-        if (!alive || generation !== searchGenerationRef.current) return;
-        setSearchResult(result); setSearchState('ready');
+      gitApi.search(repo.path, { q: searchQuery, scope, limit: 100, signal: controller.signal }).then((result) => {
+        if (!alive || generation !== searchGenerationRef.current || controller.signal.aborted) return;
+        searchPendingRef.current = false;
+        setSearchResult(result);
+        searchKeyRef.current = key;
+        searchSkipRef.current = result.skip + result.commits.length;
+        setSearchState('ready');
       }).catch((caught) => {
-        if (!alive || generation !== searchGenerationRef.current) return;
+        if (!alive || generation !== searchGenerationRef.current || controller.signal.aborted) return;
+        searchPendingRef.current = false;
+        searchKeyRef.current = null;
         setSearchError(caught instanceof Error ? caught.message : '搜索失败，请稍后重试。'); setSearchState('error');
       });
     }, 180);
-    return () => { alive = false; window.clearTimeout(timer); };
+    return () => { alive = false; window.clearTimeout(timer); controller.abort(); if (searchGenerationRef.current === generation) searchPendingRef.current = false; };
   }, [searchQuery, searchActive, repo.path, scope, version, searchTick]);
   useEffect(() => {
     if (!history) return;
@@ -171,35 +217,54 @@ export function TimelinePage() {
   function clearFilters() { setQuery(''); setMergesOnly(false); }
   function locateRef(hash: string) { clearFilters(); viewCommit(hash); }
   async function loadMore() {
-    if (!history || loadingMore) return;
+    if (!history || loadingMore || historyMoreAbortRef.current || historyPendingRef.current) return;
+    const controller = new AbortController();
+    historyMoreAbortRef.current = controller;
+    const key = repo.path + '\0' + scope;
     setLoadingMore(true);
     try {
-      const next = await gitApi.history(repo.path, { limit: 100, skip: history.commits.length, scope });
+      const next = await gitApi.history(repo.path, { limit: 100, skip: historySkipRef.current, scope, signal: controller.signal });
+      if (controller.signal.aborted || historyKeyRef.current !== key) return;
+      historySkipRef.current = next.skip + next.commits.length;
       setHistory((previous) => {
-        if (!previous) return next;
+        if (!previous || historyKeyRef.current !== key) return previous;
         const known = new Set(previous.commits.map((commit) => commit.hash));
         return { ...next, commits: [...previous.commits, ...next.commits.filter((commit) => !known.has(commit.hash))], refs: { ...previous.refs, ...next.refs } };
       });
     } catch (caught) {
+      if (controller.signal.aborted || historyKeyRef.current !== key) return;
       toast(caught instanceof Error ? caught.message : '加载更多提交失败', 'error');
-    } finally { setLoadingMore(false); }
+    } finally {
+      if (historyMoreAbortRef.current === controller) {
+        historyMoreAbortRef.current = null;
+        if (historyKeyRef.current === key) setLoadingMore(false);
+      }
+    }
   }
   async function loadMoreSearch() {
-    if (!searchResult || searchLoadingMore) return;
+    if (!searchResult || searchLoadingMore || searchMoreAbortRef.current || searchPendingRef.current) return;
     const generation = searchGenerationRef.current;
+    const controller = new AbortController();
+    searchMoreAbortRef.current = controller;
     setSearchLoadingMore(true);
     try {
-      const next = await gitApi.search(repo.path, { q: searchQuery, scope, limit: 100, skip: searchResult.commits.length });
-      if (generation !== searchGenerationRef.current) return;
+      const next = await gitApi.search(repo.path, { q: searchQuery, scope, limit: 100, skip: searchSkipRef.current, signal: controller.signal });
+      if (generation !== searchGenerationRef.current || controller.signal.aborted) return;
+      searchSkipRef.current = next.skip + next.commits.length;
       setSearchResult((previous) => {
         if (!previous || generation !== searchGenerationRef.current) return previous;
         const known = new Set(previous.commits.map((commit) => commit.hash));
         return { ...next, commits: [...previous.commits, ...next.commits.filter((commit) => !known.has(commit.hash))], refs: { ...previous.refs, ...next.refs } };
       });
     } catch (caught) {
-      if (generation !== searchGenerationRef.current) return;
+      if (generation !== searchGenerationRef.current || controller.signal.aborted) return;
       toast(caught instanceof Error ? caught.message : '加载更多搜索结果失败', 'error');
-    } finally { setSearchLoadingMore(false); }
+    } finally {
+      if (searchMoreAbortRef.current === controller) {
+        searchMoreAbortRef.current = null;
+        if (generation === searchGenerationRef.current) setSearchLoadingMore(false);
+      }
+    }
   }
   function renderCommitRows(commits: Array<Commit | SearchCommit>, refsMap: Record<string, CommitRef[]>, searchMode: boolean) {
     return commits.map((commit, index) => {
@@ -249,12 +314,13 @@ export function TimelinePage() {
         title="版本时间线"
         description={description}
         actions={<>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => { setReloadTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
+          <button type="button" className="btn btn--ghost btn--small" onClick={() => { setReloadTick((value) => value + 1); void refresh(); }} disabled={loading || refreshing}><RefreshCw size={15} className={loading || refreshing ? 'spin' : ''} />刷新</button>
           <button type="button" className="btn btn--secondary btn--small" onClick={() => openModal({ type: 'rebase' })} disabled={repo.empty || Boolean(repo.operation)} title={repo.operation ? '请先完成或中止当前操作' : '编辑提交历史：pick / reword / squash / fixup / drop'}><ListOrdered size={15} />交互式变基</button>
           <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><Plus size={15} />新建分支</button>
         </>}
 
       />
+      <RebaseBackupNotice />
       <div className="timeline-layout">
         <section className="timeline-card paper-panel" aria-label="提交时间线">
           <div className="timeline-toolbar">
@@ -400,7 +466,7 @@ export function TimelinePage() {
                 <span className="timeline-keyhint" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd>切换版本</span>
               </div>
               {history.hasMore && !mergesOnly ? (
-                <div className="load-more"><button type="button" className="btn btn--ghost btn--small" onClick={() => { void loadMore(); }} disabled={loadingMore}>{loadingMore ? <LoaderCircle size={15} className="spin" /> : <ArrowDown size={15} />}{loadingMore ? '加载中…' : '加载更早的提交'}</button></div>
+                <div className="load-more"><button type="button" className="btn btn--ghost btn--small" onClick={() => { void loadMore(); }} disabled={loadingMore || refreshing}>{loadingMore ? <LoaderCircle size={15} className="spin" /> : <ArrowDown size={15} />}{loadingMore ? '加载中…' : '加载更早的提交'}</button></div>
               ) : null}
             </>
           )}
