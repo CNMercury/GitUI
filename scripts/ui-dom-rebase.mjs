@@ -514,7 +514,8 @@ try {
     eq(git(repo, ['rev-parse', 'refs/heads/main']), originalHead, 'rejected skip leaves the branch pointer untouched');
     const cancelButton = Array.from(document.querySelectorAll('dialog[open] .modal__actions button')).find((button) => (button.textContent || '').includes('取消'));
     ok(cancelButton, 'guard dialog has a cancel action');
-    cancelButton.click();
+    await waitFor(() => { const b = Array.from(document.querySelectorAll('dialog[open] .modal__actions button')).find((button) => (button.textContent || '').includes('取消')); return Boolean(b) && !b.disabled; }, 5000, 'guard dialog cancel enabled after refresh');
+    Array.from(document.querySelectorAll('dialog[open] .modal__actions button')).find((button) => (button.textContent || '').includes('取消')).click();
     await waitFor(() => !document.querySelector('dialog[open]'), 3000, 'guard dialog closed');
     byText('.op-banner__actions button', '中止').click();
     await waitFor(() => Boolean(document.querySelector('dialog[open]')), 3000, 'guard abort confirmation');

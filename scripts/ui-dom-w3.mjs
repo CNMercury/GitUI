@@ -155,6 +155,8 @@ try {
   const delLine4 = changeCheckbox('del', 'line 4');
   const addLine4 = changeCheckbox('add', 'line 4 enhanced');
   ok(delLine4 && addLine4, 'line 4 deletion and addition each have a selection checkbox');
+  // Let the W6 debounced auto-refresh from the file write settle before selecting lines.
+  await sleep(700);
   delLine4.click();
   await waitFor(() => document.querySelector('.hunk-selection-bar__copy strong').textContent.includes('1 行已选'), 3000, 'line 4 deletion selected');
   changeCheckbox('add', 'line 4 enhanced').click();

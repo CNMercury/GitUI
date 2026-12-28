@@ -2308,10 +2308,12 @@ export async function listRemotes(repo) {
 export async function addRemote(repo, name, url) {
   if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new GitrailError('远程名称只能包含字母、数字、点、下划线和连字符。', { code: 'INVALID_REMOTE_NAME' });
   if (typeof url !== 'string' || !url.trim() || url.trim().startsWith('-')) throw new GitrailError('请输入有效的远程地址。', { code: 'INVALID_REMOTE_URL' });
-  if (hasEmbeddedUrlCredentials(url.trim())) throw new GitrailError('远程地址不能包含内嵌的用户名、密码或令牌等凭据；请使用本机 Git 凭据。', { code: 'INVALID_REMOTE_URL' });
-  const r = await runGit(repo, ['remote', 'add', name, url.trim()], { allowFail: true });
+  const trimmedUrl = url.trim();
+  if (trimmedUrl.length > 4096) throw new GitrailError('远程地址过长（最多 4096 个字符）。', { code: 'INVALID_REMOTE_URL' });
+  if (hasEmbeddedUrlCredentials(trimmedUrl)) throw new GitrailError('远程地址不能包含内嵌的用户名、密码或令牌等凭据；请使用本机 Git 凭据。', { code: 'INVALID_REMOTE_URL' });
+  const r = await runGit(repo, ['remote', 'add', name, trimmedUrl], { allowFail: true });
   if (!r.ok) throw gitErrorFromResult(r);
-  return { name, url: url.trim(), output: cleanOutput(r) };
+  return { name, url: sanitizeRemoteUrl(trimmedUrl), output: cleanOutput(r) };
 }
 
 export async function removeRemote(repo, name) {

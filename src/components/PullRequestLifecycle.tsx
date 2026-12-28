@@ -138,8 +138,9 @@ export function PullRequestLifecycle({
   } else if (isMerged) mergeDisabledReason = 'Pull Request 已合并。';
   else if (prState !== 'open') mergeDisabledReason = '只有开放的 Pull Request 才能合并。';
   else if (isDraft) mergeDisabledReason = '草稿 Pull Request 需先标记为就绪后才能合并。';
+  else if (readinessError) mergeDisabledReason = '无法读取合并就绪状态，请刷新后重试。';
   else if (readinessLoading) mergeDisabledReason = '正在刷新合并就绪状态，请稍候。';
-  else if (!readiness) mergeDisabledReason = readinessError ? '无法读取合并就绪状态，请刷新后重试。' : '尚未获取合并就绪状态。';
+  else if (!readiness) mergeDisabledReason = '尚未获取合并就绪状态。';
   else if (readiness.merged || readiness.state !== 'open') mergeDisabledReason = '合并就绪状态显示 Pull Request 当前不是开放状态，请刷新状态。';
   else if (readiness.draft) mergeDisabledReason = '合并就绪状态显示为草稿，请先标记为就绪并刷新状态。';
   else if (!readiness.headSha) mergeDisabledReason = '无法确定源分支的最新提交，请刷新状态。';
@@ -150,6 +151,8 @@ export function PullRequestLifecycle({
   else if (readiness.mergeStateStatus === 'DRAFT') mergeDisabledReason = '草稿 Pull Request 需先标记为就绪。';
   else if (readiness.mergeStateStatus === 'BEHIND') mergeDisabledReason = '源分支落后于目标分支，请先更新分支。';
   else if (readiness.mergeStateStatus === 'HAS_HOOKS') mergeDisabledReason = '需要先完成仓库钩子。';
+  else if (readiness.mergeStateStatus === 'UNSTABLE') mergeDisabledReason = 'GitHub 标记合并状态不稳定（可能存在未通过的检查），请刷新后重试。';
+  else if (readiness.mergeStateStatus === 'UNKNOWN') mergeDisabledReason = 'GitHub 暂时无法确定合并状态，请稍后刷新。';
 
   function refreshAfterMutation() {
     onReload();
@@ -179,7 +182,7 @@ export function PullRequestLifecycle({
   }
 
   async function applyStateChange() {
-    if (!stateConfirm || stateBusy || !canWrite) return;
+    if (!stateConfirm || stateBusy || !canWrite || mergeBusy || mergeConfirm || draftBusy || cleanupBusy) return;
     const nextState: 'open' | 'closed' = stateConfirm === 'close' ? 'closed' : 'open';
     setStateBusy(true); setStateError(null);
     try {
@@ -194,7 +197,7 @@ export function PullRequestLifecycle({
   }
 
   async function applyMerge() {
-    if (!canWrite || mergeBusy || !mergeConfirm || mergeDisabledReason) return;
+    if (!canWrite || mergeBusy || !mergeConfirm || mergeDisabledReason || stateBusy || draftBusy || cleanupBusy || stateConfirm !== null) return;
     if (!headSha) { setMergeError('无法确定源分支的最新提交，请刷新详情后重试。'); return; }
     const method = mergeMethod;
     setMergeBusy(true); setMergeError(null);
@@ -308,7 +311,7 @@ export function PullRequestLifecycle({
       {!isMerged && prState === 'open' ? (
         <div className="github-pr-merge-box">
           <h4>合并 Pull Request</h4>
-          <fieldset className="github-pr-merge-methods" disabled={!canWrite || mergeBusy || Boolean(mergeDisabledReason)}>
+          <fieldset className="github-pr-merge-methods" disabled={!canWrite || anyBusy || stateConfirm !== null || Boolean(mergeDisabledReason)}>
             <legend>合并方式</legend>
             {MERGE_METHOD_OPTIONS.map((option) => (
               <label key={option.value} className={cn('github-pr-merge-method', mergeMethod === option.value && 'is-selected')}>
@@ -318,7 +321,7 @@ export function PullRequestLifecycle({
                   value={option.value}
                   checked={mergeMethod === option.value}
                   onChange={() => { setMergeMethod(option.value); setMergeError(null); }}
-                  disabled={!canWrite || mergeBusy || Boolean(mergeDisabledReason)}
+                  disabled={!canWrite || anyBusy || stateConfirm !== null || Boolean(mergeDisabledReason)}
                 />
                 <span><strong>{option.label}</strong><small>{option.hint}</small></span>
               </label>
@@ -327,7 +330,7 @@ export function PullRequestLifecycle({
           {mergeDisabledReason ? <p className="github-pr-lifecycle__reason">{mergeDisabledReason}</p> : null}
           {!mergeConfirm ? (
             <div className="github-pr-lifecycle__actions">
-              <button type="button" className="btn btn--primary btn--small github-pr-merge-open" onClick={() => { setMergeError(null); setMergeConfirm(true); }} disabled={!canWrite || Boolean(mergeDisabledReason) || mergeBusy}>
+              <button type="button" className="btn btn--primary btn--small github-pr-merge-open" onClick={() => { if (!canWrite || actionLocked || mergeDisabledReason) return; setMergeError(null); setMergeConfirm(true); }} disabled={!canWrite || Boolean(mergeDisabledReason) || actionLocked}>
                 <GitMerge size={14} aria-hidden="true" />合并 Pull Request
               </button>
             </div>
@@ -345,7 +348,7 @@ export function PullRequestLifecycle({
               ) : null}
               <div className="github-pr-confirm__actions">
                 <button type="button" className="btn btn--ghost btn--small" ref={mergeCancelRef} onClick={() => { if (mergeBusy) return; setMergeConfirm(false); setMergeError(null); }} disabled={mergeBusy}>取消</button>
-                <button type="button" className="btn btn--primary btn--small github-pr-merge-confirm" onClick={() => { void applyMerge(); }} disabled={mergeBusy || Boolean(mergeDisabledReason)}>
+                <button type="button" className="btn btn--primary btn--small github-pr-merge-confirm" onClick={() => { void applyMerge(); }} disabled={anyBusy || Boolean(mergeDisabledReason) || stateConfirm !== null}>
                   {mergeBusy ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <GitMerge size={14} aria-hidden="true" />}
                   {mergeBusy ? '正在合并…' : '确认合并到 ' + baseBranch}
                 </button>

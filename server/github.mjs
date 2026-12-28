@@ -2644,11 +2644,19 @@ export function createGitHubService(options = {}) {
     return { issue, rateLimit: mergeRateLimit(context.rateLimit, result.rateLimit) };
   }
 
+  async function assertIssueWriteTarget(context, remote, number) {
+    const result = await apiRequest(context.token, repoApiPath(remote) + '/issues/' + number, issueReadContext(remote, number));
+    if (result.data?.pull_request) throw new GitrailError('#' + number + ' 是一个 Pull Request，不是 Issue。这里只管理 Issue。', { status: 400, code: 'GITHUB_NOT_AN_ISSUE' });
+  }
+
   async function updateIssue(repo, numberInput, input = {}) {
     const number = parseIssueNumber(numberInput);
     const remote = await issueRemote(repo);
     const payload = normalizeIssueUpdateInput(input);
     const context = await requireIssueAuth('修改 Issue');
+    // GitHub's issues endpoint also accepts Pull Request numbers. Check the target
+    // first so we never PATCH a Pull Request before discovering its type.
+    await assertIssueWriteTarget(context, remote, number);
     const result = await apiRequest(context.token, repoApiPath(remote) + '/issues/' + number, {
       method: 'PATCH',
       body: payload,
@@ -2670,6 +2678,7 @@ export function createGitHubService(options = {}) {
     const remote = await issueRemote(repo);
     const body = validateIssueCommentBody(input?.body);
     const context = await requireIssueAuth('发表评论');
+    await assertIssueWriteTarget(context, remote, number);
     const result = await apiRequest(context.token, repoApiPath(remote) + '/issues/' + number + '/comments', {
       method: 'POST',
       body: { body },

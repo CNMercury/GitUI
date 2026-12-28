@@ -379,6 +379,7 @@ export function PullRequestDetail({ repoPath, number, authenticated, onBack, onC
       setReadinessLoading(false);
     }).catch((caught) => {
       if (!alive) return;
+      setReadiness(null);
       setReadinessError(errorText(caught, '读取合并就绪状态失败，请稍后重试。'));
       setReadinessLoading(false);
     });

@@ -279,6 +279,14 @@ try {
   process.exitCode = 1;
 } finally {
   for (const source of fakeEventSources) { try { source.close(); } catch { /* ignore */ } }
+  await sleep(300);
   await stopServer();
-  fs.rmSync(SANDBOX, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+  try {
+    fs.rmSync(SANDBOX, { recursive: true, force: true, maxRetries: 6, retryDelay: 120 });
+  } catch (error) {
+    // With UI_TEST_BASE the shared server may still hold a watcher handle for a moment;
+    // this is cleanup after all assertions, not a product/test failure.
+    if (!BASE) throw error;
+    console.warn('A2 UI submodules: external server still holds sandbox; left for OS cleanup:', error?.code || error);
+  }
 }

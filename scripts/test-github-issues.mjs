@@ -324,7 +324,7 @@ console.log('3 · anonymous issue reads, pagination and error mapping');
 console.log('4 · authenticated Issue writes and recoverable failures');
 {
   const repo = await makeCommittedRepo('writes', { origin: 'https://github.com/octo/demo.git' });
-  const state = { mode: 'ok', reply: null };
+  const state = { mode: 'ok', reply: null, targetPr: false };
   const fetchState = createFetch((call) => {
     if (call.path === '/user') {
       if (authHeader(call) === 'Bearer ' + TOKEN) return json(user('octo-user'), 200, rateHeaders(4999));
@@ -340,6 +340,12 @@ console.log('4 · authenticated Issue writes and recoverable failures');
       if (state.mode === 'echo-token') return json({ message: 'Validation Failed', errors: [{ field: 'title', message: 'Bad header Authorization: Bearer ' + TOKEN }] }, 422, rateHeaders(4998));
       const created = issuePayload({ number: 101, title: call.body.title, body: call.body.body, labels: (call.body.labels || []).map((name) => ({ name, color: 'd73a4a' })), assignees: (call.body.assignees || []).map((login) => user(login)), comments: 0 });
       return json(created, 201, rateHeaders(4997));
+    }
+    if (call.path === '/repos/octo/demo/issues/7' && call.method === 'GET') {
+      if (state.mode === 'not-found') return json({ message: 'Not Found' }, 404, rateHeaders(4998));
+      if (state.mode === 'gone') return json({ message: 'Gone' }, 410, rateHeaders(4998));
+      if (state.targetPr) return json(issuePayload({ number: 7, title: 'A pull request', pull_request: { url: 'https://api.github.com/repos/octo/demo/pulls/7' } }), 200, rateHeaders(4998));
+      return json(issuePayload(), 200, rateHeaders(4998));
     }
     if (call.path === '/repos/octo/demo/issues/7' && call.method === 'PATCH') {
       if (state.mode === 'not-found') return json({ message: 'Not Found' }, 404, rateHeaders(4998));
@@ -422,6 +428,13 @@ console.log('4 · authenticated Issue writes and recoverable failures');
   eq(titleBodyUpdate.issue.title, 'Edited');
   eq(Object.keys(fetchState.calls.at(-1).body).sort().join(','), 'assignees,body,labels,state,title');
 
+  state.targetPr = true;
+  const callsBeforePrTarget = fetchState.calls.length;
+  await expectReject(service.updateIssue(repo, 7, { title: 'Must not change PR' }), 'GITHUB_NOT_AN_ISSUE', 400);
+  await expectReject(service.createIssueComment(repo, 7, { body: 'Must not comment on PR' }), 'GITHUB_NOT_AN_ISSUE', 400);
+  const prWriteCalls = fetchState.calls.slice(callsBeforePrTarget).filter((call) => (call.method === 'PATCH' || call.method === 'POST') && call.path.startsWith('/repos/octo/demo/issues/7'));
+  eq(prWriteCalls.length, 0, 'PR-number Issue writes are rejected before PATCH/POST');
+  state.targetPr = false;
   const callsBeforeUpdateValidation = fetchState.calls.length;
   await expectReject(service.updateIssue(repo, 7, {}), 'GITHUB_INVALID_ISSUE', 400);
   await expectReject(service.updateIssue(repo, 7, { state: 'merged' }), 'GITHUB_INVALID_ISSUE', 400);

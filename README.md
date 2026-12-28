@@ -119,7 +119,6 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | 页面 | 能做什么 |
 | --- | --- |
 | **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、跨全部引用的全历史搜索（提交标题 / 说明 / 作者 / 短哈希 / 文件路径 / 分支 / 标签）、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、提交签名验证状态（未签名 / 签名有效 / 已签名·无法验证 / 签名无效）、逐行 diff、文件历史与逐行 Blame（从文件行进入）、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本；**二分查找向导**从明确的 good / bad 提交开始，逐步标记当前待测版本，显示剩余候选与预计步数，完成后展示首个坏提交、完整日志入口并可恢复原分支 |
-
 | **工作台** | 当前分支与同步状态、HEAD 摘要、最近航线缩略图；**Git 数据流** 把 工作区 → 暂存区 → 本地版本 → 远程仓库 的状态连成一条可点击的路径；最近提交、活跃分支与快捷动作 |
 | **变更** | 冲突 / 已暂存 / 未暂存分组，单文件与全部暂存/取消暂存，未跟踪文件，暂存前后 diff，按 hunk / 行选择暂存、取消暂存、丢弃，三方冲突工作台（逐块选择 ours / theirs / 两者都保留、残留标记提示），采用 ours / theirs 解决冲突，提交标题 + 详情 + amend，签名配置可用性提示与签名提交选项，Ctrl+Enter 提交 |
 | **分支** | 本地 / 远程分支卡片，切换、合并到当前、变基当前到目标、重命名、安全或强制删除、从远程跟踪分支创建本地分支；领先 / 落后 / 已合并状态 |
@@ -130,9 +129,6 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | **Git LFS** | 检测本机 `git-lfs`；查看跟踪规则、已跟踪文件与缺失对象；安全获取缺失对象或“拉取并检出”（只替换未修改的 LFS 指针文件）；缺失依赖给出明确提示且不会自动安装；获取任务支持进度、取消与超时 |
 | **子模块** | 展示 `.gitmodules` 与 gitlink（160000）状态、检出提交偏差与本地修改；显式初始化、更新、同步地址与移除；默认不递归，失败保留现场可重试；不会把 gitlink 当普通文件读取 |
 | **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request；打开开放 Pull Request 的详情，读取描述、文件 diff、提交、审查结论、会话评论与行内讨论，支持发表评论、提交审查（评论/批准/请求修改）、行内评论、回复以及解决/重开讨论；支持合并（merge/squash/rebase）、关闭/重开、草稿/就绪切换以及合并后单独确认删除源分支；分页查看 Issue 详情与评论，并在登录后新建/编辑 Issue、维护标签与指派人、发表评论、关闭或重开 Issue（匿名可读公开仓库，写操作需要当前 GitHub 凭据） |
-
-
-
 | **引用日志** | HEAD 的提交、切换、重置等移动记录；可把任意旧状态设为当前版本（同样有备份与撤销） |
 | **命令面板** | `Ctrl + K` 打开，搜索页面、操作、提交（标题 / 说明 / 作者 / 短哈希 / 路径）、分支与标签（走全历史搜索，不受已加载的 80/100 条提交限制），方向键选择、Enter 执行、Esc 关闭；加载中、无结果与失败三种状态清晰可辨 |
 | **外观** | 浅色 / 深色主题切换并记住偏好；窄屏下侧栏变抽屉，提交详情变右侧抽屉；支持 `prefers-reduced-motion` |
@@ -302,42 +298,21 @@ dist/                   已构建前端（npm start 直接读取）
 ## 验证
 
 ```bash
-npm test                    # 后端总回归：197 Git + 418 GitHub + 130 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置 + 217 Git LFS
-npm run test:lfs            # Git LFS 专项：缺失依赖、状态/缺失对象、fetch 进度/取消/超时、安全检出、安全边界与 HTTP API
-
-
-
-npm run build               # tsc --noEmit + 生产 UI 构建
-node scripts/check-css.mjs  # CSS 解析
-npm run test:github:pr      # W2 G1 PR 审阅后端：mock 服务单测 + 路由 session-token 回归
-UI_TEST_BASE=http://127.0.0.1:4397 npm run test:ui:github:pr  # 需先启动隔离端口的当前构建服务
-npm run test:worktrees      # 工作树后端专项（路径校验 / 脏与锁定 / 主工作区拒绝 / prune / 令牌 / 脱敏）
-npm run test:ui:worktrees   # 工作树 happy-dom 回归（自托管临时服务与临时仓库，不依赖 4173）
-npm run test:submodule      # A2 子模块后端专项（临时仓库/临时服务，不触网）
-npm run test:ui:submodule   # A2 子模块 happy-dom 回归（自动启动临时服务，不触碰 4173）
-node scripts/test-force-lease.mjs  # 安全强推后端专项（也已包含在 npm test）
-node scripts/ui-dom-force-lease.mjs  # 安全强推 happy-dom 回归（自行启动独立端口/数据目录并停止）
-npm run test:github:pr:lifecycle  # W2 G2 生命周期后端：mock 服务单测 + 路由 session-token 回归
-npm run test:ui:github:pr:lifecycle  # W2 G2 happy-dom UI 回归（自动启动并停止隔离端口临时服务）
-npm run test:github:checks # W2 G4 Checks / commit status / 合并就绪后端与纯判断 contract（415 项）
-UI_TEST_BASE=http://127.0.0.1:4481 npm run test:ui:github:checks  # W2 G4 happy-dom UI 回归（66 项，需隔离端口的当前构建服务）
-
+npm run demo                 # 干净 checkout 先补齐 gitignored 的 demo-repo / demo-origin.git
+npm test                     # 后端总回归：22 个套件，4853 项检查
+npm run build                # tsc --noEmit + 生产 UI 构建
+node scripts/check-css.mjs   # CSS 解析
 # 先启动当前源码构建的服务，然后：
-UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 12 条 happy-dom 界面流程（含 Git LFS 流程）
-UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:lfs    # Git LFS 页面专项回归
-npm run test:signing        # 仅提交签名后端专项（临时仓库 + 隔离 global config，不触网、不改本机配置）
-npm run test:ui:signing     # 提交签名 happy-dom 界面回归（自起隔离端口 / 数据目录与服务，需要 ssh-keygen 与已构建 dist）
-
-UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项
+UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all     # 21 条 happy-dom 界面流程，1372 项
+UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y    # 真实 Chrome / axe 可访问性 E2E，174 项
 ```
 
-2026-12-28 在 Windows 源码环境：以上 `npm test` 各段通过；`npm run test:ui:all` 的 11 条流程（42+19+13+10+6+57+129+51+75+151+27 项，共 580 项）通过；`test:ui:readonly` 在可写环境自动跳过；`npm run test:ui:a11y` 的真实 Chrome E2E 174 项通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
+2026-12-28 在 Windows 源码环境：`npm test` 的 22 个后端/后段专项套件（4853 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 174 项通过；`npm run build` 与 `node scripts/check-css.mjs` 通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
 
-**尚未完成的质量债：** 自动刷新部分边界仍待后续处理。
+**已知范围外：** Git hooks 管理、多远程同步策略、Git 凭据管理、X.509 签名与私钥托管、LFS 上传/migrate、PR auto-merge/管理员绕过/检查重跑等；各条工作流的详细限制见 `docs/w2-*-contract.md` 与 `docs/w2-a6-signing.md`。
+**注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含第二波源码改动，尚未重打包。
 
-**注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含本分支的安全与工作流修复，尚未重打包。
-
-`test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；`ui-dom-bisect.mjs` 例外：未设置 `UI_TEST_BASE` 时会用随机空闲端口自起隔离服务并在结束时关闭。GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
+`test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；部分 `ui-dom-*` 测试在未设置 `UI_TEST_BASE` 时会自起随机端口的隔离服务。GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 
 ### 在受限宿主中运行（可选）
 
