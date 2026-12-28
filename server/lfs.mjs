@@ -444,6 +444,52 @@ function isInsideRoot(root, candidate) {
  * downloaded by `git lfs fetch`. Locally modified files, symlinks, missing files
  * and paths outside the repository are skipped, never overwritten.
  */
+async function refreshLfsIndexStat(repo, run, paths) {
+  if (paths.length === 0) return;
+  const dirRes = await run(repo, ['rev-parse', '--absolute-git-dir'], { timeout: 10000 });
+  if (!dirRes.ok) throw new GitrailError('LFS 检出后无法定位 Git 目录，刷新索引状态失败。', { status: 500, code: 'LFS_CHECKOUT_INDEX_FAILED' });
+  const gitDir = dirRes.stdout.trim();
+  const token = randomBytes(6).toString('hex');
+  const attrFile = path.join(gitDir, '.gitrail-lfs-attrs-' + token + '.tmp');
+  const treeFile = path.join(gitDir, '.gitrail-lfs-tree-' + token + '.tmp');
+  const hooksDir = path.join(gitDir, '.gitrail-lfs-hooks-' + token);
+  try {
+    // A minimal attribute source for this one refresh only: the real .gitattributes
+    // may contain attacker-controlled filters. The command-scope filter.lfs.* values
+    // below override any repository-local LFS filter commands.
+    await fsp.writeFile(attrFile, '* filter=lfs diff=lfs merge=lfs -text\n', 'utf8');
+    const blobRes = await run(repo, ['hash-object', '-w', attrFile], { timeout: 20000 });
+    const blob = blobRes.stdout.trim();
+    if (!blobRes.ok || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(blob)) throw new Error('cannot write LFS attribute blob');
+    await fsp.writeFile(treeFile, Buffer.concat([Buffer.from('100644 .gitattributes\0', 'utf8'), Buffer.from(blob, 'hex')]));
+    const treeRes = await run(repo, ['hash-object', '-t', 'tree', '-w', treeFile], { timeout: 20000 });
+    const attrTree = treeRes.stdout.trim();
+    if (!treeRes.ok || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(attrTree)) throw new Error('cannot write LFS attribute tree');
+    // update-index refreshes the stat cache after the clean filter maps the actual
+    // object back to the pointer in the index. Exit code 1 means entries were
+    // refreshed/need attention; verify with status below instead of trusting it.
+    await run(repo, [
+      '-c', 'filter.lfs.clean=git-lfs clean -- %f',
+      '-c', 'filter.lfs.smudge=git-lfs smudge -- %f',
+      '-c', 'filter.lfs.process=git-lfs filter-process',
+      '-c', 'filter.lfs.required=true',
+      '-c', 'core.hooksPath=' + hooksDir.replace(/\\/g, '/'),
+      'update-index', '--refresh', '--', ...paths,
+    ], { env: { GIT_ATTR_SOURCE: attrTree }, timeout: 30000 });
+    const check = await run(repo, ['status', '--porcelain', '--untracked-files=no', '--', ...paths], { timeout: 20000 });
+    if (!check.ok || check.stdout.trim() !== '') {
+      throw new GitrailError('LFS 检出后无法刷新索引状态，文件会显示为已修改；请刷新仓库后重试。', { status: 500, code: 'LFS_CHECKOUT_INDEX_FAILED' });
+    }
+  } catch (error) {
+    if (error instanceof GitrailError) throw error;
+    throw new GitrailError('LFS 检出后刷新索引状态失败，请刷新仓库后重试。', { status: 500, code: 'LFS_CHECKOUT_INDEX_FAILED', detail: redactLocalPaths(error?.message || '', [repo]) });
+  } finally {
+    await fsp.rm(attrFile, { force: true }).catch(() => {});
+    await fsp.rm(treeFile, { force: true }).catch(() => {});
+    await fsp.rm(hooksDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 async function checkoutLfsPointers(repo, options = {}) {
   const run = options.runGit || runGit;
   const signal = options.signal;
@@ -457,6 +503,7 @@ async function checkoutLfsPointers(repo, options = {}) {
   let checkedOut = 0;
   let skipped = 0;
   let unresolved = 0;
+  const checkedOutPaths = [];
   for (const file of files) {
     if (signal?.aborted) throw cancelledError();
     const rel = normalizeRepoRelativePath(file.path);
@@ -498,6 +545,7 @@ async function checkoutLfsPointers(repo, options = {}) {
       }
       await fsp.rename(tempPath, abs);
       checkedOut += 1;
+      checkedOutPaths.push(rel);
     } catch (error) {
       await fsp.rm(tempPath, { force: true }).catch(() => {});
       throw new GitrailError('检出 LFS 文件失败：' + rel.slice(0, 200), {
@@ -505,6 +553,7 @@ async function checkoutLfsPointers(repo, options = {}) {
       });
     }
   }
+  await refreshLfsIndexStat(repo, run, checkedOutPaths);
   return { checkedOut, skipped, unresolved };
 }
 

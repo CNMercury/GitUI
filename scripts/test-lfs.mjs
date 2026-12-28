@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn as spawnChild, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { GitrailError, runGit, killProcessTree } from '../server/git.mjs';
+import { GitrailError, runGit, killProcessTree, getStatus } from '../server/git.mjs';
 import { isRelevantWatchPath } from '../server/watcher.mjs';
 import { TaskManager } from '../server/tasks.mjs';
 import {
@@ -390,6 +390,13 @@ try {
         ok(fs.readFileSync(path.join(repo, 'nested dir', 'with space.bin')).equals(files[1].content), 'nested paths with spaces are checked out correctly');
         eq(fs.readFileSync(path.join(repo, 'modified.bin'), 'utf8'), 'my local edit, do not overwrite\n', 'locally modified file is preserved');
         eq(listTempArtifacts(repo).length, 0, 'no temporary checkout files are left behind');
+        const statusAfterPull = await getStatus(repo);
+        ok(!statusAfterPull.files.some((file) => file.path === 'data.bin' || file.path === 'nested dir/with space.bin'), 'checked-out LFS files are no longer falsely modified after index stat refresh');
+        ok(statusAfterPull.files.some((file) => file.path === 'modified.bin'), 'a genuinely locally modified LFS file remains visible after checkout');
+        const rawStatusAfterPull = await runGit(repo, ['status', '--porcelain']);
+        ok(rawStatusAfterPull.ok && rawStatusAfterPull.stdout.includes('modified.bin') && !rawStatusAfterPull.stdout.includes('data.bin'), 'plain git status agrees the checked-out pointer is clean');
+        eq((await runGit(repo, ['cat-file', '-p', ':data.bin'])).stdout, pointerFor(files[0].content), 'LFS checkout leaves the pointer blob in the index');
+        eq((await runGit(repo, ['cat-file', '-p', ':nested dir/with space.bin'])).stdout, pointerFor(files[1].content), 'nested LFS path keeps a pointer blob in the index');
         const pulledAgain = await pullLfs(repo, { remoteName: 'origin' });
         eq(pulledAgain.checkedOut, 0, 'second pull is idempotent');
         eq(pulledAgain.skipped, 3, 'second pull skips content and local edits');
