@@ -270,12 +270,13 @@ export interface GitHubResolveThreadResponse { ok: true; threadId: string; isRes
 - `body` 可省略/空串的情况：`COMMENT` 且 `comments` 非空时允许空 body；其余情况（`APPROVE`、`REQUEST_CHANGES`、无行内评论的 `COMMENT`）必须具备非空 body（去首尾空白后）。`body` 最长 65536 字符。
 - `comments` 最多 50 条。每条：`filePath`（1–4096 字符，安全相对路径，见 §4.6）、`line` 正整数（1–1000000）、`side` 为 `LEFT|RIGHT`、`body` 非空且 ≤65536；`startLine` 若给出须为 1–1000000 且 ≤ `line`，此时必须同时给出 `startSide`（`LEFT|RIGHT`）。
 - `commitId` 若给出须为 40 或 64 位十六进制。`comments` 非空且未给 `commitId` 时，服务端先读 `GET /repos/{owner}/{repo}/pulls/{number}` 取 `head.sha` 作为 `commit_id`。
+- 发给 GitHub 的 payload 中 `body` 仅在去空白后非空时出现（空审查说明不发送 `body` 字段）。
 - 发给 GitHub 的 payload：
   ```json
   { "event": "APPROVE", "body": "LGTM", "commit_id": "<sha>", "comments": [{ "path": "src/app.ts", "line": 12, "side": "RIGHT", "body": "请补充测试", "start_line": 10, "start_side": "RIGHT" }] }
   ```
   - 顶层 `commit_id` 在 `comments` 非空时**必带**；每条 comment 不再单独发送 `commit_id`（GitHub 审查评论数组不接受该字段）。
-  - 若请求中某条 comment 给了 `commitId` 且与顶层 `commitId` 不一致 → 400 `GITHUB_REVIEW_COMMIT_MISMATCH`，不发请求。未给顶层 `commitId` 时以 PR head sha 解析后再比较。
+  - 若请求中某条 comment 给了 `commitId` 且与顶层 `commitId` 不一致 → 400 `GITHUB_REVIEW_COMMIT_MISMATCH`，不发写请求。未给顶层 `commitId` 时先读取 PR head sha 再比较（可能已发生一次只读 GET，但不会发出写请求）。
   - 无 `comments` 时：给了 `commitId` 才发送 `commit_id`；`comments` 字段不发送。
 - GitHub REST：`POST /repos/{owner}/{repo}/pulls/{number}/reviews`。
 - 响应：`GitHubCreateReviewResponse`（`review` 由 GitHub 返回的 review 对象规范化；`state` 保留 GitHub 原值）。
@@ -327,7 +328,7 @@ export interface GitHubResolveThreadResponse { ok: true; threadId: string; isRes
 
 - `filePath`：去首尾空白后 1–4096 字符；不得以 `/` 开头或结尾、不得包含 `\`、NUL/控制字符、`:`（盘符）；按 `/` 分段后不得存在空段、`.`、`..`；否则 400（审查/行内评论用 `GITHUB_INVALID_REVIEW`，其它用对应错误码）。
 - 所有字符串长度按 JS 字符串长度计算（与现有 createPullRequest 一致）。
-- 校验顺序：编号/分页 → 凭据 → 输入字段（写接口字段校验可先于凭据校验，但**任何情况下都不会在校验失败时发 GitHub 请求**）。本实现约定：先校验 path 与输入格式，再校验 GitHub 凭据，再取 PR 默认值，最后发写请求；唯一例外是匿名写请求本来就无凭据，仍返回 401 `GITHUB_AUTH_REQUIRED`（不会因缺字段而变成 400）。
+- 校验顺序：先校验 PR 编号、分页参数与写接口输入字段（格式非法 → 400，且不读取 GitHub 凭据、不发任何 GitHub 请求）；再解析 GitHub 远程与有效凭据（未连接或失效 → 401 `GITHUB_AUTH_REQUIRED`）；再按需读取 PR head SHA；最后发送唯一的写请求。即：匿名且输入合法 → 401；匿名且输入非法 → 400。
 - 未预期异常仍走现有统一 500 `INTERNAL_ERROR`，不泄漏堆栈。
 
 ## 5. 错误码汇总（新增）
@@ -386,3 +387,37 @@ export interface GitHubResolveThreadResponse { ok: true; threadId: string; isRes
 - 审查评论的编辑/删除、单条评论表情反应、审查者请求、草稿审查的内联评论批量提交（G1 采用「批量行内评论随审查一起提交」或「单独即时行内评论」两种服务端能力；UI 采用单独即时行内评论 + 独立审查表单）；
 - 行内评论的多行选区 UI（服务端与类型已支持 `startLine/startSide`，UI 只从单行发起）；
 - GitHub Enterprise Server、实时刷新讨论（需手动刷新/重新打开详情）。
+
+## 9. 实现与验证记录（交付给 I1）
+
+### 9.1 新增/修改文件
+
+- 新增 `src/components/PullRequestDetail.tsx`：PR 详情内联面板（概览 / 文件 / 提交 / 讨论四个标签页、审查与会话评论表单、diff 行内评论、回复、解决/重开、分页加载更多）。
+- 新增 `scripts/test-github-pr-review.mjs`（mock fetch 服务层单测，584 checks）、`scripts/test-github-pr-routes.mjs`（路由级 session token 与匿名写回归，70 checks）、`scripts/ui-dom-github-pr.mjs`（happy-dom UI 流程，103 checks）。
+- 修改 `server/github.mjs`：PR 详情聚合、文件/提交/审查/会话评论分页读取、REST 讨论串回退分组、GraphQL `PullRequestReviewThreads` 查询与 `ResolveReviewThread`/`UnresolveReviewThread` mutation、写操作输入校验与错误映射、`apiRequest` 透传 `Link` 头与 `mapValidationCode`、GraphQL 限流解析。
+- 修改 `server/index.mjs`：注册 6 个读路由与 5 个写路由（见 §3、§4）；写路由自动经过现有 `/api` session-token 中间件，无需新中间件。
+- 修改 `src/types.ts`：追加 §2 全部类型（不改动既有类型）。
+- 修改 `src/api.ts`：追加 11 个 `gitApi` 方法（6 读 + 5 写），全部复用 `request`/`post`，写请求自动携带 `X-Gitrail-Token`。
+- 修改 `src/pages/GitHubPage.tsx`：`PullRequestList` 每行新增「查看详情」按钮；页面新增 `selectedPull` 状态，选中后以 `PullRequestDetail` 替换概览的发布/推送/列表区域（仓库卡片与账号卡片保留），返回即恢复；切换仓库自动关闭详情。不改动创建 PR、Release、OAuth、推送逻辑。
+- 修改 `src/styles/github.css`：追加 `github-pr-*` 样式与窄屏规则。
+- 修改 `package.json`：新增 `test:github:pr`、`test:ui:github:pr`，并把它们追加到 `test` / `test:ui:all` 链路。
+- 修改 `README.md`：补充 PR 详情/审阅/讨论能力与 API 端点说明。
+- 契约文档：`docs/w2-github-pr-contract.md`（本文件，先于实现提交）。
+
+### 9.2 实际验证
+
+- `node scripts/test-github-pr-review.mjs` → `GITHUB PR REVIEW CHECKS PASSED: 584`
+- `node scripts/test-github-pr-routes.mjs` → `GITHUB PR ROUTE CHECKS PASSED: 70`
+- `node scripts/ui-dom-github-pr.mjs`（隔离端口 4397，临时服务已停止）→ `GITHUB_PR_UI_FLOW_OK checks=103 bundleCalls=8 writes=8`
+- `node scripts/test-github.mjs` → `GITHUB CHECKS PASSED: 406`（既有 GitHub 后端回归）
+- `node scripts/ui-dom-github.mjs`（隔离端口 4398，临时服务已停止）→ `GITHUB_UI_FLOW_OK checks=129 overviewCalls=16`（既有 GitHub UI 回归）
+- `npx tsc --noEmit`、`npm run build`、`node scripts/check-css.mjs` → 通过。
+
+### 9.3 给 I1 的集成注意
+
+- 共享文件改动均为追加型：`server/index.mjs` 的 GitHub 路由块、`src/types.ts` 末尾、`src/api.ts` 的 import 与 `gitApi` 末尾、`GitHubPage.tsx` 中 `PullRequestList`/`selectedPull`/条件渲染三处、`src/styles/github.css` 末尾。合并 G2/G3/G4 时保留各流的新增路由与按钮字段即可。
+- `package.json` 的 `test` 与 `test:ui:all` 链路是共享位置，与其他流的测试追加可能冲突，按两边都保留处理。
+- `scripts/ui-dom-github-pr.mjs` 在 worktree 没有 `demo-repo` 时会回退到仓库根作为只读仓库路径（不写仓库）；运行需要已构建 `dist` 与一个隔离端口服务，`UI_TEST_BASE` 指向该服务。不要使用用户正在运行的 4173 服务做写测试；可用临时 `GITRAIL_DATA_DIR` 与独立端口。
+- 行内评论 UI 采用「单独即时评论」(`POST /review-comments`)，审查表单只提交审查结论；批量行内评论随审查提交由服务端 `POST /reviews` 的 `comments` 支持（测试已覆盖），UI 暂未使用该批量入口。
+- 匿名讨论串通过 REST 分组：单串解决状态为 `null`、thread id 为 `null`、无游标分页、最多 300 条评论；登录后 GraphQL 提供 `resolved`、thread id 与游标分页，单串评论最多前 100 条（`commentsTruncated`/`commentsTotal` 暴露）。
+- 审查评论/会话评论/解决讨论的写请求永不重试；前端仅对本地 session token 失效做一次自动刷新重试（由现有 `request` 处理）。GitHub 写失败时输入保留在组件本地状态。
