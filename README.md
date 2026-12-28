@@ -106,7 +106,8 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | **标签** | 附注与轻量标签卡片、版本说明、查看目标提交、从此标签新建分支、删除标签 |
 | **储藏** | 储藏当前更改（可包含未跟踪文件），查看逐行差异、应用、恢复并移除、删除；冲突会引导到变更页，储藏仍保留 |
 | **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
-| **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request，并在 GitHub 打开详情；打开开放 Pull Request 的详情，读取描述、文件 diff、提交、审查结论、会话评论与行内讨论，支持发表评论、提交审查（评论/批准/请求修改）、行内评论、回复以及解决/重开讨论（匿名可读公开仓库，写操作需要当前 GitHub 凭据） |
+| **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request；打开开放 Pull Request 的详情，读取描述、文件 diff、提交、审查结论、会话评论与行内讨论，支持发表评论、提交审查（评论/批准/请求修改）、行内评论、回复以及解决/重开讨论；分页查看 Issue 详情与评论，并在登录后新建/编辑 Issue、维护标签与指派人、发表评论、关闭或重开 Issue（匿名可读公开仓库，写操作需要当前 GitHub 凭据） |
+
 | **引用日志** | HEAD 的提交、切换、重置等移动记录；可把任意旧状态设为当前版本（同样有备份与撤销） |
 | **命令面板** | `Ctrl + K` 打开，搜索页面、操作、提交（标题 / 说明 / 作者 / 短哈希 / 路径）、分支与标签（走全历史搜索，不受已加载的 80/100 条提交限制），方向键选择、Enter 执行、Esc 关闭；加载中、无结果与失败三种状态清晰可辨 |
 | **外观** | 浅色 / 深色主题切换并记住偏好；窄屏下侧栏变抽屉，提交详情变右侧抽屉；支持 `prefers-reduced-motion` |
@@ -235,6 +236,9 @@ dist/                   已构建前端（npm start 直接读取）
  - 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）。
 - GitHub PR 审阅（W2 G1）：`GET /api/github/pulls/:number`（详情聚合）、`GET /api/github/pulls/:number/files|commits|reviews|comments|threads`（分页/游标）、`POST /api/github/pulls/:number/reviews|comments|review-comments`、`POST /api/github/pulls/:number/review-comments/:commentId/replies`、`POST /api/github/pulls/:number/threads/:threadId/resolve`；完整字段、错误码与匿名/登录差异见 `docs/w2-github-pr-contract.md`。
+- GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）；
+- GitHub Issue：`GET /api/github/issues?path=…&state=open|closed|all&page=…&per_page=…`（分页 Issue 列表，过滤 Pull Request）、`GET /api/github/issue?path=…&number=…`（Issue 详情）、`GET /api/github/issue/comments?path=…&number=…&page=…&per_page=…`（分页评论）、`GET /api/github/issue-options?path=…`（仓库标签与可指派成员）；写入（需要连接 GitHub 且具备目标仓库 Issues 读写权限或 repo 范围）：`POST /api/github/issues`（新建）、`POST /api/github/issue/update`（仅更新提交的标题/正文/状态/标签/指派人字段）、`POST /api/github/issue/comments`（发表评论）。匿名仅可读取；失败保留前端草稿，403/404/422/限流返回可操作的中文说明。
+
 
 `GET /api/repo` 的返回包含 `writable`（在 `.git` 中创建并删除一个探针文件的真实可写检测）。
 

@@ -13,6 +13,7 @@ import { getGitIdentity, saveGitIdentity } from './settings.mjs';
 import { pickDirectory } from './directory-picker.mjs';
 
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from './github.mjs';
+import { registerGitHubIssueRoutes } from './github-issues.mjs';
 import { createSessionToken, sessionTokenMatches, sanitizeErrorText } from './security.mjs';
 import {
   GitrailError, findRepoRoot, getRepoInfo, getHistory, getCommitDetail, getStatus, getDiff,
@@ -658,7 +659,7 @@ app.post('/api/github/pulls/:number/reviews', wrap(async (req, res) => {
 
 app.post('/api/github/pulls/:number/comments', wrap(async (req, res) => {
   const root = await rootOf(req);
-  const result = await github.createIssueComment(root, req.params.number, { body: req.body?.body });
+  const result = await github.createPullRequestComment(root, req.params.number, { body: req.body?.body });
   res.json({ ok: true, ...result });
 }));
 
@@ -732,6 +733,8 @@ app.post('/api/github/oauth/cancel', wrap(async (req, res) => {
   const result = await github.cancelDeviceAuthorization(String(req.body?.flowId || ''));
   res.json({ ok: true, ...result });
 }));
+
+registerGitHubIssueRoutes(app, { wrap, rootOf, github });
 
 app.post('/api/stashes/create', wrap(async (req, res) => {
   const result = await mutate(req, (root) => createStash(root, { message: req.body?.message, includeUntracked: Boolean(req.body?.includeUntracked) }));

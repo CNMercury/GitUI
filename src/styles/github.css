@@ -393,3 +393,108 @@ a.github-release__asset:hover { color: var(--link); text-decoration: none; }
   .github-pr-diff__line { grid-template-columns: 27px 27px 13px minmax(0, 1fr) 23px; }
   .github-pr-detail__links { width: 100%; }
 }
+
+/* 1.5.0 · Issue 详情、评论与写操作 */
+.github-issues-head { align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.github-issues-head__actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px 10px; margin-left: auto; }
+.github-issue-tabs { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }
+.github-issue-tab { min-height: 26px; padding: 3px 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text-2); font: inherit; font-size: 10.5px; font-weight: 650; white-space: nowrap; cursor: pointer; }
+.github-issue-tab:hover { color: var(--text); }
+.github-issue-tab.is-active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+.github-issue-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.github-issues-create { white-space: nowrap; }
+.github-issue-readonly-pill { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10px; line-height: 1.45; white-space: nowrap; }
+.github-issue-readonly-pill svg { flex: 0 0 auto; color: var(--faint); }
+.github-row__title--button { display: inline; padding: 0; border: 0; background: none; font: inherit; font-weight: 660; text-align: left; cursor: pointer; }
+.github-row__title--button:hover { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+.github-row__title--button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.github-row__external { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: 0 0 24px; border-radius: 6px; color: var(--muted); }
+.github-row__external:hover { background: var(--surface-2); color: var(--link); }
+.github-pill--open { background: var(--moss-soft); color: var(--moss); }
+.github-pill--closed { background: var(--surface-3); color: var(--text-2); }
+.github-issue-list-state { display: flex; align-items: center; gap: 7px; padding: 18px 5px; color: var(--muted); font-size: 11.5px; }
+.github-issue-error { margin: 8px 0 4px; }
+.github-issue-error small { color: var(--muted); font-family: var(--font-mono); font-size: 9.5px; }
+.github-issue-error .text-link { font-size: 11px; font-weight: 650; }
+.github-pager { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 10px 4px 12px; border-top: 1px solid var(--border); }
+.github-pager__label { min-width: 62px; color: var(--muted); font-size: 10.5px; text-align: center; }
+.github-pager .btn { min-height: 26px; }
+
+.github-issue-form { display: flex; flex-direction: column; gap: 12px; }
+.github-issue-permission { font-size: 11.5px; }
+.github-issue-options { display: flex; flex-direction: column; gap: 10px; }
+.github-issue-fieldset { min-width: 0; margin: 0; padding: 10px 12px 11px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-2); }
+.github-issue-fieldset:disabled { opacity: 0.65; }
+.github-issue-fieldset legend { padding: 0 4px; color: var(--text); font-size: 11.5px; font-weight: 680; }
+.github-issue-fieldset legend span { margin-left: 4px; color: var(--muted); font-size: 10px; font-weight: 500; }
+.github-issue-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; max-height: 168px; overflow: auto; }
+.github-issue-choice { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 8px 3px 5px; border: 1px solid var(--border); border-radius: 99px; background: var(--surface); cursor: pointer; }
+.github-issue-choice.is-selected { border-color: var(--moss); background: var(--moss-soft); }
+.github-issue-choice:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.github-issue-choice input { flex: 0 0 auto; width: 14px; height: 14px; margin: 0; accent-color: var(--moss); }
+.github-issue-choice__label { display: inline-flex; align-items: center; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 7px; border: 1px solid var(--border); border-radius: 99px; background: var(--surface-2); color: var(--text-2); font-size: 10px; font-weight: 650; }
+.github-issue-choice__person { display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); font-size: 11px; }
+.github-issue-options-state { display: flex; align-items: center; gap: 7px; padding: 8px 2px; color: var(--muted); font-size: 11px; }
+.github-issue-form .field textarea { min-height: 96px; resize: vertical; }
+.github-issue-edit-form { padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.github-issue-edit-form .field input, .github-issue-edit-form .field textarea { background: var(--surface); }
+.github-issue-empty-note { margin: 2px 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.github-issue-empty-inline { color: var(--muted); font-size: 10.5px; }
+
+.github-issue-loading { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 150px; color: var(--muted); font-size: 12px; }
+.github-issue-detail { display: flex; flex-direction: column; gap: 14px; }
+.github-issue-detail__head { display: flex; flex-direction: column; gap: 8px; }
+.github-issue-detail__title-row { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 7px 9px; }
+.github-issue-detail__title { margin: 0; color: var(--text); font-size: 18px; font-weight: 730; letter-spacing: -0.02em; line-height: 1.35; overflow-wrap: anywhere; }
+.github-issue-detail__title:focus { outline: none; }
+.github-issue-detail__title:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+.github-issue-detail__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; color: var(--muted); font-size: 10.5px; }
+.github-issue-detail__meta > span { display: inline-flex; align-items: center; gap: 4px; }
+.github-issue-detail__author { color: var(--text-2); font-weight: 650; }
+.github-issue-detail__meta .text-link { gap: 4px; font-size: 10.5px; }
+.github-issue-section { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.github-issue-body { color: var(--text); font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.github-issue-detail__tags { display: flex; flex-direction: column; gap: 7px; }
+.github-issue-tag-group { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.github-issue-tag-group__label { min-width: 44px; color: var(--muted); font-size: 10.5px; }
+.github-issue-label { display: inline-flex; align-items: center; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 9px; border: 1px solid var(--border); border-radius: 99px; background: var(--blue-soft); color: var(--blue); font-size: 10px; font-weight: 650; line-height: 1.5; }
+.github-issue-assignee { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 3px; border: 1px solid var(--border); border-radius: 99px; background: var(--surface); color: var(--text-2); font-size: 10.5px; font-weight: 600; }
+.github-issue-readonly { display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-2); }
+.github-issue-readonly > svg { flex: 0 0 auto; margin-top: 2px; color: var(--faint); }
+.github-issue-readonly > div { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+.github-issue-readonly strong { color: var(--text); font-size: 12px; font-weight: 680; }
+.github-issue-readonly span { color: var(--text-2); font-size: 11px; line-height: 1.6; }
+.github-issue-readonly .btn { flex: 0 0 auto; white-space: nowrap; }
+.github-issue-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.github-issue-confirm { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; border: 1px solid var(--warning-border); border-radius: 11px; background: var(--warning-soft); }
+.github-issue-confirm__copy { display: flex; flex-direction: column; gap: 2px; }
+.github-issue-confirm__copy strong { color: var(--text); font-size: 12.5px; font-weight: 680; }
+.github-issue-confirm__copy span { color: var(--text-2); font-size: 11.5px; line-height: 1.55; }
+.github-issue-confirm__actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; }
+
+.github-issue-comments { display: flex; flex-direction: column; gap: 10px; padding-top: 13px; border-top: 1px solid var(--border); }
+.github-issue-comments__head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; }
+.github-issue-comments__head h4 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text); font-size: 13px; font-weight: 700; }
+.github-issue-comments__head h4 > span.github-count { display: inline-flex; align-items: center; justify-content: center; min-width: 21px; height: 20px; padding: 0 6px; border-radius: 99px; background: var(--surface-2); color: var(--muted); font-family: var(--font-mono); font-size: 10px; font-weight: 600; }
+.github-issue-comments__count { color: var(--muted); font-size: 10.5px; }
+.github-issue-comment-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.github-issue-comment { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-2); }
+.github-issue-comment__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; color: var(--muted); font-size: 10.5px; }
+.github-issue-comment__meta strong { color: var(--text-2); font-weight: 680; }
+.github-issue-comment__meta time { margin-left: auto; color: var(--faint); font-size: 10px; white-space: nowrap; }
+.github-issue-comment__body { color: var(--text); font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.github-issue-comments__loading { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
+.github-issue-comments__more { align-self: flex-start; }
+.github-issue-comment-form { display: flex; flex-direction: column; gap: 8px; margin-top: 2px; }
+.github-issue-comment-form .field textarea { min-height: 76px; resize: vertical; }
+.github-issue-comment-form__actions { display: flex; justify-content: flex-end; }
+.github-issue-detail-error { display: flex; flex-direction: column; gap: 10px; }
+
+@media (max-width: 760px) {
+  .github-issues-head__actions { width: 100%; justify-content: flex-start; margin-left: 0; }
+  .github-issue-edit-form { padding: 10px; }
+  .github-issue-readonly { flex-wrap: wrap; }
+  .github-issue-readonly .btn { margin-left: 25px; }
+}
+@media (prefers-reduced-motion: reduce) { .github-issue-tab, .github-row__title--button, .github-row__external { transition: none; } }
+

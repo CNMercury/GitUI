@@ -382,7 +382,7 @@ try {
     const anonymous = makeService(anonymousFetch.fetchImpl);
     let error = await expectReject(anonymous.createReview(repo, 12, validReview), 'GITHUB_AUTH_REQUIRED', 401);
     ok(error.message.includes('连接 GitHub'), 'anonymous review asks to connect');
-    error = await expectReject(anonymous.createIssueComment(repo, 12, { body: 'hello' }), 'GITHUB_AUTH_REQUIRED', 401);
+    error = await expectReject(anonymous.createPullRequestComment(repo, 12, { body: 'hello' }), 'GITHUB_AUTH_REQUIRED', 401);
     ok(error.message.includes('连接 GitHub'), 'anonymous comment asks to connect');
     error = await expectReject(anonymous.createReviewComment(repo, 12, validInline), 'GITHUB_AUTH_REQUIRED', 401);
     ok(error.message.includes('连接 GitHub'), 'anonymous inline comment asks to connect');
@@ -422,9 +422,9 @@ try {
     await expectReject(service.createReview(repo, 12, { event: 'COMMENT', body: 'x', comments: [{ filePath: 'a.ts', line: 2, side: 'RIGHT', body: 'x', startSide: 'RIGHT' }] }), 'GITHUB_INVALID_REVIEW', 400);
     await expectReject(service.createReview(repo, 12, { event: 'COMMENT', body: 'x', comments: [{ filePath: 'a.ts', line: 2, side: 'RIGHT', body: 'x', commitId: BASE_SHA }] , commitId: HEAD_SHA }), 'GITHUB_REVIEW_COMMIT_MISMATCH', 400);
     // Comments and replies validation
-    await expectReject(service.createIssueComment(repo, 12, { body: '   ' }), 'GITHUB_INVALID_COMMENT', 400);
-    await expectReject(service.createIssueComment(repo, 12, { body: 'x'.repeat(65537) }), 'GITHUB_INVALID_COMMENT', 400);
-    await expectReject(service.createIssueComment(repo, 12, { body: 42 }), 'GITHUB_INVALID_COMMENT', 400);
+    await expectReject(service.createPullRequestComment(repo, 12, { body: '   ' }), 'GITHUB_INVALID_COMMENT', 400);
+    await expectReject(service.createPullRequestComment(repo, 12, { body: 'x'.repeat(65537) }), 'GITHUB_INVALID_COMMENT', 400);
+    await expectReject(service.createPullRequestComment(repo, 12, { body: 42 }), 'GITHUB_INVALID_COMMENT', 400);
     await expectReject(service.createReviewComment(repo, 12, { ...validInline, filePath: '../x' }), 'GITHUB_INVALID_REVIEW', 400);
     await expectReject(service.createReviewComment(repo, 12, { ...validInline, line: 0 }), 'GITHUB_INVALID_REVIEW', 400);
     await expectReject(service.createReviewComment(repo, 12, { ...validInline, side: 'BOTH' }), 'GITHUB_INVALID_REVIEW', 400);
@@ -441,7 +441,7 @@ try {
     await expectReject(service.createReview(repo, 12, { event: 'APPROVE', body: 'x', comments: [{ filePath: 'a.ts', line: 1, side: 'RIGHT', body: 'x', commitId: BASE_SHA }], commitId: HEAD_SHA }), 'GITHUB_REVIEW_COMMIT_MISMATCH', 400);
     eq(postCount(), 0, 'validation failures never send GitHub POST requests');
     const localOnly = await makeRepo('pr-write-no-remote', {});
-    await expectReject(service.createIssueComment(localOnly, 12, { body: 'hello' }), 'GITHUB_REMOTE_NOT_FOUND');
+    await expectReject(service.createPullRequestComment(localOnly, 12, { body: 'hello' }), 'GITHUB_REMOTE_NOT_FOUND');
     await expectReject(service.createReview(localOnly, 12, validReview), 'GITHUB_REMOTE_NOT_FOUND');
     await expectReject(service.setReviewThreadResolved(localOnly, 12, 'PRRT_kwDOThread1', validThread), 'GITHUB_REMOTE_NOT_FOUND');
     eq(postCount(), 0, 'missing remote never sends GitHub POST requests');
@@ -451,7 +451,7 @@ try {
       return json({ message: 'unexpected' }, 500);
     });
     const invalidService = makeService(invalidTokenFetch.fetchImpl, { env: { GITHUB_TOKEN: 'expired_token_1234567890' } });
-    error = await expectReject(invalidService.createIssueComment(repo, 12, { body: 'hello' }), 'GITHUB_AUTH_REQUIRED', 401);
+    error = await expectReject(invalidService.createPullRequestComment(repo, 12, { body: 'hello' }), 'GITHUB_AUTH_REQUIRED', 401);
     ok(error.message.includes('凭据无效或已过期'), 'invalid credential write explains reconnection');
     eq(invalidTokenFetch.calls.filter((call) => call.method === 'POST').length, 0, 'invalid credentials never send a write');
   }
@@ -563,7 +563,7 @@ try {
     const service = makeService(fetchState.fetchImpl, { env: { GITHUB_TOKEN: TOKEN } });
     const posts = (match) => fetchState.calls.filter((call) => call.method === 'POST' && call.path === match);
     const rawBody = '  hello\nworld  ';
-    let result = await service.createIssueComment(repo, 12, { body: rawBody });
+    let result = await service.createPullRequestComment(repo, 12, { body: rawBody });
     let post = posts('/repos/octo/demo/issues/12/comments').at(-1);
     deep(post.body, { body: rawBody }, 'issue comment preserves original body');
     eq(result.comment.id, 9101); eq(result.comment.author, 'pr-reviewer'); eq(result.comment.body, rawBody); eq(result.comment.htmlUrl, 'https://github.com/octo/demo/pull/12#issuecomment-9101');
