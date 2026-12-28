@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom';
 import {
   Archive, ArrowDown, ArrowUp, CircleAlert, Cloud, Command, CornerDownLeft, FileDiff, FolderOpen, GitBranch, Github,
-  GitCommitHorizontal, History, LayoutDashboard, LoaderCircle, Moon, Plus, RefreshCw, Search, ShieldCheck, Sun, Tag, X,
+  GitCommitHorizontal, History, LayoutDashboard, LoaderCircle, Moon, Package, Plus, RefreshCw, Search, ShieldCheck, Sun, Tag, X,
   type LucideIcon,
 } from 'lucide-react';
 import { gitApi } from '../api';
@@ -32,6 +32,7 @@ const PAGES: Array<{ id: PageId; label: string; icon: LucideIcon; keywords: stri
   { id: 'stashes', label: '储藏', icon: Archive, keywords: 'stash 暂存' },
   { id: 'recovery', label: '恢复中心', icon: ShieldCheck, keywords: 'recovery backup restore stash 恢复 备份 回退 撤销 自动储藏' },
   { id: 'remotes', label: '远程', icon: Cloud, keywords: 'remote fetch push pull 同步' },
+  { id: 'lfs', label: 'Git LFS', icon: Package, keywords: 'lfs large file 大文件 对象 缺失 fetch pull 拉取' },
   { id: 'github', label: 'GitHub', icon: Github, keywords: 'github pull request pr issue 协作 拉取请求 议题' },
   { id: 'reflog', label: '引用日志', icon: History, keywords: 'reflog undo 恢复' },
 ];

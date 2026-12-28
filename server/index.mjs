@@ -28,6 +28,7 @@ import {
 } from './git.mjs';
 import { registerPatchRoutes } from './patch-ops.mjs';
 import { registerRecoveryRoutes, restoreRollback } from './recovery.mjs';
+import { registerLfsRoutes } from './lfs.mjs';
 
 const github = createGitHubService();
 const oauthStateReady = (async () => {
@@ -665,6 +666,7 @@ app.post('/api/stashes/action', wrap(async (req, res) => {
 }));
 
 registerRecoveryRoutes(app, { wrap, rootOf, mutate });
+registerLfsRoutes(app, { wrap, rootOf, tasks, withLockAbortable });
 
 app.post('/api/repos/forget', wrap(async (req, res) => {
   const recents = await forgetRepo(String(req.body?.path || ''));

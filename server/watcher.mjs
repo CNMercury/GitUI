@@ -10,6 +10,7 @@ export function isRelevantWatchPath(relPath) {
   if (rel === '.gitrail' || rel.startsWith('.gitrail/')) return false;
   if (rel.endsWith('.lock')) return false;
   if (rel === '.git/objects' || rel.startsWith('.git/objects/')) return false;
+  if (rel === '.git/lfs' || rel.startsWith('.git/lfs/')) return false;
   if (rel.startsWith('.git/logs/')) return false;
   if (rel.startsWith('.git/hooks/')) return false;
   return true;
