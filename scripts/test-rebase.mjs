@@ -136,6 +136,22 @@ try {
     eq(await stateDirExists(repo), false, 'interactive state is cleaned after success');
     ok(result.backupRef.startsWith('refs/gitrail/rebase-backups/'), 'backup ref recorded');
     eq((await g.gitOrThrow(repo, ['rev-parse', result.backupRef])).stdout.trim(), oldHead, 'backup points at old HEAD');
+    const persisted = await g.listInteractiveRebaseBackups(repo);
+    eq(persisted.backups.length, 1, 'completed rebase backup is discoverable after a fresh list call');
+    const listedBackup = persisted.backups[0];
+    eq(listedBackup.ref, result.backupRef, 'listed backup ref matches');
+    eq(listedBackup.oldHead, oldHead, 'listed backup points at the pre-rebase head');
+    eq(listedBackup.resultHead, result.head, 'listed backup records the post-rebase head');
+    eq(listedBackup.previousBranch, 'main', 'listed backup records the rewritten branch');
+    eq(listedBackup.hasMetadata, true, 'listed backup has persistent metadata');
+    eq(listedBackup.canRestore, true, 'clean repository can restore the listed backup');
+    const gitDir = await g.getGitDir(repo);
+    ok(fs.existsSync(path.join(gitDir, 'gitrail', 'rebase-backups.json')), 'rebase backup metadata is persisted under the git dir');
+    fs.appendFileSync(path.join(repo, 'base.txt'), 'dirty after rebase\n', 'utf8');
+    const dirtyListed = await g.listInteractiveRebaseBackups(repo);
+    eq(dirtyListed.backups[0].canRestore, false, 'dirty worktree blocks restoring a listed backup');
+    ok(dirtyListed.backups[0].blockers.some((blocker) => blocker.code === 'RECOVER_WOULD_OVERWRITE'), 'dirty worktree blocker is reported');
+    await g.discardFile(repo, 'base.txt');
 
     await expectReject(g.recoverInteractiveRebase(repo, { backupRef: result.backupRef, expectedHead: result.head, previousBranch: 'other' }), 'BRANCH_CHANGED');
     await expectReject(g.recoverInteractiveRebase(repo, { backupRef: result.backupRef, expectedHead: oldHead, previousBranch: 'main' }), 'HEAD_CHANGED');
@@ -143,6 +159,7 @@ try {
     eq(recovered.head, oldHead, 'recovery restores old HEAD');
     eq(await headOf(repo), oldHead);
     eq(await subjectOf(repo, 'HEAD~2'), 'fix: tune reader');
+    eq((await g.listInteractiveRebaseBackups(repo)).backups.length, 0, 'recovery removes the backup from persistent discovery');
     console.log('  reword & recovery checks:', checks);
   }
 
@@ -314,6 +331,7 @@ try {
     eq((await g.getStatus(repo)).files.length, beforeStatus.files.length, 'abort restores clean working tree');
     eq(fs.readFileSync(path.join(repo, 'shared.txt'), 'utf8').replace(/\r\n/g, '\n'), 'topic side\n', 'aborted conflict content is restored');
     eq(await stateDirExists(repo), false, 'state dir cleaned after abort');
+    eq((await g.listInteractiveRebaseBackups(repo)).backups.length, 0, 'aborting an interactive rebase removes its redundant backup');
   }
 
   console.log('6 · validation failures leave HEAD and worktree untouched');
@@ -370,6 +388,11 @@ try {
     eq(continued.rebaseCompleted?.oldHead, oldHead, 'completion oldHead matches pre-rebase HEAD');
     eq(continued.rebaseCompleted?.previousBranch, 'topic', 'completion keeps the previous branch');
     ok(continued.rebaseCompleted?.backupRef?.startsWith('refs/gitrail/rebase-backups/'), 'completion exposes the backup ref');
+    const continuedList = await g.listInteractiveRebaseBackups(repo);
+    eq(continuedList.backups.length, 1, 'continue completion persists backup metadata');
+    eq(continuedList.backups[0].resultHead, continued.rebaseCompleted.head, 'continue completion records the new head');
+    eq(continuedList.backups[0].previousBranch, 'topic', 'continue completion records the previous branch');
+    eq(continuedList.backups[0].canRestore, true, 'continue completion backup is restorable');
     eq((await g.getRepoInfo(repo)).operation, null, 'continue completes the rebase after the rejected skips');
     eq((await subjects(repo, mainCommit)).join('|'), 'topic: feature reworded after skip guard|topic: add notes', 'continue after refused skip keeps the planned squash result');
     eq(await stateDirExists(repo), false, 'interactive state is cleaned after completing via continue');
@@ -382,6 +405,7 @@ try {
     eq(await headOf(repo), oldHead);
     eq((await subjects(repo, mainCommit)).join('|'), 'topic: feature change|topic: add helper|topic: add notes', 'recovered history is the original topic');
     eq(await stateDirExists(repo), false, 'state stays cleaned after recovery');
+    eq((await g.listInteractiveRebaseBackups(repo)).backups.length, 0, 'completion recovery removes persistent backup metadata');
   }
   {
     const repo = await initRepo('skip-squash-member');
@@ -412,6 +436,18 @@ try {
   }
 
   console.log('REBASE BACKEND CHECKS PASSED: ' + checks);
+
+  console.log('8 · legacy backup without metadata fails closed');
+  {
+    const { repo } = await linearRepo('legacy-backup');
+    const oldHead = await headOf(repo);
+    await g.gitOrThrow(repo, ['update-ref', 'refs/gitrail/rebase-backups/legacy-no-record', oldHead]);
+    const listed = await g.listInteractiveRebaseBackups(repo);
+    eq(listed.backups.length, 1, 'legacy backup ref is still listed');
+    eq(listed.backups[0].hasMetadata, false, 'legacy backup reports missing metadata');
+    eq(listed.backups[0].canRestore, false, 'legacy backup cannot be restored without verification metadata');
+    ok(listed.backups[0].blockers.some((blocker) => blocker.code === 'REBASE_BACKUP_METADATA_MISSING'), 'legacy backup explains its missing metadata');
+  }
   console.log('Sandbox preserved at ' + SANDBOX);
 } catch (error) {
   console.error('REBASE TEST ERROR', error.stack || error);

@@ -22,7 +22,12 @@
 .rebase-todo { display: flex; flex-direction: column; gap: 6px; max-height: 42vh; overflow-y: auto; padding: 2px; }
 .rebase-todo-row { padding: 7px 8px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); }
 .rebase-todo-row.is-dropped { border-style: dashed; opacity: 0.68; }
+.rebase-todo-row.is-dragging { opacity: 0.45; }
+.rebase-todo-row.is-drop-target { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 2px var(--focus-ring); }
 .rebase-todo-row__line { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.rebase-todo-row__drag { display: inline-grid; place-items: center; width: 18px; height: 24px; flex: 0 0 18px; border-radius: 5px; color: var(--faint); cursor: grab; }
+.rebase-todo-row__drag:hover { background: var(--surface-2); color: var(--muted); }
+.rebase-todo-row__drag:active { cursor: grabbing; }
 .rebase-todo-row__index { flex: 0 0 18px; color: var(--faint); font-family: var(--font-mono); font-size: 10px; text-align: right; }
 .rebase-todo-row__action { flex: 0 0 auto; width: auto; min-width: 160px; max-width: 200px; padding: 5px 6px !important; border-radius: 8px !important; font-size: 11px !important; background: var(--surface-2); }
 .rebase-todo-row__hash { flex: 0 0 auto; color: var(--muted); font-size: 10px; }

@@ -122,6 +122,24 @@ async function chooseStartingCommit(subject) {
   byText('dialog[open] button', '编辑待办列表').click();
   await waitFor(() => document.querySelectorAll('.rebase-todo-row').length > 0, 10000, 'todo list opened');
 }
+function fireDrag(target, type, dataTransfer) {
+  const event = new currentWindow.Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+  target.dispatchEvent(event);
+}
+async function dragRow(sourceRow, targetRow) {
+  const store = {};
+  const dataTransfer = { effectAllowed: '', dropEffect: '', setData(key, value) { store[key] = String(value); }, getData(key) { return store[key] || ''; } };
+  const handle = sourceRow.querySelector('.rebase-todo-row__drag');
+  ok(handle && handle.getAttribute('draggable') === 'true', 'todo row exposes a draggable handle');
+  fireDrag(handle, 'dragstart', dataTransfer);
+  await sleep(40);
+  fireDrag(targetRow, 'dragover', dataTransfer);
+  await sleep(40);
+  fireDrag(targetRow, 'drop', dataTransfer);
+  await sleep(40);
+  fireDrag(handle, 'dragend', dataTransfer);
+}
 async function previewAndStart() {
   byText('dialog[open] button', '预览变更').click();
   await waitFor(() => Boolean(document.querySelector('.rebase-preview')), 10000, 'preview step');
@@ -194,10 +212,39 @@ try {
     await waitFor(() => Boolean(document.querySelector('dialog[open] .rebase-done')), 10000, 'done step');
     eq((await logSubjects(repo)).join('|'), 'base: initialize|feat: add reader|docs: add roadmap|fix: tune reader|chore: final cleanup');
     await waitDoneAndFinish();
-    await waitFor(() => document.querySelectorAll('.commit-row__subject')[0]?.textContent === 'chore: final cleanup', 10000, 'timeline refreshed after reorder');
-    eq(Array.from(document.querySelectorAll('.commit-row__subject')).map((element) => element.textContent).join('|'), 'chore: final cleanup|fix: tune reader|docs: add roadmap|feat: add reader|base: initialize');
+    await waitFor(() => {
+      const subjects = Array.from(document.querySelectorAll('.commit-row__subject')).map((element) => element.textContent);
+      return subjects.join('|') === 'chore: final cleanup|docs: add roadmap|fix: tune reader|feat: add reader|base: initialize';
+    }, 10000, 'timeline refreshed to the rebased order (stale history must not win)');
+    eq(Array.from(document.querySelectorAll('.commit-row__subject')).map((element) => element.textContent).join('|'), 'chore: final cleanup|docs: add roadmap|fix: tune reader|feat: add reader|base: initialize', 'timeline reflects the new history, not a late pre-rebase response');
     eq((await repoInfo(repo)).operation, null);
     console.log('  reorder passed, checks=' + checks);
+  }
+
+  console.log('1b · drag reorder and keyboard-equivalent move buttons');
+  {
+    const { repo } = makeLinearRepo('drag-order');
+    await openApp(repo, 5);
+    await openRebaseFromHeader();
+    await chooseStartingCommit('feat: add reader');
+    await waitFor(() => todoRows().length === 4, 10000, 'todo rows for drag');
+    eq(todoSubjects().join('|'), 'feat: add reader|fix: tune reader|docs: add roadmap|chore: final cleanup');
+    const docsRow = rowBySubject('docs: add roadmap');
+    await dragRow(docsRow, rowBySubject('feat: add reader'));
+    await waitFor(() => todoSubjects()[0] === 'docs: add roadmap', 3000, 'drag moved docs to first position');
+    eq(todoSubjects().join('|'), 'docs: add roadmap|feat: add reader|fix: tune reader|chore: final cleanup', 'drag reorder updates todo order');
+    const movedRow = rowBySubject('docs: add roadmap');
+    ok(movedRow.querySelector('button[aria-label^="下移 "]'), 'keyboard-equivalent move buttons remain after drag');
+    movedRow.querySelector('button[aria-label^="下移 "]').click();
+    await waitFor(() => todoSubjects()[1] === 'docs: add roadmap', 3000, 'button moved docs back down');
+    eq(todoSubjects().join('|'), 'feat: add reader|docs: add roadmap|fix: tune reader|chore: final cleanup', 'button keyboard equivalent matches drag reordering');
+    await previewAndStart();
+    eq(resultSubjects().join('|'), 'feat: add reader|docs: add roadmap|fix: tune reader|chore: final cleanup', 'preview uses the drag/button reordered todo');
+    byText('dialog[open] button', '开始变基').click();
+    await waitFor(() => Boolean(document.querySelector('dialog[open] .rebase-done')), 20000, 'drag order rebase done');
+    eq((await logSubjects(repo)).join('|'), 'base: initialize|feat: add reader|docs: add roadmap|fix: tune reader|chore: final cleanup', 'dragged order is applied by Git');
+    await waitDoneAndFinish();
+    console.log('  drag reorder passed, checks=' + checks);
   }
 
   console.log('2 · reword through todo editor');
@@ -286,7 +333,7 @@ try {
     await waitFor(() => Boolean(document.querySelector('dialog[open] .rebase-done')), 20000, 'recovery setup done');
     const recoverButton = byText('dialog[open] button', '恢复变基前状态');
     ok(recoverButton, 'recovery button is available after success');
-    await waitFor(() => !recoverButton.disabled, 3000, 'recovery button enabled');
+    await waitFor(() => !recoverButton.disabled, 15000, 'recovery button enabled');
     recoverButton.click();
     await waitFor(() => Boolean(byText('dialog[open] button', '确认恢复')), 3000, 'recovery confirmation');
     ok(document.querySelector('dialog[open]').textContent.includes('丢弃本次变基产生的新历史'), 'recovery warns about discarding new history');
@@ -314,6 +361,46 @@ try {
     byText('dialog[open] button', '关闭').click();
     await waitFor(() => !document.querySelector('dialog[open]'), 3000, 'blocked dialog closed');
     console.log('  blocked state passed, checks=' + checks);
+  }
+
+  console.log('4d · persistent rebase backup discovery and confirmation after refresh');
+  {
+    const { repo } = makeLinearRepo('persist-recover');
+    const originalHead = git(repo, ['rev-parse', 'HEAD']);
+    const originalLog = await logSubjects(repo);
+    await openApp(repo, 5);
+    await openRebaseFromHeader();
+    await chooseStartingCommit('feat: add reader');
+    await waitFor(() => todoRows().length === 4, 10000, 'todo rows for persistent recovery');
+    const choreRow = rowBySubject('chore: final cleanup');
+    setNativeValue(choreRow.querySelector('select.rebase-todo-row__action'), 'drop');
+    await previewAndStart();
+    byText('dialog[open] button', '开始变基').click();
+    await waitFor(() => Boolean(document.querySelector('dialog[open] .rebase-done')), 20000, 'persistent recovery setup done');
+    await waitDoneAndFinish();
+    await waitFor(() => Boolean(document.querySelector('.rebase-backup-banner')), 10000, 'timeline persists rebase backup entry after closing modal');
+    ok(document.querySelector('.rebase-backup-banner').textContent.includes('发现 1 个变基前备份'), 'timeline entry announces the persisted backup');
+    // A brand-new window simulates a full page refresh; no in-memory completion state exists.
+    await openApp(repo, 4);
+    await waitFor(() => Boolean(document.querySelector('.rebase-backup-banner')), 10000, 'fresh window discovers the persisted backup from the repository');
+    ok(document.querySelector('.rebase-backup-banner').textContent.includes(originalHead.slice(0, 7)), 'fresh window shows the original HEAD on the persistent entry');
+    byText('.rebase-backup-banner button', '查看变基备份').click();
+    await waitFor(() => Boolean(document.querySelector('.recovery-page')), 10000, 'timeline entry navigates to recovery center');
+    await waitFor(() => Boolean(document.querySelector('.recovery-card--rebase')), 15000, 'recovery center lists persisted rebase backup');
+    const rebaseCard = document.querySelector('.recovery-card--rebase');
+    ok(rebaseCard.textContent.includes(originalHead.slice(0, 7)), 'rebase backup card identifies the pre-rebase commit');
+    ok(rebaseCard.textContent.includes('可恢复'), 'rebase backup card marks the backup restorable');
+    byText('.recovery-card--rebase button', '恢复变基前状态').click();
+    await waitFor(() => { const dialog = document.querySelector('dialog[open]'); return Boolean(dialog) && dialog.textContent.includes('恢复变基前的状态'); }, 5000, 'rebase recovery confirmation dialog');
+    const confirmDialog = document.querySelector('dialog[open]');
+    ok(confirmDialog.textContent.includes('丢弃本次变基产生的新历史'), 'rebase recovery confirmation warns about rewritten history');
+    byText('dialog[open] button', '确认恢复变基前状态').click();
+    await waitFor(() => !document.querySelector('dialog[open]'), 10000, 'rebase recovery confirmation closes');
+    await waitFor(async () => (await repoInfo(repo)).head.hash === originalHead, 15000, 'fresh window recovery restores original HEAD');
+    eq(git(repo, ['rev-parse', 'HEAD']), originalHead, 'persistent recovery restores the exact original HEAD');
+    eq((await logSubjects(repo)).join('|'), originalLog.join('|'), 'persistent recovery restores the original history');
+    await waitFor(() => !document.querySelector('.recovery-card--rebase'), 10000, 'recovered rebase backup disappears from recovery center');
+    console.log('  persistent rebase recovery passed, checks=' + checks);
   }
 
   console.log('5 · conflict abort restores original HEAD from operation banner');

@@ -39,6 +39,14 @@ const refHash = git(['rev-parse', 'HEAD']);
 git(['branch', 'feature/w4branch', refHash]);
 git(['tag', 'w4tag-2026', refHash]);
 git(['switch', 'main']);
+// A separate file with >50 commits exercises file-history pagination without
+// changing the existing styles.css history assertions below.
+fs.mkdirSync(path.join(repoPath, 'docs'), { recursive: true });
+for (let index = 1; index <= 55; index += 1) {
+  fs.writeFileSync(path.join(repoPath, 'docs', 'w4-history-pagination.txt'), 'pagination line ' + index + '\n', 'utf8');
+  git(['add', 'docs/w4-history-pagination.txt']);
+  git(['-c', 'user.name=W4 分页机器人', '-c', 'user.email=w4-pages@example.invalid', 'commit', '-q', '-m', 'W4 文件分页样本 ' + index]);
+}
 const totalCommits = Number(git(['rev-list', '--count', '--branches', '--remotes', '--tags', 'HEAD']));
 ok(totalCommits > 100, 'fixture has more than 100 commits: ' + totalCommits);
 const firstPageHashes = git(['log', '--date-order', '--max-count=100', '--format=%H', '--branches', '--remotes', '--tags', 'HEAD']).split('\n').filter(Boolean);
@@ -63,10 +71,39 @@ window.localStorage.setItem('gitrail.lastRepo', repoPath);
 window.localStorage.setItem('gitrail.theme', 'light');
 const realFetch = globalThis.fetch.bind(globalThis);
 let failSearch = false;
+let delaySearchQuery = null;
+let delayFileHistory = null;
+const observedRequests = [];
 const fetchWrapper = (input, init) => {
-  const url = typeof input === 'string' ? new URL(input, BASE).toString() : input.url;
-  if (failSearch && url.includes('/api/search')) return Promise.reject(new TypeError('Simulated search outage'));
-  return realFetch(url, init);
+  const url = typeof input === 'string' ? new URL(input, BASE) : new URL(input.url, BASE);
+  if (url.pathname === '/api/search' || url.pathname === '/api/file-history') {
+    observedRequests.push({ pathname: url.pathname, q: url.searchParams.get('q'), all: url.searchParams.get('all'), skip: url.searchParams.get('skip'), signal: init?.signal || null });
+  }
+  if (failSearch && url.pathname === '/api/search') return Promise.reject(new TypeError('Simulated search outage'));
+  const slowSearch = delaySearchQuery !== null && url.pathname === '/api/search' && url.searchParams.get('q') === delaySearchQuery;
+  const slowHistory = typeof delayFileHistory === 'function' && url.pathname === '/api/file-history' && delayFileHistory(url.searchParams);
+  if (slowSearch || slowHistory) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const signal = init?.signal;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        realFetch(url.toString(), init).then(resolve, reject);
+      }, 700);
+      if (signal) {
+        const abort = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+        };
+        if (signal.aborted) abort();
+        else signal.addEventListener('abort', abort, { once: true });
+      }
+    });
+  }
+  return realFetch(url.toString(), init);
 };
 const globals = {
   window, document: window.document, navigator: window.navigator, location: window.location, history: window.history,
@@ -104,6 +141,38 @@ try {
   await waitFor(() => Boolean(document.querySelector('.detail-title h2')), 30000, 'initial detail loaded');
   console.log('initial page ok: 100 rows of', totalCommits);
 
+  console.log('timeline stale search cancellation and search pagination');
+  {
+    delaySearchQuery = 'w4branch';
+    setInputValue(timelineInput(), 'w4branch');
+    await waitFor(() => observedRequests.some((entry) => entry.pathname === '/api/search' && entry.q === 'w4branch'), 5000, 'slow old search request started');
+    const oldSearch = observedRequests.find((entry) => entry.pathname === '/api/search' && entry.q === 'w4branch');
+    ok(oldSearch && oldSearch.signal, 'timeline search passes an abort signal');
+    delaySearchQuery = null;
+    setInputValue(timelineInput(), 'w4tag-2026');
+    await waitFor(() => Boolean(document.querySelector('.search-ref--tag')), 15000, 'new query tag result');
+    await sleep(900);
+    ok(oldSearch.signal.aborted, 'superseded timeline search request is aborted');
+    ok(document.querySelector('.search-ref--tag')?.textContent.includes('w4tag-2026'), 'new search filter stays visible');
+    ok(!document.querySelector('.search-ref--branch'), 'old search response cannot overwrite the new filter');
+    equal(timelineInput().value, 'w4tag-2026', 'search input keeps the latest query');
+    setInputValue(timelineInput(), '全历史回归样本');
+    await waitFor(() => document.querySelectorAll('.commit-row').length === 100, 15000, 'timeline search first page has 100 rows');
+    const expectedSearchHits = git(['log', '--all', '--format=%s']).split('\n').filter((subject) => subject.includes('全历史回归样本')).length;
+    ok(expectedSearchHits > 100, 'search fixture spans more than one page');
+    const searchMore = byText('.load-more button', '加载更多搜索结果');
+    ok(searchMore, 'timeline search offers a load-more boundary button');
+    searchMore.click();
+    await waitFor(() => document.querySelectorAll('.commit-row').length === expectedSearchHits, 15000, 'timeline search loads the final page');
+    const searchHashes = Array.from(document.querySelectorAll('.commit-row')).map((row) => row.getAttribute('data-commit'));
+    equal(new Set(searchHashes).size, expectedSearchHits, 'paged search results contain no duplicates');
+    ok(!byText('.load-more button', '加载更多搜索结果'), 'search load-more disappears at the exact total');
+    ok(document.querySelector('.timeline-footer')?.textContent.includes(expectedSearchHits + ' / ' + expectedSearchHits), 'search footer reports the exact final boundary');
+    document.querySelector('.timeline-search__clear').click();
+    await waitFor(() => !document.querySelector('.filter-summary'), 5000, 'timeline search cleared after pagination check');
+    await waitFor(() => document.querySelectorAll('.commit-row').length === 100, 10000, 'timeline returns to first history page');
+  }
+
   setInputValue(timelineInput(), baseSubject);
   await waitFor(() => Boolean(document.querySelector('.timeline-search-state')), 3000, 'timeline loading state');
   ok(document.querySelector('.timeline-search-state').textContent.includes('正在搜索全部引用'), 'timeline shows a loading state while searching');
@@ -117,8 +186,19 @@ try {
   await waitFor(() => Boolean(fileAction('src/styles.css', '文件历史')), 15000, 'detail files offer file history action');
   console.log('timeline full-history search located old commit', baseHash.slice(0, 7));
 
+  delayFileHistory = (params) => params.get('file') === 'src/styles.css' && params.get('all') !== '1';
   fileAction('src/styles.css', '文件历史').click();
-  await waitFor(() => document.querySelectorAll('dialog[open] .file-history-row').length === expectedFileHistory, 20000, 'file history rows');
+  await waitFor(() => observedRequests.some((entry) => entry.pathname === '/api/file-history' && entry.all === null && entry.signal), 5000, 'slow initial file history request started');
+  const oldHistoryRequest = observedRequests.find((entry) => entry.pathname === '/api/file-history' && entry.all === null && entry.signal);
+  ok(oldHistoryRequest && oldHistoryRequest.signal, 'file history passes an abort signal');
+  byText('dialog[open] button', '全部引用').click();
+  await waitFor(() => document.querySelector('dialog[open] .fileview-summary')?.textContent.includes('全部引用'), 15000, 'all-refs file history loads');
+  delayFileHistory = null;
+  await sleep(900);
+  ok(oldHistoryRequest.signal.aborted, 'superseded file history request is aborted');
+  ok(document.querySelector('dialog[open] .fileview-summary')?.textContent.includes('全部引用'), 'old file history scope cannot overwrite the new scope');
+  byText('dialog[open] button', '出发').click();
+  await waitFor(() => document.querySelectorAll('dialog[open] .file-history-row').length === expectedFileHistory, 20000, 'file history rows after returning to selected commit scope');
   let dialog = document.querySelector('dialog[open]');
   ok(dialog.textContent.includes('文件历史'), 'file history dialog title');
   ok(dialog.textContent.includes('src/styles.css'), 'file history dialog names the file');
@@ -141,6 +221,24 @@ try {
   await waitFor(() => document.querySelector('.commit-row.is-selected')?.getAttribute('data-commit') === blameFirstCommit, 60000, 'blame commit located in timeline');
   equal(timelineInput().value, '', 'locating a commit clears the timeline search');
   console.log('file history and blame views verified');
+
+  console.log('file history pagination boundary');
+  setInputValue(timelineInput(), 'w4-history-pagination');
+  await waitFor(() => Boolean(byText('.search-facet-chip', 'w4-history-pagination.txt')), 15000, 'pagination file path facet');
+  byText('.search-facet-chip', 'w4-history-pagination.txt').click();
+  await waitFor(() => document.querySelectorAll('dialog[open] .file-history-row').length === 50, 15000, 'file history first page has 50 rows');
+  dialog = document.querySelector('dialog[open]');
+  ok(dialog.querySelector('.fileview-summary')?.textContent.includes('55'), 'file history summary reports all 55 commits');
+  const fileMore = byText('dialog[open] .fileview-more button', '加载更早的历史');
+  ok(fileMore, 'file history offers a load-more boundary button');
+  fileMore.click();
+  await waitFor(() => document.querySelectorAll('dialog[open] .file-history-row').length === 55, 15000, 'file history loads the final page');
+  const fileRowHashes = Array.from(document.querySelectorAll('dialog[open] .file-history-row')).map((row) => row.getAttribute('data-commit'));
+  equal(new Set(fileRowHashes).size, 55, 'paged file history rows contain no duplicates');
+  ok(!dialog.querySelector('.fileview-more'), 'file history load-more disappears at the exact total');
+  dialog.querySelector('.modal__close').click();
+  await waitFor(() => !document.querySelector('dialog[open]'), 3000, 'paginated file history closes');
+  console.log('file history pagination verified');
 
   setInputValue(timelineInput(), 'w4branch');
   await waitFor(() => Boolean(document.querySelector('.search-ref.search-ref--branch')), 15000, 'branch search hit');

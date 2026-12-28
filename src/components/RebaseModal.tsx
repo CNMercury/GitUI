@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type DragEvent as ReactDragEvent } from 'react';
 import {
-  AlertTriangle, ArrowDown, ArrowRight, ArrowUp, CheckCircle2, CircleAlert, ListOrdered,
+  AlertTriangle, ArrowDown, ArrowRight, ArrowUp, CheckCircle2, CircleAlert, GripVertical, ListOrdered,
   LoaderCircle, ShieldCheck, Undo2, Wand2,
 } from 'lucide-react';
 import { ApiError, gitApi } from '../api';
@@ -134,6 +134,9 @@ export function RebaseModal({ base, startHash, onClose }: { base?: string; start
   const [confirmRecover, setConfirmRecover] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [busy, setBusy] = useState(false);
+  const [draggingHash, setDraggingHash] = useState<string | null>(null);
+  const [dropTargetHash, setDropTargetHash] = useState<string | null>(null);
+  const [moveAnnouncement, setMoveAnnouncement] = useState('');
 
   const commitByHash = useMemo(() => new Map((range?.commits ?? []).map((commit) => [commit.hash, commit] as const)), [range]);
   const actionByHash = useMemo(() => new Map(todos.map((todo) => [todo.hash, todo.action] as const)), [todos]);
@@ -219,18 +222,62 @@ export function RebaseModal({ base, startHash, onClose }: { base?: string; start
   }
 
   function moveTodo(hash: string, direction: -1 | 1) {
-    setTodos((current) => {
-      const index = current.findIndex((todo) => todo.hash === hash);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= current.length) return current;
-      const next = current.slice();
-      const temp = next[index];
-      next[index] = next[target];
-      next[target] = temp;
-      return next;
-    });
+    const index = todos.findIndex((todo) => todo.hash === hash);
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= todos.length) return;
+    const next = todos.slice();
+    const temp = next[index];
+    next[index] = next[target];
+    next[target] = temp;
+    setTodos(next);
+    setMoveAnnouncement('已将 ' + (commitByHash.get(hash)?.short ?? hash.slice(0, 7)) + ' 移动到第 ' + (target + 1) + ' 位。');
     setPreview(null);
     setError(null);
+  }
+
+  function reorderTodo(sourceHash: string, targetHash: string) {
+    const sourceIndex = todos.findIndex((todo) => todo.hash === sourceHash);
+    const targetIndex = todos.findIndex((todo) => todo.hash === targetHash);
+    if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return;
+    const next = todos.slice();
+    const [moved] = next.splice(sourceIndex, 1);
+    next.splice(targetIndex, 0, moved);
+    setTodos(next);
+    setMoveAnnouncement('已将 ' + (commitByHash.get(sourceHash)?.short ?? sourceHash.slice(0, 7)) + ' 移动到第 ' + (targetIndex + 1) + ' 位。');
+    setPreview(null);
+    setError(null);
+  }
+
+  function handleDragStart(event: ReactDragEvent<HTMLElement>, hash: string) {
+    if (busy) { event.preventDefault(); return; }
+    setDraggingHash(hash);
+    setDropTargetHash(null);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', hash);
+    }
+  }
+
+  function handleDragOver(event: ReactDragEvent<HTMLDivElement>, hash: string) {
+    if (busy || !draggingHash || draggingHash === hash) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    if (dropTargetHash !== hash) setDropTargetHash(hash);
+  }
+
+  function handleDrop(event: ReactDragEvent<HTMLDivElement>, targetHash: string) {
+    if (busy) return;
+    event.preventDefault();
+    const sourceHash = draggingHash || event.dataTransfer?.getData('text/plain') || '';
+    setDraggingHash(null);
+    setDropTargetHash(null);
+    if (!sourceHash || sourceHash === targetHash) return;
+    reorderTodo(sourceHash, targetHash);
+  }
+
+  function handleDragEnd() {
+    setDraggingHash(null);
+    setDropTargetHash(null);
   }
 
   function resetTodos() {
@@ -240,6 +287,9 @@ export function RebaseModal({ base, startHash, onClose }: { base?: string; start
     setGroupMessages({});
     setPreview(null);
     setError(null);
+    setDraggingHash(null);
+    setDropTargetHash(null);
+    setMoveAnnouncement('');
   }
 
   function handleChooseNext() {
@@ -437,7 +487,7 @@ export function RebaseModal({ base, startHash, onClose }: { base?: string; start
     return (
       <ModalShell
         title="交互式变基 · 待办列表"
-        description={'将改写基准 ' + range.base.short + ' 之后的 ' + range.commits.length + ' 个提交。按执行顺序（旧 → 新）排列，可改动作或用上下按钮调整顺序。'}
+        description={'将改写基准 ' + range.base.short + ' 之后的 ' + range.commits.length + ' 个提交。按执行顺序（旧 → 新）排列，可改动作、拖动左侧手柄或用上下按钮调整顺序。'}
         icon={<ListOrdered size={19} />}
         onClose={() => { if (!busy) onClose(); }}
         size="lg"
@@ -466,11 +516,21 @@ export function RebaseModal({ base, startHash, onClose }: { base?: string; start
               return (
                 <div
                   key={todo.hash}
-                  className={cn('rebase-todo-row', todo.action === 'drop' && 'is-dropped')}
+                  className={cn('rebase-todo-row', todo.action === 'drop' && 'is-dropped', draggingHash === todo.hash && 'is-dragging', dropTargetHash === todo.hash && 'is-drop-target')}
                   data-rebase-hash={todo.hash}
                   data-rebase-action={todo.action}
+                  onDragOver={(event) => handleDragOver(event, todo.hash)}
+                  onDrop={(event) => handleDrop(event, todo.hash)}
                 >
                   <div className="rebase-todo-row__line">
+                    <span
+                      className="rebase-todo-row__drag"
+                      draggable={!busy}
+                      aria-hidden="true"
+                      title="拖动此行调整顺序；键盘可使用上移 / 下移按钮"
+                      onDragStart={(event) => handleDragStart(event, todo.hash)}
+                      onDragEnd={handleDragEnd}
+                    ><GripVertical size={14} /></span>
                     <span className="rebase-todo-row__index" aria-hidden="true">{index + 1}</span>
                     <select
                       className="rebase-todo-row__action"
@@ -523,6 +583,7 @@ export function RebaseModal({ base, startHash, onClose }: { base?: string; start
               );
             })}
           </div>
+          <span className="sr-only" role="status" aria-live="polite">{moveAnnouncement}</span>
           <ErrorNotice error={error} />
           <div className="modal__actions rebase-actions">
             <button type="button" className="btn btn--ghost" onClick={onClose} disabled={busy}>取消</button>

@@ -284,6 +284,87 @@ async function processNamesMatching(marker) {
   ok(info.capabilities && info.capabilities.pull.enabled, 'repo remains fully usable after cancel');
 }
 {
+  // A task in its non-cancellable local fast-forward phase must say so and
+  // must never be mislabelled as cancelled when it completes or fails.
+  const manager = new TaskManager();
+  let release; let entered;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const enteredPromise = new Promise((resolve) => { entered = resolve; });
+  const started = manager.start({
+    kind: 'sync', action: 'pull', label: 'critical pull',
+    run: async (context) => {
+      context.setPhase({ phase: 'local-fast-forward', cancellable: false, message: '正在完成本地快进，无法中途取消…' });
+      entered();
+      await gate;
+      return { action: 'pull', output: 'done' };
+    },
+  });
+  await enteredPromise;
+  const refused = await manager.cancel(started.id);
+  eq(refused.cancelOutcome, 'not-cancellable', 'critical phase cancel returns an explicit not-cancellable outcome');
+  eq(refused.status, 'running', 'critical phase task keeps running after refused cancel');
+  eq(refused.cancellable, false, 'task snapshot exposes non-cancellable phase');
+  eq(refused.cancelRequested, false, 'refused cancel is not recorded as a cancellation request');
+  ok(refused.phaseMessage.includes('本地快进'), 'critical phase carries an explanatory message');
+  release();
+  const completed = await manager.wait(started.id);
+  eq(completed.status, 'succeeded', 'critical phase that finished after refused cancel is recorded as succeeded');
+}
+{
+  const manager = new TaskManager();
+  let release; let abortSeenResolve;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const abortSeen = new Promise((resolve) => { abortSeenResolve = resolve; });
+  const started = manager.start({
+    kind: 'sync', action: 'pull', label: 'critical pull fails',
+    run: async (context) => {
+      context.signal.addEventListener('abort', () => {
+        context.setPhase({ phase: 'local-fast-forward', cancellable: false, message: '正在完成本地快进，无法中途取消…' });
+        abortSeenResolve();
+      }, { once: true });
+      await gate;
+      throw new Error('local merge failed');
+    },
+  });
+  const pendingCancel = manager.cancel(started.id);
+  await abortSeen;
+  release();
+  const settled = await pendingCancel;
+  eq(settled.status, 'failed', 'real failure after entering critical phase is not mislabelled cancelled');
+  eq(settled.cancelOutcome, 'failed', 'failed critical task exposes failed cancel outcome');
+  ok(settled.error?.message.includes('local merge failed'), 'critical phase failure keeps its real error');
+}
+{
+  // Pull is cancellable during fetch, but once local fast-forward begins the
+  // abort signal is ignored and the already-started checkout finishes safely.
+  const repo = fresh('pull-critical');
+  await execFileAsync('git', ['-C', repo, 'reset', '--hard', 'HEAD'], { encoding: 'utf8' });
+  await execFileAsync('git', ['-C', repo, 'clean', '-fd'], { encoding: 'utf8' });
+  const origin = path.join(SANDBOX, 'pull-critical-origin.git');
+  await execFileAsync('git', ['clone', '--bare', repo, origin], { encoding: 'utf8' });
+  await execFileAsync('git', ['-C', repo, 'remote', 'set-url', 'origin', origin], { encoding: 'utf8' });
+  const other = path.join(SANDBOX, 'pull-critical-other');
+  await execFileAsync('git', ['clone', origin, other], { encoding: 'utf8' });
+  fs.writeFileSync(path.join(other, 'pull-critical.txt'), 'remote change\n', 'utf8');
+  await execFileAsync('git', ['-C', other, 'add', 'pull-critical.txt'], { encoding: 'utf8' });
+  await execFileAsync('git', ['-C', other, '-c', 'user.name=W6 Crit', '-c', 'user.email=w6-crit@example.invalid', 'commit', '-m', 'W6 remote critical commit'], { encoding: 'utf8' });
+  await execFileAsync('git', ['-C', other, 'push', 'origin', 'HEAD'], { encoding: 'utf8' });
+  const otherHead = (await execFileAsync('git', ['-C', other, 'rev-parse', 'HEAD'], { encoding: 'utf8' })).stdout.trim();
+  const controller = new AbortController();
+  const phases = [];
+  const pulled = await syncRemote(repo, 'pull', null, {
+    signal: controller.signal,
+    onPhase: (phase) => { phases.push(phase); controller.abort(); },
+  });
+  eq(phases.length, 1, 'pull exposes exactly one critical phase transition');
+  eq(phases[0].phase, 'local-fast-forward', 'pull critical phase is identified');
+  eq(phases[0].cancellable, false, 'pull critical phase declares itself non-cancellable');
+  ok(phases[0].message.includes('无法中途取消'), 'pull critical phase explains cancellation is unavailable');
+  eq(pulled.action, 'pull', 'pull resolves successfully even when aborted in the critical phase');
+  eq((await execFileAsync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' })).stdout.trim(), otherHead, 'local fast-forward completed to the remote commit');
+  ok(fs.existsSync(path.join(repo, 'pull-critical.txt')), 'critical checkout wrote the new tracked file');
+}
+{
   // In a linked worktree the admin dir is under .git/worktrees but refs and
   // objects live in the common dir. Artifact reporting must scan both.
   const repo = fresh('artifact-linked-main');

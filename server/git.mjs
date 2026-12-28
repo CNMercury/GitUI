@@ -6,6 +6,7 @@ import os from 'node:os';
 import { parseGitHubRemoteUrl } from './github-url.mjs';
 import { sanitizeErrorText } from './security.mjs';
 import { forgetBackup, rememberBackup } from './recovery-store.mjs';
+import { rememberRebaseBackup, completeRebaseBackup, forgetRebaseBackup, listRebaseBackupRecords } from './rebase-store.mjs';
 
 const execFileAsync = promisify(execFile);
 // Command scope overrides win over any repository-local configuration. Pointing
@@ -757,9 +758,15 @@ async function readAllRefs(repo, options = {}) {
 
 const HISTORY_FORMAT = '%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b%x1e';
 
+function pageInteger(value, fallback, min, max = Number.MAX_SAFE_INTEGER) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n === 0) return fallback;
+  return Math.min(Math.max(Math.trunc(n), min), max);
+}
+
 export async function getHistory(repo, options = {}) {
-  const limit = Math.min(Math.max(Number(options.limit) || 80, 1), 300);
-  const skip = Math.max(Number(options.skip) || 0, 0);
+  const limit = pageInteger(options.limit, 80, 1, 300);
+  const skip = pageInteger(options.skip, 0, 0);
   const scope = options.scope === 'current' ? 'current' : 'all';
   const refs = await readAllRefs(repo, scope === 'current' ? { mergedInto: 'HEAD' } : {});
   const headPresent = await hasHead(repo);
@@ -841,8 +848,8 @@ export async function searchRepository(repo, options = {}) {
   const query = String(options.q ?? options.query ?? '').trim();
   const tokens = searchTokens(query);
   const scope = options.scope === 'current' ? 'current' : 'all';
-  const limit = Math.min(Math.max(Number(options.limit) || 100, 1), 500);
-  const skip = Math.max(Number(options.skip) || 0, 0);
+  const limit = pageInteger(options.limit, 100, 1, 500);
+  const skip = pageInteger(options.skip, 0, 0);
   const result = {
     query, scope, commits: [], refs: {}, total: 0, hasMore: false, limit, skip,
     branches: [], tags: [], authors: [], paths: [],
@@ -933,8 +940,8 @@ export async function getFileHistory(repo, file, options = {}) {
   if (typeof file !== 'string' || !file.trim()) throw new GitrailError('缺少文件路径。', { code: 'FILE_REQUIRED' });
   const [rel] = assertRelativePaths(repo, [file]);
   if (rel.split('/').some((part) => part.toLowerCase() === '.git')) throw new GitrailError('不能读取 Git 内部目录的历史。', { code: 'INVALID_PATH' });
-  const limit = Math.min(Math.max(Number(options.limit) || 50, 1), 200);
-  const skip = Math.max(Number(options.skip) || 0, 0);
+  const limit = pageInteger(options.limit, 50, 1, 200);
+  const skip = pageInteger(options.skip, 0, 0);
   const all = options.all === true || options.all === 1 || options.all === '1' || options.all === 'true';
   const follow = !(options.follow === false || options.follow === '0' || options.follow === 'false');
   const empty = { file: rel, rev: null, all, follow, commits: [], total: 0, hasMore: false, limit, skip };
@@ -1533,6 +1540,15 @@ async function completedInteractiveRebase(repo, state) {
     const headRes = await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']);
     const head = headRes.ok ? headRes.stdout.trim() : '';
     if (!head) return null;
+    try {
+      await completeRebaseBackup(gitDir, record.backupRef, {
+        resultHead: head,
+        completedAt: new Date().toISOString(),
+        resultCount: record.resultCount ?? null,
+      });
+    } catch (error) {
+      console.warn('[gitrail] 保存变基完成后的备份记录失败:', error?.message || error);
+    }
     return {
       backupRef: record.backupRef,
       head,
@@ -1635,10 +1651,34 @@ export async function startInteractiveRebase(repo, { base, todo } = {}) {
     resultCount: plan.summary.result,
   };
   await fs.writeFile(path.join(stateDir, 'state.json'), JSON.stringify(stateRecord, null, 2), 'utf8');
+  try {
+    await rememberRebaseBackup(gitDir, {
+      backupRef,
+      oldHead,
+      previousBranch: range.branch ?? null,
+      branchKnown: true,
+      base: range.base.hash,
+      startedAt: stateRecord.startedAt,
+      resultCount: plan.summary.result,
+    });
+  } catch {
+    await runGit(repo, ['update-ref', '-d', backupRef], { allowFail: true });
+    await fs.rm(stateDir, { recursive: true, force: true }).catch(() => {});
+    throw new GitrailError('无法保存变基备份的恢复记录，已取消本次变基。', { code: 'REBASE_BACKUP_RECORD_FAILED' });
+  }
 
   const r = await runGit(repo, ['rebase', '-i', base], { allowFail: true, timeout: 180000, env: rebaseEditorEnv(gitDir) });
   if (r.ok) {
     const newHead = (await gitOrThrow(repo, ['rev-parse', '--verify', 'HEAD'])).stdout.trim();
+    try {
+      await completeRebaseBackup(gitDir, backupRef, {
+        resultHead: newHead,
+        completedAt: new Date().toISOString(),
+        resultCount: plan.summary.result,
+      });
+    } catch (error) {
+      console.warn('[gitrail] 保存变基完成后的备份记录失败:', error?.message || error);
+    }
     await fs.rm(stateDir, { recursive: true, force: true }).catch(() => {});
     return {
       head: newHead,
@@ -1663,6 +1703,8 @@ export async function startInteractiveRebase(repo, { base, todo } = {}) {
   }
   const restored = await restoreInterruptedRebase(repo, { oldHead, branch: range.branch });
   await fs.rm(stateDir, { recursive: true, force: true }).catch(() => {});
+  await runGit(repo, ['update-ref', '-d', backupRef], { allowFail: true });
+  await forgetRebaseBackup(gitDir, backupRef).catch(() => {});
   if (restored) {
     throw new GitrailError('交互式变基意外中断，已自动恢复到操作前的 HEAD。', { code: 'REBASE_FAILED_RESTORED', detail: cleanOutput(r) });
   }
@@ -1692,8 +1734,110 @@ export async function recoverInteractiveRebase(repo, payload = {}) {
   const reset = await runGit(repo, ['reset', '--hard', oldHead], { allowFail: true, timeout: 120000 });
   if (!reset.ok) throw gitErrorFromResult(reset);
   await runGit(repo, ['update-ref', '-d', backupRef]);
+  const gitDir = await getGitDir(repo);
+  await forgetRebaseBackup(gitDir, backupRef).catch(() => {});
   await cleanupInteractiveRebaseState(repo);
   return { head: oldHead, short: oldHead.slice(0, 7), recovered: true };
+}
+
+async function rebaseBackupCommitSummary(repo, hash) {
+  if (!hash) return null;
+  const r = await runGit(repo, ['log', '-1', '--no-show-signature', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%cI', hash]);
+  if (!r.ok) return null;
+  const f = r.stdout.trim().split('\x1f');
+  if (f.length < 6) return null;
+  return { hash: f[0], short: f[1], subject: f[2], author: f[3], authorDate: f[4], date: f[5] };
+}
+
+export async function listInteractiveRebaseBackups(repo) {
+  const gitDir = await getGitDir(repo);
+  const fmt = '%(refname)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(creatordate:iso-strict)';
+  const refsRes = await runGit(repo, ['for-each-ref', '--sort=-creatordate', '--format=' + fmt, 'refs/gitrail/rebase-backups']);
+  const refInfos = [];
+  if (refsRes.ok) {
+    for (const line of refsRes.stdout.split(/\r?\n/)) {
+      if (!line) continue;
+      const f = line.split('\0');
+      if (f.length < 5) continue;
+      const ref = f[0];
+      const tail = ref.startsWith(REBASE_BACKUP_PREFIX) ? ref.slice(REBASE_BACKUP_PREFIX.length) : '';
+      if (!tail || !/^[A-Za-z0-9._-]+$/.test(tail)) continue;
+      const oldHead = f[1] === 'commit' ? f[2] : (f[1] === 'tag' ? (f[3] || null) : null);
+      if (!oldHead || !/^[0-9a-fA-F]{40,64}$/.test(oldHead)) continue;
+      refInfos.push({ ref, id: tail, oldHead, createdAt: f[4] || null });
+    }
+  }
+  const [records, status, operation, headRes, sym] = await Promise.all([
+    listRebaseBackupRecords(gitDir).catch(() => ({})),
+    getStatus(repo),
+    getOperationState(repo),
+    runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']),
+    runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
+  ]);
+  const current = {
+    head: headRes.ok ? headRes.stdout.trim() : null,
+    branch: sym.ok && sym.stdout.trim() ? sym.stdout.trim() : null,
+    operation,
+  };
+  const activeRecords = new Map();
+  const hashes = new Set();
+  for (const info of refInfos) {
+    let record = Object.prototype.hasOwnProperty.call(records, info.ref) ? records[info.ref] : null;
+    // Stored metadata must match the ref it claims to describe.
+    if (record && record.oldHead !== info.oldHead) record = null;
+    activeRecords.set(info.ref, record);
+    hashes.add(info.oldHead);
+    if (record?.resultHead) hashes.add(record.resultHead);
+  }
+  const summaries = new Map();
+  for (const hash of hashes) summaries.set(hash, await rebaseBackupCommitSummary(repo, hash));
+  const backups = [];
+  for (const info of refInfos) {
+    const record = activeRecords.get(info.ref) || null;
+    const oldInfo = summaries.get(info.oldHead) || null;
+    const resultInfo = record?.resultHead ? summaries.get(record.resultHead) || null : null;
+    const blockers = [];
+    if (!record) {
+      blockers.push({ code: 'REBASE_BACKUP_METADATA_MISSING', message: '这个变基备份缺少持久化恢复记录，无法确认变基后的 HEAD，因此不能安全恢复。' });
+    } else {
+      if (!record.resultHead) blockers.push({ code: 'REBASE_RESULT_MISSING', message: '这次变基尚未正常完成，备份记录中还没有变基后的 HEAD。请先完成或中止当前操作。' });
+      if (operation) blockers.push({ code: 'OPERATION_IN_PROGRESS', message: '当前有未完成的 Git 操作，请先继续或中止它，再恢复变基前状态。' });
+      if (record.resultHead && current.head !== record.resultHead) blockers.push({ code: 'HEAD_CHANGED', message: '变基后 HEAD 又发生了变化，不能自动恢复到变基前。' });
+      if (record.branchKnown && (current.branch ?? null) !== (record.previousBranch ?? null)) blockers.push({ code: 'BRANCH_CHANGED', message: '当前所在分支已经改变，不能自动恢复到变基前的分支。' });
+      if (status.files.some((file) => !file.untracked)) blockers.push({ code: 'RECOVER_WOULD_OVERWRITE', message: '变基后还有未提交的更改。恢复会覆盖它们，请先提交或储藏。' });
+    }
+    backups.push({
+      ref: info.ref,
+      id: info.id,
+      oldHead: info.oldHead,
+      oldShort: oldInfo?.short || info.oldHead.slice(0, 7),
+      oldSubject: oldInfo?.subject || '',
+      oldAuthor: oldInfo?.author || '',
+      oldDate: oldInfo?.date || null,
+      at: record?.completedAt || record?.startedAt || info.createdAt || oldInfo?.date || null,
+      startedAt: record?.startedAt || null,
+      completedAt: record?.completedAt || null,
+      previousBranch: record?.previousBranch ?? null,
+      branchKnown: Boolean(record?.branchKnown),
+      hasMetadata: Boolean(record),
+      resultHead: record?.resultHead || null,
+      resultShort: resultInfo?.short || (record?.resultHead ? record.resultHead.slice(0, 7) : null),
+      resultSubject: resultInfo?.subject || '',
+      resultCount: record?.resultCount ?? null,
+      canRestore: blockers.length === 0,
+      blockers,
+    });
+  }
+  backups.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')) || b.ref.localeCompare(a.ref));
+  return {
+    backups,
+    current: {
+      head: current.head,
+      branch: current.branch,
+      detached: !current.branch && Boolean(current.head),
+      operation: current.operation ? { type: current.operation.type, label: current.operation.label, interactive: Boolean(current.operation.interactive) } : null,
+    },
+  };
 }
 
 async function commitParents(repo, hash) {
@@ -1805,7 +1949,21 @@ export async function abortOperation(repo) {
   if (state.type === 'bisect') throw new GitrailError('暂不支持在此中止二分查找。', { code: 'UNSUPPORTED_OPERATION' });
   const r = await runGit(repo, [state.command, '--abort'], { allowFail: true, timeout: 60000 });
   if (!r.ok) throw gitErrorFromResult(r);
-  if (state.type === 'rebase') await cleanupInteractiveRebaseState(repo);
+  if (state.type === 'rebase') {
+    const gitDir = await getGitDir(repo);
+    const record = await readRebaseRecord(gitDir);
+    await cleanupInteractiveRebaseState(repo);
+    if (state.interactive && record?.backupRef && record.originalHead) {
+      const headNow = await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+      const symNow = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
+      const branchNow = symNow.ok && symNow.stdout.trim() ? symNow.stdout.trim() : null;
+      const expectedBranch = record.branch ?? null;
+      if (headNow.ok && headNow.stdout.trim() === record.originalHead && branchNow === expectedBranch) {
+        await runGit(repo, ['update-ref', '-d', record.backupRef], { allowFail: true });
+        await forgetRebaseBackup(gitDir, record.backupRef).catch(() => {});
+      }
+    }
+  }
   return { output: cleanOutput(r) };
 }
 
@@ -2140,6 +2298,11 @@ export async function syncRemote(repo, action, remoteName = null, options = {}) 
     }
     if (signal?.aborted) throw new GitrailError('操作已取消。', { status: 499, code: 'GIT_CANCELLED' });
     // Critical local fast-forward: deliberately not abortable once it starts.
+    // Expose that phase so the task layer and UI can say "cannot cancel"
+    // instead of pretending the user's abort stopped a completed checkout.
+    if (typeof options.onPhase === 'function') {
+      options.onPhase({ phase: 'local-fast-forward', cancellable: false, message: '正在完成本地快进，无法中途取消…' });
+    }
     const mergeRes = await runGit(repo, ['merge', '--ff-only', '--no-edit', '@{upstream}'], { allowFail: true, timeout: 120000, env: netEnv });
     if (!mergeRes.ok) throw gitErrorFromResult(mergeRes);
     return { action, remote: null, output: [cleanOutput(fetchRes), cleanOutput(mergeRes)].filter(Boolean).join('\n') };

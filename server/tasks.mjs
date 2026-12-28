@@ -44,6 +44,9 @@ function snapshot(record) {
     startedAt: record.startedAt,
     endedAt: record.endedAt,
     cancelRequested: record.cancelRequested,
+    cancellable: record.cancellable !== false,
+    phase: record.phase ?? null,
+    phaseMessage: record.phaseMessage ?? null,
     progress: record.progress,
     error: record.error,
     result: record.result,
@@ -110,6 +113,9 @@ export class TaskManager {
       startedAt: now,
       endedAt: null,
       cancelRequested: false,
+      cancellable: true,
+      phase: null,
+      phaseMessage: null,
       progress: null,
       error: null,
       result: null,
@@ -122,6 +128,15 @@ export class TaskManager {
       setProgress: (text) => {
         if (record.status !== 'running') return;
         record.progress = text ? String(text).slice(0, 200) : null;
+        this.emit(record);
+      },
+      /** Publish the current execution phase. A non-cancellable phase tells the
+       *  UI and cancel endpoint that the critical local step cannot be aborted. */
+      setPhase: (update = {}) => {
+        if (record.status !== 'running' || !update || typeof update !== 'object') return;
+        if (update.phase !== undefined) record.phase = update.phase ? String(update.phase).slice(0, 80) : null;
+        if (update.message !== undefined) record.phaseMessage = update.message ? String(update.message).slice(0, 200) : null;
+        if (update.cancellable !== undefined) record.cancellable = Boolean(update.cancellable);
         this.emit(record);
       },
       throwIfCancelled: () => {
@@ -139,7 +154,10 @@ export class TaskManager {
         }
       } catch (error) {
         if (record.status === 'running') {
-          if (record.cancelRequested || controller.signal.aborted || isCancellation(error)) {
+          // Once a critical phase ignores abort, a real Git failure must be
+          // reported as failed rather than mislabelled as a user cancellation.
+          const interrupted = record.cancellable !== false && (record.cancelRequested || controller.signal.aborted);
+          if (interrupted || isCancellation(error)) {
             record.status = 'cancelled';
             record.error = null;
           } else {
@@ -179,11 +197,18 @@ export class TaskManager {
     return filtered.slice(0, Math.max(1, Math.min(Number(options.limit) || 50, 200))).map(snapshot);
   }
 
-  /** Abort a running task and wait until its process tree and cleanup have settled. */
+  /**
+   * Abort a running task and wait until its process tree and cleanup have settled.
+   * A task in a non-cancellable critical phase returns `cancelOutcome:
+   * 'not-cancellable'` immediately; it is never marked cancelled when it finishes.
+   */
   async cancel(id) {
     const record = this.records.get(String(id || ''));
     if (!record) return null;
-    if (record.status !== 'running') return snapshot(record);
+    if (record.status !== 'running') return { ...snapshot(record), cancelOutcome: 'already-finished' };
+    if (!record.cancelRequested && record.cancellable === false) {
+      return { ...snapshot(record), cancelOutcome: 'not-cancellable' };
+    }
     if (!record.cancelRequested) {
       record.cancelRequested = true;
       record.progress = '正在取消…';
@@ -191,7 +216,9 @@ export class TaskManager {
       record.controller.abort();
     }
     await record.promise;
-    return snapshot(record);
+    const final = snapshot(record);
+    const cancelOutcome = final.status === 'cancelled' ? 'cancelled' : final.status === 'succeeded' ? 'completed' : 'failed';
+    return { ...final, cancelOutcome };
   }
 
   async wait(id) {

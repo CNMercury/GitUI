@@ -497,6 +497,10 @@ export interface TaskSnapshot {
   startedAt: number;
   endedAt: number | null;
   cancelRequested: boolean;
+  cancellable?: boolean;
+  phase?: string | null;
+  phaseMessage?: string | null;
+  cancelOutcome?: 'cancelled' | 'completed' | 'not-cancellable' | 'already-finished' | 'failed';
   progress: string | null;
   error: TaskError | null;
   result: Record<string, unknown> | null;
@@ -588,3 +592,34 @@ export interface RebaseCompletion {
   previousBranch: string | null;
 }
 
+export interface RebaseBackupBlocker { code: string; message: string; }
+export interface RebaseBackup {
+  ref: string;
+  id: string;
+  oldHead: string;
+  oldShort: string;
+  oldSubject: string;
+  oldAuthor: string;
+  oldDate: string | null;
+  at: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  previousBranch: string | null;
+  branchKnown: boolean;
+  hasMetadata: boolean;
+  resultHead: string | null;
+  resultShort: string | null;
+  resultSubject: string;
+  resultCount: number | null;
+  canRestore: boolean;
+  blockers: RebaseBackupBlocker[];
+}
+export interface RebaseBackupListResponse {
+  backups: RebaseBackup[];
+  current: {
+    head: string | null;
+    branch: string | null;
+    detached: boolean;
+    operation: { type: string; label: string; interactive: boolean } | null;
+  };
+}

@@ -21,6 +21,7 @@ import {
   mergeBranch, rebaseBranch, cherryPickCommit, revertCommit, continueOperation, abortOperation,
   skipOperation,
   getRebaseRange, previewInteractiveRebase, startInteractiveRebase, recoverInteractiveRebase,
+  listInteractiveRebaseBackups,
   listTags, createTag, deleteTag, listRemotes, addRemote, removeRemote, syncRemote,
   listStashes, createStash, stashAction, getStashDiff, getReflog, summarizeCounts, getGitDir, getGitCommonDir,
   searchRepository, getFileHistory, getBlame,
@@ -478,6 +479,11 @@ app.get('/api/rebase/range', wrap(async (req, res) => {
   res.json(await getRebaseRange(root, String(req.query.base || '')));
 }));
 
+app.get('/api/rebase/backups', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json(await listInteractiveRebaseBackups(root));
+}));
+
 app.post('/api/rebase/preview', wrap(async (req, res) => {
   const root = await rootOf(req);
   res.json(await previewInteractiveRebase(root, { base: req.body?.base, todo: req.body?.todo }));
@@ -557,7 +563,10 @@ app.post('/api/sync', wrap(async (req, res) => {
       const artifacts = await snapshotGitArtifacts(gitDir, commonDir);
       try {
         context.setProgress(action === 'fetch' ? '正在获取远程引用…' : action === 'pull' ? '正在拉取远程更新…' : '正在推送提交…');
-        return await syncRemote(root, action, remoteName, { signal: context.signal });
+        return await syncRemote(root, action, remoteName, {
+          signal: context.signal,
+          onPhase: (phase) => context.setPhase(phase),
+        });
       } catch (error) {
         // Record-only: another Git process (terminal, IDE, linked worktree)
         // does not know about our in-memory lock. Never unlink files just
