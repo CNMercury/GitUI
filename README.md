@@ -294,8 +294,7 @@ dist/                   已构建前端（npm start 直接读取）
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
 - 安全强推预览：`GET /api/sync/force-preview?path=…` 返回当前分支已配置同名上游的显式 lease（ref / oid / `--force-with-lease=…`）、远端与本地提交，以及将被覆盖的远端提交列表；无上游、上游不存在或分支不一致时返回明确错误；
 - 全历史搜索与文件追溯：`GET /api/search`（`q`、`scope=all|current`、`limit`、`skip`，返回提交、分支、标签、作者、路径命中与分页信息）、`GET /api/file-history`（`file`、`rev` 或 `all=1`、`follow`、`limit`、`skip`；默认跟随重命名）、`GET /api/blame`（`file`、`rev`，逐行返回提交、作者、时间与内容）；
-- 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
- - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|skip|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`；
+- 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|skip|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`；
 - 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`GET /api/rebase/backups`（持久列出变基备份、恢复保护提示与可恢复状态）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消；只允许最新启动的流生效，旧流迟到的轮询结果会被丢弃，界面展示的权限范围与 `oauth.scope` 一致）。
 - GitHub PR 审阅（W2 G1）：`GET /api/github/pulls/:number`（详情聚合）、`GET /api/github/pulls/:number/files|commits|reviews|comments|threads`（分页/游标）、`POST /api/github/pulls/:number/reviews|comments|review-comments`、`POST /api/github/pulls/:number/review-comments/:commentId/replies`、`POST /api/github/pulls/:number/threads/:threadId/resolve`；完整字段、错误码与匿名/登录差异见 `docs/w2-github-pr-contract.md`。
@@ -320,10 +319,10 @@ UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all     # 21 条 happy-dom �
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y    # 真实 Chrome / axe 可访问性 E2E，177 项
 ```
 
-2026-12-28 在 Windows 源码环境：`npm test` 的 22 个后端/后段专项套件（4855 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 177 项通过；`npm run build` 与 `node scripts/check-css.mjs` 通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
+2026-12-28 在 Windows 源码环境验证 1.5.0 发布候选：`npm test` 的 22 个后端/后段专项套件（4855 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 177 项通过；`npm run build`、`npm run build:exe` 与 `node scripts/check-css.mjs` 通过。生成后的 1.5.0 EXE 通过 `--version`、文件版本元数据、隔离端口启动（`/api/health` 返回 `version=1.5.0`、`bundled=true`）与 ZIP 解压哈希校验。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
 
 **已知范围外：** Git hooks 管理、多远程同步策略、Git 凭据管理、X.509 签名与私钥托管、LFS 上传/migrate 与编辑后的属性感知暂存、PR auto-merge/管理员绕过/检查重跑等；各条工作流的详细限制见 `docs/` 下的相关契约与集成文档。
-**注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含第二波源码改动，尚未重打包。
+**发布物：** 本次发布为 1.5.0，`release/` 下的 `Gitrail.exe`、`Gitrail-v1.5.0-win-x64.zip`、`README.txt` 与 `SHA256SUMS.txt` 已按本版本重建；1.1.0–1.4.0 的 ZIP 保留为历史版本。`release/` 不参与 Git 跟踪，GitHub Release 附件需另行上传。
 
 `test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；部分 `ui-dom-*` 测试在未设置 `UI_TEST_BASE` 时会自起随机端口的隔离服务。GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 
