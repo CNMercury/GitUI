@@ -231,7 +231,39 @@ export interface CommitDetail {
   files: CommitFile[];
   patch: string;
   patchTruncated: boolean;
+  /** Git-reported signature presence/validity; absent on older servers or when verification could not be read. */
+  signature?: CommitSignature | null;
 }
+
+/** Signing configuration availability for the commit form (read from Git config, never written). */
+export type SigningFormat = 'openpgp' | 'ssh' | 'x509' | 'unknown';
+export type SigningConfigReason = 'SIGNING_KEY_MISSING' | 'UNSUPPORTED_SIGNING_FORMAT' | 'INVALID_SIGNING_KEY';
+export interface SigningConfig {
+  format: SigningFormat;
+  available: boolean;
+  keySource: 'signingkey' | 'default' | null;
+  defaultSign: boolean;
+  reason: SigningConfigReason | null;
+}
+export interface SigningConfigResponse { signing: SigningConfig; }
+
+/** Verification status of a commit signature. Presence (signed) is tracked separately from validity (status). */
+export type SignatureStatus = 'none' | 'valid' | 'invalid' | 'unverified';
+export type SignatureReason = 'invalid' | 'missing-key' | 'untrusted' | 'expired-signature' | 'expired-key' | 'revoked-key' | 'verification-unavailable';
+export interface CommitSignature {
+  hash: string;
+  signed: boolean;
+  status: SignatureStatus;
+  /** Raw %G? code reported by Git (G/B/U/X/Y/R/E/N). */
+  code: string;
+  format: SigningFormat | null;
+  signer: string | null;
+  keyId: string | null;
+  fingerprint: string | null;
+  trust: string | null;
+  reason: SignatureReason | null;
+}
+export interface VerifyCommitResponse { signature: CommitSignature; }
 
 export interface StatusFile {
   path: string;

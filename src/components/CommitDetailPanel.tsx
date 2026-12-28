@@ -13,6 +13,7 @@ import { capabilityOf } from '../lib/capabilities';
 import { trapTabKey } from '../lib/focus';
 
 import { Avatar } from './Avatar';
+import { CommitSignatureBadge } from './CommitSignatureBadge';
 import { DiffView } from './DiffView';
 import { Dropdown, type MenuItem } from './Dropdown';
 import { RefBadge } from './Pills';
@@ -162,6 +163,7 @@ export function CommitDetailPanel({
             {refs.map((reference, index) => <RefBadge key={reference.type + reference.name + index} reference={reference} />)}
             <button type="button" className="hash-chip" title="复制完整提交哈希" onClick={() => { void copyHash(); }}>{detail.short}<Copy size={11} /></button>
           </div>
+          {detail.signature ? <CommitSignatureBadge signature={detail.signature} /> : null}
           <div className="detail-actions">
             <button type="button" className="btn btn--accent detail-actions__main" onClick={() => openModal({ type: 'rollback', target: { hash: detail.hash, short: detail.short, subject: detail.subject, date: detail.date } })} disabled={operationPending || repo.head?.hash === detail.hash || !rollbackCap.enabled} title={repo.head?.hash === detail.hash ? '这已经是当前版本' : !rollbackCap.enabled ? rollbackCap.reason || '当前不能回退' : '回退到此版本'}><RotateCcw size={16} />回退到此版本</button>
             <button type="button" className="btn btn--secondary detail-actions__branch" onClick={() => openModal({ type: 'branch-create', startPoint: detail.hash, startLabel: detail.short })} disabled={!createBranchCap.enabled} title={createBranchCap.reason || '新建分支'}><GitBranch size={16} />新建分支</button>

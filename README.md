@@ -88,13 +88,22 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - **启动界面**：`--help` / `--version`、启动横幅（地址、数据目录、说明）与 `Ctrl+C` 停止提示；
 - **文档与测试**：新增 readonly DOM 流程、键盘导航断言、EXE 构建流水线与发布说明。
 
+## 提交签名与验证状态
+
+- **签名配置可用性**：“变更”页的提交面板只读检查当前仓库有效的 Git 配置（`gpg.format`、`user.signingkey`、`commit.gpgsign`），显示 GPG / SSH 签名是否可用；配置了密钥时出现“使用 GPG/SSH 签名提交”复选框，并默认跟随 `commit.gpgsign`。未配置密钥、`user.signingkey` 无效或格式不是 GPG / SSH 时，只显示配置指引，**不会禁用普通提交**；
+- **签名提交**：勾选后 `POST /api/commit` 携带 `sign: true`（取消勾选为 `false`，无法提供签名选项时不发送该字段，普通提交继续沿用仓库原有 Git 行为）；签名失败返回 `SIGNING_FAILED`，不创建提交、不清空提交标题 / 详情 / 签名选择，并给出可重试的友好提示；
+- **验证状态**：提交详情面板单独展示“未签名 / 签名有效 / 已签名 · 无法验证 / 已签名 · 签名无效”，同时显示 GPG / SSH 格式、签名者（可用时）与详细信息。验证结果只来自受控 Git 命令：`git cat-file commit <hash>`（签名存在性与格式）和 `git log -1 --no-walk --format=%G?…`（有效性），不直接读取 `.git` 文件、不依赖 GitHub API；
+- **不托管私钥、不改配置、不联网查密钥**：Gitrail 不保存、不上传、不回显私钥，只读取当前 Git 配置并交给本机 Git 使用现有 GPG 密钥环或 SSH 密钥；不会写入全局或仓库的 `git config`，不会执行 `gpg --recv-keys`、keyserver 查询或 GitHub 密钥查询。缺少公钥时显示“已签名 · 无法验证”，由用户自行导入公钥；
+- **配置建议**：SSH 签名使用 `git config --global gpg.format ssh`、`git config --global user.signingkey <私钥或公钥路径 / key:: 公钥>`，并把允许签名者写入 `git config --global gpg.ssh.allowedSignersFile <文件>`（用 `email key` 格式，才能显示“签名有效”）；GPG 签名使用 `user.signingkey`（或 `commit.gpgsign=true` + GPG 默认密钥）。以上配置均由用户自己在 Git 中完成，Gitrail 不会代写；
+- **限制**：仅支持 GPG（openpgp）与 SSH 提交签名，不支持 X.509 签名选项；SSH 签名必须设置 `user.signingkey`（有意忽略 `gpg.ssh.defaultKeyCommand`）；带口令的密钥依赖系统 ssh-agent / gpg-agent 与 pinentry；验证不做结果缓存，每次读取提交详情都会按当前本机配置重新校验。
+
 ## 产品地图
 
 | 页面 | 能做什么 |
 | --- | --- |
-| **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、跨全部引用的全历史搜索（提交标题 / 说明 / 作者 / 短哈希 / 文件路径 / 分支 / 标签）、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、逐行 diff、文件历史与逐行 Blame（从文件行进入）、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本 |
+| **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、跨全部引用的全历史搜索（提交标题 / 说明 / 作者 / 短哈希 / 文件路径 / 分支 / 标签）、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、提交签名验证状态（未签名 / 签名有效 / 已签名·无法验证 / 签名无效）、逐行 diff、文件历史与逐行 Blame（从文件行进入）、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本 |
 | **工作台** | 当前分支与同步状态、HEAD 摘要、最近航线缩略图；**Git 数据流** 把 工作区 → 暂存区 → 本地版本 → 远程仓库 的状态连成一条可点击的路径；最近提交、活跃分支与快捷动作 |
-| **变更** | 冲突 / 已暂存 / 未暂存分组，单文件与全部暂存/取消暂存，未跟踪文件，暂存前后 diff，按 hunk / 行选择暂存、取消暂存、丢弃，三方冲突工作台（逐块选择 ours / theirs / 两者都保留、残留标记提示），采用 ours / theirs 解决冲突，提交标题 + 详情 + amend，Ctrl+Enter 提交 |
+| **变更** | 冲突 / 已暂存 / 未暂存分组，单文件与全部暂存/取消暂存，未跟踪文件，暂存前后 diff，按 hunk / 行选择暂存、取消暂存、丢弃，三方冲突工作台（逐块选择 ours / theirs / 两者都保留、残留标记提示），采用 ours / theirs 解决冲突，提交标题 + 详情 + amend，签名配置可用性提示与签名提交选项，Ctrl+Enter 提交 |
 | **分支** | 本地 / 远程分支卡片，切换、合并到当前、变基当前到目标、重命名、安全或强制删除、从远程跟踪分支创建本地分支；领先 / 落后 / 已合并状态 |
 | **标签** | 附注与轻量标签卡片、版本说明、查看目标提交、从此标签新建分支、删除标签 |
 | **储藏** | 储藏当前更改（可包含未跟踪文件），查看逐行差异、应用、恢复并移除、删除；冲突会引导到变更页，储藏仍保留 |
@@ -120,7 +129,8 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 当前明确未提供：
 submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
-多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成。
+多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成；
+X.509 提交签名、SSH `gpg.ssh.defaultKeyCommand` 签名方式、GPG/SSH 私钥托管与签名密钥生成/导入。
 
 ## 一键回退的三种方式
 
@@ -146,6 +156,7 @@ submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force p
 - `/api/diff` 只读取当前变更列表中的文件，拒绝 `.git` 内部路径、符号链接与指向仓库外的实际路径；
 - 所有 Git 调用使用参数数组（`execFile`）或等价的 spawn 参数传递，不拼接 shell 字符串；
 - 所有 Git 调用都在命令级覆盖 `core.hooksPath`（指向不存在的位置）与 `core.fsmonitor=false`，并给提交详情 diff 加 `--no-ext-diff --no-textconv`：即使仓库本地配置了恶意 hooks、fsmonitor 或 textconv 命令，Gitrail 也不会执行；
+- 提交签名与验证同样只在受控 Git 命令中进行：配置读取使用 `git config --show-scope --get-regexp`，签名存在性使用 `git cat-file commit`，有效性使用 `git log -1 --no-walk --format=%G?…`；签名 / 验证命令在命令级用 `-c` 固定外部程序与信任锚，只采信 system / global / command 作用域的 `gpg.program`、`gpg.openpgp.program`、`gpg.x509.program`、`gpg.ssh.program`、`gpg.ssh.allowedSignersFile`，仓库本地（含 include）的 `gpg.*` 程序与 `gpg.ssh.defaultKeyCommand` 一律被覆盖为默认程序 / 禁用命令 / 不可读的 allowlist 路径，防止恶意仓库借签名或验证执行任意程序或伪造“已验证”；签名提交与普通提交一样不执行仓库 hooks / filters；`POST /api/commit` 的 `sign` 只接受布尔值（否则 400 `INVALID_SIGN_OPTION`），错误的签名配置返回 `SIGNING_NOT_CONFIGURED`，失败返回 `SIGNING_FAILED` 且不回显 git 原始 stderr、密钥材料或绝对路径；
 - 错误响应不返回内部堆栈；未预期异常统一为通用 500，Git 错误和 API 错误中的 URL 凭据、Authorization/Bearer 头与 GitHub 令牌会被脱敏后再返回；
 - 写入型操作按仓库串行排队，减少多个按钮并发导致的索引锁冲突；
 - 危险动作（丢弃改动、删除未跟踪文件、删除分支/标签/远程、中止冲突操作）都要求确认；
@@ -182,10 +193,11 @@ src/                    React 19 + TypeScript 前端
   pages/                时间线、工作台、变更、分支、标签、储藏、远程、GitHub 协作、引用日志、起始页
   components/           Graph / DiffView / 详情面板 / 命令面板 / 模态框 / 侧栏 / 顶栏 / 错误边界 / 只读横幅
   context/AppContext    仓库状态、主题、导航、提示、模态框等共享约定
-  lib/                  Git 图布局、unified diff 解析、日期/作者头像格式化、hooks
+  lib/                  Git 图布局、unified diff 解析、日期/作者头像格式化、hooks、签名状态文案（signing.ts）
   styles/               设计令牌与分模块原生 CSS（浅/深两套主题）
 server/                 Express 5 + 原生 ESM
-  git.mjs               全部 Git CLI 能力 + 可写性探针 + 错误翻译
+  git.mjs               全部 Git CLI 能力 + 可写性探针 + 错误翻译（commitChanges 支持 sign 选项）
+  signing.mjs           提交签名配置检测、签名受控命令参数、提交签名验证与状态分类
   github.mjs            GitHub 凭据发现、REST 适配、OAuth 设备码、Releases 与产物上传、PR 创建、推送/发布与错误映射
   github-url.mjs        GitHub 远程 URL 解析（HTTPS / SSH / SCP 形式）
   repos.mjs             初始化 / 克隆仓库
@@ -204,7 +216,8 @@ scripts/
   test-rebase.mjs       交互式变基专项后端测试（Todo / 预览 / 冲突继续跳过中止 / 备份恢复）
   test-github.mjs       GitHub 适配层测试（模拟 REST 响应，不触网）
   test-security.mjs     W1 安全边界：令牌/流式上传/hooks/fsmonitor/OAuth 并发/state 并发/bridge/脱敏/Vite 代理
-  ui-dom-*.mjs          以 happy-dom 驱动真实构建产物的界面交互测试
+  test-w2-signing.mjs   提交签名专项后端测试：配置可用性/签名/验证状态/本地配置隔离/HTTP 鉴权
+  ui-dom-*.mjs          以 happy-dom 驱动真实构建产物的界面交互测试（ui-dom-signing.mjs 自起隔离服务）
   git-worker.ps1        可选：Node 无法创建子进程的受限宿主使用的 Git 文件桥 worker
 assets/                 浏览器/Windows 图标源文件
 build-exe/              EXE 构建中间产物
@@ -224,7 +237,8 @@ dist/                   已构建前端（npm start 直接读取）
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
 - 全历史搜索与文件追溯：`GET /api/search`（`q`、`scope=all|current`、`limit`、`skip`，返回提交、分支、标签、作者、路径命中与分页信息）、`GET /api/file-history`（`file`、`rev` 或 `all=1`、`follow`、`limit`、`skip`；默认跟随重命名）、`GET /api/blame`（`file`、`rev`，逐行返回提交、作者、时间与内容）；
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
- - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|skip|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`；
+ - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|skip|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`；`POST /api/commit` 可选布尔字段 `sign`（`true` 显式 `-S`，`false` 显式 `--no-gpg-sign`，省略则沿用仓库 Git 配置）；
+ - 提交签名与验证：`GET /api/signing/config?path=…` 返回 `{ signing: { format, available, keySource, defaultSign, reason } }`（只读 Git 配置）；`GET /api/signing/verify?path=…&rev=…` 返回 `{ signature: { hash, signed, status, code, format, signer, keyId, fingerprint, trust, reason } }`，`status` 为 `none | valid | invalid | unverified`；`GET /api/commit` 的返回额外内嵌 `signature`（校验失败时为 `null`，不影响提交详情读取）；
  - 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）。
 
@@ -233,11 +247,13 @@ dist/                   已构建前端（npm start 直接读取）
 ## 验证
 
 ```bash
-npm test                    # 后端总回归：197 Git + 406 GitHub + 90 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置
+npm test                    # 后端总回归：197 Git + 406 GitHub + 90 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置 + 206 签名
 npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
+npm run test:signing        # 仅提交签名后端专项（临时仓库 + 隔离 global config，不触网、不改本机配置）
+npm run test:ui:signing     # 提交签名 happy-dom 界面回归（自起隔离端口 / 数据目录与服务，需要 ssh-keygen 与已构建 dist）
 # 先启动当前源码构建的服务，然后：
-UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 11 条 happy-dom 界面流程，共 530 项
+UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 12 条 happy-dom 界面流程（最后一条 ui-dom-signing 自起隔离服务）
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项
 ```
 
