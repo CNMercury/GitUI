@@ -435,8 +435,6 @@ try {
     eq(await stateDirExists(repo), false, 'state cleaned after skipping a squash member');
   }
 
-  console.log('REBASE BACKEND CHECKS PASSED: ' + checks);
-
   console.log('8 · legacy backup without metadata fails closed');
   {
     const { repo } = await linearRepo('legacy-backup');
@@ -448,6 +446,7 @@ try {
     eq(listed.backups[0].canRestore, false, 'legacy backup cannot be restored without verification metadata');
     ok(listed.backups[0].blockers.some((blocker) => blocker.code === 'REBASE_BACKUP_METADATA_MISSING'), 'legacy backup explains its missing metadata');
   }
+  console.log('REBASE BACKEND CHECKS PASSED: ' + checks);
   console.log('Sandbox preserved at ' + SANDBOX);
 } catch (error) {
   console.error('REBASE TEST ERROR', error.stack || error);

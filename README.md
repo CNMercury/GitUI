@@ -233,7 +233,7 @@ dist/                   已构建前端（npm start 直接读取）
 ## 验证
 
 ```bash
-npm test                    # 后端总回归：215 Git + 406 GitHub + 90 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 190 交互式变基 + 134 异步/能力 + 31 设置
+npm test                    # 后端总回归：215 Git + 406 GitHub + 90 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 194 交互式变基 + 134 异步/能力 + 31 设置
 npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
 # 先启动当前源码构建的服务，然后：
