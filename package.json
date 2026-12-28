@@ -26,6 +26,8 @@
     "test:ui:landing": "node scripts/ui-dom-landing.mjs",
     "test:ui:readonly": "node scripts/ui-dom-readonly.mjs",
     "test:ui:github": "node scripts/ui-dom-github.mjs",
+    "test:github:issues": "node scripts/test-github-issues.mjs",
+    "test:ui:issues": "node scripts/ui-dom-issues.mjs",
     "test:patch-ops": "node scripts/test-patch-ops.mjs",
     "test:ui:w3": "node scripts/ui-dom-w3.mjs",
     "test:ui:w6": "node scripts/ui-dom-w6.mjs",

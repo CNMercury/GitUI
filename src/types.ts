@@ -390,6 +390,64 @@ export interface GitHubIssue {
   createdAt: string | null;
   updatedAt: string | null;
 }
+export interface GitHubIssueLabel { name: string; color: string | null; description: string | null; }
+export interface GitHubIssueAssignee { login: string; avatarUrl: string | null; htmlUrl: string | null; }
+export interface GitHubIssueDetail {
+  number: number;
+  title: string;
+  body: string;
+  htmlUrl: string;
+  author: string;
+  authorAvatarUrl: string | null;
+  authorHtmlUrl: string | null;
+  labels: GitHubIssueLabel[];
+  assignees: GitHubIssueAssignee[];
+  comments: number;
+  state: 'open' | 'closed';
+  stateReason: string | null;
+  locked: boolean;
+  createdAt: string | null;
+  updatedAt: string | null;
+  closedAt: string | null;
+  closedBy: string | null;
+}
+export interface GitHubIssueComment {
+  id: number;
+  body: string;
+  author: string;
+  authorAvatarUrl: string | null;
+  authorHtmlUrl: string | null;
+  htmlUrl: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+  authorAssociation: string | null;
+}
+export type GitHubIssueListState = 'open' | 'closed' | 'all';
+export interface GitHubIssueListResponse {
+  issues: GitHubIssue[];
+  state: GitHubIssueListState;
+  page: number;
+  perPage: number;
+  hasMore: boolean;
+  rateLimit: GitHubRateLimit | null;
+}
+export interface GitHubIssueDetailResponse { issue: GitHubIssueDetail; rateLimit: GitHubRateLimit | null; }
+export interface GitHubIssueCommentsResponse {
+  comments: GitHubIssueComment[];
+  page: number;
+  perPage: number;
+  hasMore: boolean;
+  rateLimit: GitHubRateLimit | null;
+}
+export interface GitHubIssueOptionsResponse {
+  labels: GitHubIssueLabel[];
+  assignees: GitHubIssueAssignee[];
+  rateLimit: GitHubRateLimit | null;
+}
+export interface GitHubIssueCreateInput { title: string; body: string; labels?: string[]; assignees?: string[]; }
+export interface GitHubIssueUpdateInput { title?: string; body?: string; state?: 'open' | 'closed'; labels?: string[]; assignees?: string[]; }
+export interface GitHubIssueMutationResponse { ok: true; issue: GitHubIssueDetail; rateLimit: GitHubRateLimit | null; }
+export interface GitHubIssueCommentResponse { ok: true; comment: GitHubIssueComment; rateLimit: GitHubRateLimit | null; }
 
 export interface GitHubRateLimit { remaining: number; limit: number; resetAt: string | null; }
 export interface GitHubOverviewError { message: string; code: string; status: number | null; }

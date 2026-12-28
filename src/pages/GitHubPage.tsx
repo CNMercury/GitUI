@@ -7,12 +7,13 @@ import {
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type {
-  GitHubAuthState, GitHubIssue, GitHubOAuthInfo, GitHubOAuthStartResponse, GitHubOverview,
+  GitHubAuthState, GitHubOAuthInfo, GitHubOAuthStartResponse, GitHubOverview,
   GitHubPublishResponse, GitHubPullRequest, GitHubRelease, GitHubRemote, GitHubRemoteBranch, GitHubRepository, PageId, RepoInfo,
 } from '../types';
 import { absoluteTime, cn, formatBytes, relativeTime, timeOnly } from '../lib/format';
 import { Avatar } from '../components/Avatar';
 import { ModalShell } from '../components/Modal';
+import { IssueBoard } from '../components/GitHubIssues';
 import { PageHeader } from '../components/PageHeader';
 
 function formatCount(value: number): string {
@@ -157,43 +158,6 @@ function PullRequestList({ pullRequests, repository }: { pullRequests: GitHubPul
                 </div>
               </div>
               <time className="github-row__time" dateTime={pr.updatedAt || undefined} title={'更新于 ' + absoluteTime(pr.updatedAt)}>{relativeTime(pr.updatedAt)}</time>
-            </article>
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
-
-function IssueList({ issues, repository }: { issues: GitHubIssue[]; repository: GitHubRepository }) {
-  return (
-    <section className="paper-panel github-list-card" aria-labelledby="github-issues-heading">
-      <header className="panel-head github-list-head">
-        <div><span className="section-label">ISSUES</span><h2 id="github-issues-heading">议题 <span className="github-count">{issues.length}</span></h2></div>
-        <span className="github-list-head__hint">开放中</span>
-      </header>
-      {issues.length === 0 ? (
-        <div className="github-list-empty">
-          <span className="github-list-empty__icon"><CircleDot size={21} aria-hidden="true" /></span>
-          <strong>目前没有开放的 Issue</strong>
-          <span>这里会显示仓库里等待处理的议题与讨论。</span>
-          <ExternalAnchor className="text-link" href={repository.htmlUrl + '/issues'}><ExternalLink size={13} />在 GitHub 查看全部</ExternalAnchor>
-        </div>
-      ) : (
-        <div className="github-rows">
-          {issues.map((issue) => (
-            <article className="github-row github-row--issue" key={issue.number}>
-              <span className="github-row__icon"><CircleDot size={17} aria-hidden="true" /></span>
-              <div className="github-row__copy">
-                <div className="github-row__title-line"><ExternalAnchor className="github-row__title" href={issue.htmlUrl}>{issue.title}</ExternalAnchor></div>
-                <div className="github-row__meta">
-                  <code>#{issue.number}</code>
-                  <span>{issue.author}</span>
-                  {issue.labels.slice(0, 2).map((label, index) => <span className="github-label" key={label + '-' + index}>{label}</span>)}
-                  <span className="github-row__comments"><MessageSquare size={11} aria-hidden="true" />{issue.comments}</span>
-                </div>
-              </div>
-              <time className="github-row__time" dateTime={issue.updatedAt || undefined} title={'更新于 ' + absoluteTime(issue.updatedAt)}>{relativeTime(issue.updatedAt)}</time>
             </article>
           ))}
         </div>
@@ -1165,7 +1129,15 @@ export function GitHubPage() {
               />
               <div className="github-grid">
                 <PullRequestList pullRequests={data.pullRequests} repository={data.repository} />
-                <IssueList issues={data.issues} repository={data.repository} />
+                <IssueBoard
+                  repoPath={repo.path}
+                  fallbackIssues={data.issues}
+                  repository={data.repository}
+                  authenticated={data.auth.authenticated}
+                  refreshToken={tick}
+                  onChanged={reload}
+                  onConnect={() => setAuthOpen(true)}
+                />
               </div>
               <footer className="github-footnote">
                 <span><ShieldCheck size={14} aria-hidden="true" />数据经 GitHub REST API 实时读取</span>

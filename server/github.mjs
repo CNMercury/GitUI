@@ -4,6 +4,11 @@ import { promisify } from 'node:util';
 import { APP_VERSION } from './version.mjs';
 import { GitrailError, listRemotes, getRepoInfo, addRemote, pushBranchToRemote } from './git.mjs';
 import { parseGitHubRemoteUrl } from './github-url.mjs';
+import {
+  parseIssueNumber, parseIssuePagination, parseIssueListState,
+  normalizeNewIssueInput, normalizeIssueUpdateInput, validateIssueCommentBody,
+  toIssueDetail, toIssueComment, toIssueLabel, toIssueAssignee, mapIssueValidation,
+} from './github-issues.mjs';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_API_BASE = 'https://api.github.com';
@@ -152,9 +157,13 @@ function createApiError(status, payload, context = {}) {
       ? '当前 GitHub 凭据缺少执行此操作所需的权限。创建 Pull Request 需要 Pull requests 写入权限；读取私有仓库需要仓库读取权限。'
       : '当前 GitHub 凭据无权执行此操作，请确认你拥有该仓库的访问权限。');
   } else if (status === 404) {
-    code = 'GITHUB_REPO_NOT_FOUND';
+    code = context.notFoundCode || 'GITHUB_REPO_NOT_FOUND';
     outStatus = 404;
     message = context.notFoundMessage || '找不到请求的 GitHub 资源，可能是私有内容，或当前凭据无权访问。';
+  } else if (status === 410) {
+    code = context.goneCode || 'GITHUB_GONE';
+    outStatus = 410;
+    message = context.goneMessage || '请求的 GitHub 资源已被删除或转移，请刷新后重试。';
   } else if (status === 422) {
     code = 'GITHUB_VALIDATION';
     outStatus = 422;
@@ -437,6 +446,8 @@ export function createGitHubService(options = {}) {
       throw new GitrailError('无法连接 GitHub API，请检查网络后重试。', { status: 502, code: 'GITHUB_UNREACHABLE' });
     }
     const rateLimit = rateFromHeaders(response.headers);
+    const linkHeader = headerValue(response.headers, 'link');
+    const hasNext = linkHeader === null ? null : /rel="next"/i.test(linkHeader);
     let payload = null;
     try {
       const text = await response.text();
@@ -452,12 +463,15 @@ export function createGitHubService(options = {}) {
       throw createApiError(response.status, payload, {
         rateLimit,
         notFoundMessage: requestOptions.notFoundMessage,
+        notFoundCode: requestOptions.notFoundCode,
+        goneMessage: requestOptions.goneMessage,
+        goneCode: requestOptions.goneCode,
         mapValidationMessage: requestOptions.mapValidationMessage,
         forbiddenMessage: requestOptions.forbiddenMessage,
       });
     }
     if (payload === null) throw new GitrailError('GitHub 返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
-    return { data: payload, rateLimit };
+    return { data: payload, rateLimit, hasNext };
   }
 
   async function candidateToken() {
@@ -1054,9 +1068,196 @@ export function createGitHubService(options = {}) {
     return { asset: parsed, releaseId: id, rateLimit: mergeRateLimit(context.rateLimit, rateLimit) };
   }
 
+  const ISSUE_WRITE_FORBIDDEN = '当前 GitHub 凭据没有写入 Issue 的权限。需要目标仓库的 Issues 读写权限（fine-grained）或 repo 范围（classic）；仓库已归档、关闭 Issue 功能或内容被锁定时也会拒绝修改。';
+  const ISSUE_REMOTE_REQUIRED = '这个仓库还没有关联 GitHub 远程仓库。请先在“远程”页添加一个 GitHub 地址。';
+
+  async function issueRemote(repo) {
+    const remote = await detectGitHubRemote(repo);
+    if (!remote) throw new GitrailError(ISSUE_REMOTE_REQUIRED, { code: 'GITHUB_REMOTE_NOT_FOUND' });
+    return remote;
+  }
+
+  function issueNotFoundMessage(remote, number) {
+    return '找不到 Issue #' + number + '（' + remote.fullName + '），它可能已被删除、转移到其他仓库，或当前凭据没有访问权限。';
+  }
+
+  function issueReadContext(remote, number) {
+    return {
+      notFoundMessage: issueNotFoundMessage(remote, number),
+      notFoundCode: 'GITHUB_ISSUE_NOT_FOUND',
+      goneMessage: 'Issue #' + number + ' 已被删除或转移到其他仓库，请刷新 Issue 列表后重试。',
+      goneCode: 'GITHUB_ISSUE_GONE',
+      forbiddenMessage: '当前 GitHub 凭据没有读取这个 Issue 的权限。',
+    };
+  }
+
+  async function requireIssueAuth(action) {
+    const context = await resolveAuth();
+    if (!context.token || !context.auth.authenticated) {
+      throw new GitrailError(context.auth.invalid
+        ? 'GitHub 凭据无效或已过期，请重新连接后再' + action + '。'
+        : '连接 GitHub 账号后才能' + action + '。', { status: 401, code: 'GITHUB_AUTH_REQUIRED' });
+    }
+    return context;
+  }
+
+  async function listIssues(repo, input = {}) {
+    const remote = await issueRemote(repo);
+    const state = parseIssueListState(input.state);
+    const { page, perPage } = parseIssuePagination({ page: input.page, perPage: input.perPage }, { perPage: 10 });
+    const context = await resolveAuth();
+    const result = await apiRequest(context.token, repoApiPath(remote) + '/issues?state=' + state + '&sort=updated&direction=desc&per_page=' + perPage + '&page=' + page, {
+      notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
+      forbiddenMessage: '当前 GitHub 凭据没有读取这个仓库 Issue 列表的权限。',
+    });
+    if (!Array.isArray(result.data)) throw new GitrailError('GitHub 返回了无法识别的 Issue 列表数据，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    const rawCount = result.data.length;
+    const issues = result.data
+      .filter((item) => item && !item.pull_request)
+      .map((item) => toIssue(item, remote))
+      .filter(Boolean);
+    const hasMore = typeof result.hasNext === 'boolean' ? result.hasNext : rawCount >= perPage;
+    return { issues, state, page, perPage, hasMore, rateLimit: mergeRateLimit(context.rateLimit, result.rateLimit) };
+  }
+
+  async function getIssue(repo, numberInput) {
+    const number = parseIssueNumber(numberInput);
+    const remote = await issueRemote(repo);
+    const context = await resolveAuth();
+    const result = await apiRequest(context.token, repoApiPath(remote) + '/issues/' + number, issueReadContext(remote, number));
+    if (result.data?.pull_request) throw new GitrailError('#' + number + ' 是一个 Pull Request，不是 Issue。这里只管理 Issue。', { status: 400, code: 'GITHUB_NOT_AN_ISSUE' });
+    const issue = toIssueDetail(result.data, remote);
+    if (!issue) throw new GitrailError('GitHub 返回了无法识别的 Issue 数据，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { issue, rateLimit: mergeRateLimit(context.rateLimit, result.rateLimit) };
+  }
+
+  async function listIssueComments(repo, numberInput, input = {}) {
+    const number = parseIssueNumber(numberInput);
+    const remote = await issueRemote(repo);
+    const { page, perPage } = parseIssuePagination({ page: input.page, perPage: input.perPage }, { perPage: 20 });
+    const context = await resolveAuth();
+    const result = await apiRequest(context.token, repoApiPath(remote) + '/issues/' + number + '/comments?per_page=' + perPage + '&page=' + page, issueReadContext(remote, number));
+    if (!Array.isArray(result.data)) throw new GitrailError('GitHub 返回了无法识别的评论列表数据，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    const rawCount = result.data.length;
+    const comments = result.data.map((item) => toIssueComment(item, remote, number)).filter(Boolean);
+    const hasMore = typeof result.hasNext === 'boolean' ? result.hasNext : rawCount >= perPage;
+    return { comments, page, perPage, hasMore, rateLimit: mergeRateLimit(context.rateLimit, result.rateLimit) };
+  }
+
+  async function listIssueOptions(repo) {
+    const remote = await issueRemote(repo);
+    const context = await resolveAuth();
+    let rateLimit = context.rateLimit;
+    const labels = [];
+    const assignees = [];
+    const seenLabels = new Set();
+    const seenAssignees = new Set();
+    let labelsDone = false;
+    let assigneesDone = false;
+    const maxPages = 10;
+    for (let page = 1; page <= maxPages && (!labelsDone || !assigneesDone); page += 1) {
+      const requests = [];
+      if (!labelsDone) {
+        requests.push(apiRequest(context.token, repoApiPath(remote) + '/labels?per_page=100&page=' + page, {
+          notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
+          forbiddenMessage: '当前 GitHub 凭据没有读取这个仓库标签列表的权限。',
+        }).then((result) => ({ kind: 'labels', result })));
+      }
+      if (!assigneesDone) {
+        requests.push(apiRequest(context.token, repoApiPath(remote) + '/assignees?per_page=100&page=' + page, {
+          notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
+          forbiddenMessage: '当前 GitHub 凭据没有读取这个仓库可指派成员列表的权限。',
+        }).then((result) => ({ kind: 'assignees', result })));
+      }
+      const settled = await Promise.allSettled(requests);
+      for (const entry of settled) {
+        if (entry.status === 'rejected') throw entry.reason;
+        const { kind, result } = entry.value;
+        rateLimit = mergeRateLimit(rateLimit, result.rateLimit);
+        if (!Array.isArray(result.data)) throw new GitrailError('GitHub 返回了无法识别的 Issue 选项数据，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+        if (kind === 'labels') {
+          for (const item of result.data) {
+            const label = toIssueLabel(item);
+            const key = label ? label.name.toLowerCase() : '';
+            if (label && !seenLabels.has(key)) { seenLabels.add(key); labels.push(label); }
+          }
+          const hasMore = typeof result.hasNext === 'boolean' ? result.hasNext : result.data.length >= 100;
+          if (!hasMore) labelsDone = true;
+        } else {
+          for (const item of result.data) {
+            const assignee = toIssueAssignee(item);
+            const key = assignee ? assignee.login.toLowerCase() : '';
+            if (assignee && !seenAssignees.has(key)) { seenAssignees.add(key); assignees.push(assignee); }
+          }
+          const hasMore = typeof result.hasNext === 'boolean' ? result.hasNext : result.data.length >= 100;
+          if (!hasMore) assigneesDone = true;
+        }
+      }
+    }
+    return { labels, assignees, rateLimit };
+  }
+
+  async function createIssue(repo, input = {}) {
+    const remote = await issueRemote(repo);
+    const payload = normalizeNewIssueInput(input);
+    const context = await requireIssueAuth('创建 Issue');
+    const result = await apiRequest(context.token, repoApiPath(remote) + '/issues', {
+      method: 'POST',
+      body: payload,
+      mapValidationMessage: mapIssueValidation,
+      forbiddenMessage: ISSUE_WRITE_FORBIDDEN,
+      notFoundMessage: '找不到 GitHub 仓库 ' + remote.fullName + '，或当前凭据没有访问权限。',
+    });
+    const issue = toIssueDetail(result.data, remote);
+    if (!issue) throw new GitrailError('GitHub 返回了无法识别的 Issue 数据，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { issue, rateLimit: mergeRateLimit(context.rateLimit, result.rateLimit) };
+  }
+
+  async function updateIssue(repo, numberInput, input = {}) {
+    const number = parseIssueNumber(numberInput);
+    const remote = await issueRemote(repo);
+    const payload = normalizeIssueUpdateInput(input);
+    const context = await requireIssueAuth('修改 Issue');
+    const result = await apiRequest(context.token, repoApiPath(remote) + '/issues/' + number, {
+      method: 'PATCH',
+      body: payload,
+      mapValidationMessage: mapIssueValidation,
+      forbiddenMessage: ISSUE_WRITE_FORBIDDEN,
+      notFoundMessage: issueNotFoundMessage(remote, number),
+      notFoundCode: 'GITHUB_ISSUE_NOT_FOUND',
+      goneMessage: 'Issue #' + number + ' 已被删除或转移到其他仓库，请刷新 Issue 列表后重试。',
+      goneCode: 'GITHUB_ISSUE_GONE',
+    });
+    if (result.data?.pull_request) throw new GitrailError('#' + number + ' 是一个 Pull Request，不是 Issue。这里只管理 Issue。', { status: 400, code: 'GITHUB_NOT_AN_ISSUE' });
+    const issue = toIssueDetail(result.data, remote);
+    if (!issue) throw new GitrailError('GitHub 返回了无法识别的 Issue 数据，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { issue, rateLimit: mergeRateLimit(context.rateLimit, result.rateLimit) };
+  }
+
+  async function createIssueComment(repo, numberInput, input = {}) {
+    const number = parseIssueNumber(numberInput);
+    const remote = await issueRemote(repo);
+    const body = validateIssueCommentBody(input?.body);
+    const context = await requireIssueAuth('发表评论');
+    const result = await apiRequest(context.token, repoApiPath(remote) + '/issues/' + number + '/comments', {
+      method: 'POST',
+      body: { body },
+      mapValidationMessage: mapIssueValidation,
+      forbiddenMessage: ISSUE_WRITE_FORBIDDEN,
+      notFoundMessage: issueNotFoundMessage(remote, number),
+      notFoundCode: 'GITHUB_ISSUE_NOT_FOUND',
+      goneMessage: 'Issue #' + number + ' 已被删除或转移到其他仓库，请刷新 Issue 列表后重试。',
+      goneCode: 'GITHUB_ISSUE_GONE',
+    });
+    const comment = toIssueComment(result.data, remote, number);
+    if (!comment) throw new GitrailError('GitHub 返回了无法识别的评论数据，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { comment, rateLimit: mergeRateLimit(context.rateLimit, result.rateLimit) };
+  }
+
   return {
     overview, connect, disconnect, createPullRequest, listRemoteBranches, pushCurrentBranch, publishRepository,
     createRelease, uploadReleaseAsset,
+    listIssues, getIssue, listIssueComments, listIssueOptions, createIssue, updateIssue, createIssueComment,
     oauthInfo, configureOAuth, startDeviceAuthorization, pollDeviceAuthorization, cancelDeviceAuthorization,
   };
 }
