@@ -31,6 +31,7 @@ import {
 
 } from './git.mjs';
 import { registerPatchRoutes } from './patch-ops.mjs';
+import { registerBisectRoutes } from './bisect.mjs';
 import { registerRecoveryRoutes, restoreRollback } from './recovery.mjs';
 import { registerWorktreeRoutes } from './worktrees.mjs';
 import { registerSubmoduleRoutes } from './submodules.mjs';
@@ -218,6 +219,7 @@ async function mutate(req, handler) {
 }
 
 registerPatchRoutes(app, { wrap, mutate, rootOf });
+registerBisectRoutes(app, { wrap, mutate, rootOf });
 
 app.get('/api/tasks', wrap(async (req, res) => {
   let repo = null;

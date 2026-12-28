@@ -23,7 +23,9 @@ export type ModalSpec =
   | { type: 'blame'; file: string; rev?: string; revLabel?: string }
   | { type: 'rebase'; base?: string; startHash?: string }
   | { type: 'rebase-complete'; completion: RebaseCompletion }
-  | { type: 'force-push' };
+  | { type: 'force-push' }
+| { type: 'bisect' };
+
 
 
 export interface AppContextValue {

@@ -109,7 +109,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 | 页面 | 能做什么 |
 | --- | --- |
-| **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、跨全部引用的全历史搜索（提交标题 / 说明 / 作者 / 短哈希 / 文件路径 / 分支 / 标签）、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、逐行 diff、文件历史与逐行 Blame（从文件行进入）、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本 |
+| **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、跨全部引用的全历史搜索（提交标题 / 说明 / 作者 / 短哈希 / 文件路径 / 分支 / 标签）、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、逐行 diff、文件历史与逐行 Blame（从文件行进入）、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本；**二分查找向导**从明确的 good / bad 提交开始，逐步标记当前待测版本，显示剩余候选与预计步数，完成后展示首个坏提交、完整日志入口并可恢复原分支 |
 | **工作台** | 当前分支与同步状态、HEAD 摘要、最近航线缩略图；**Git 数据流** 把 工作区 → 暂存区 → 本地版本 → 远程仓库 的状态连成一条可点击的路径；最近提交、活跃分支与快捷动作 |
 | **变更** | 冲突 / 已暂存 / 未暂存分组，单文件与全部暂存/取消暂存，未跟踪文件，暂存前后 diff，按 hunk / 行选择暂存、取消暂存、丢弃，三方冲突工作台（逐块选择 ours / theirs / 两者都保留、残留标记提示），采用 ours / theirs 解决冲突，提交标题 + 详情 + amend，Ctrl+Enter 提交 |
 | **分支** | 本地 / 远程分支卡片，切换、合并到当前、变基当前到目标、重命名、安全或强制删除、从远程跟踪分支创建本地分支；领先 / 落后 / 已合并状态 |
@@ -139,12 +139,14 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 - **提交级操作**：拣选（合并提交取第一父主线）、还原（生成反向提交）、分离 HEAD 检出；
 - **工作树管理**：侧栏“工作树”页展示 `git worktree list` 的路径、分支、HEAD、锁定原因与工作区更改统计；可在新工作树中新建分支（从 HEAD 或已有本地分支起步）或检出未占用的已有本地分支；创建 / 移除 / prune 都不切换当前窗口的仓库，只有确认“打开工作树”才会切换。主工作区与当前窗口工作树不可移除；脏工作树与锁定工作树需要强制确认（锁定需双重 `--force`）；目录缺失的记录只能通过 prune 清理且保留分支；失效且锁定的记录需先在终端执行 `git worktree unlock`；
+- **二分查找（bisect）向导**：从时间线“二分查找”或顶部操作横幅进入；开始前保存原 HEAD / 分支并要求工作区干净，good / bad 必须从提交列表明确选择且 good 必须是 bad 的祖先；进行中的二分（包括在终端外部启动的）可继续或结束并恢复原分支；每一步只能标记当前 HEAD 对应的明确版本（good / bad / skip），标记前保持工作区干净以避免切换候选时覆盖更改；标记失败、冲突或重置被脏工作区阻塞时完整保留 `BISECT_*` 与 Gitrail 状态文件；完成后显示首个坏提交、可能范围与完整 `git bisect log`，取消、关闭向导或自动刷新不会丢失进度；尚未支持自定义 bisect 术语与按路径二分限制下的剩余估计（仍可继续标记与重置）；
+
 - **导入演示数据**：Aster Notes 演示仓库包含真实分支、合并、标签、远程、储藏与未提交改动。
 
 ### 尚未支持的 Git 能力（路线图）
 
 当前明确未提供：
-Git hooks 管理、bisect UI；
+Git hooks 管理；
 
 多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成。
 
@@ -217,6 +219,8 @@ src/                    React 19 + TypeScript 前端
 server/                 Express 5 + 原生 ESM
   git.mjs               全部 Git CLI 能力 + 可写性探针 + 错误翻译
   submodules.mjs        子模块状态/偏差/本地修改检查与显式 init/update/sync/remove（参数数组、无 shell）
+  bisect.mjs            二分查找向导的独立 Git 服务模块：状态读取 / 显式版本校验 / 完成结果持久化 / 安全重置
+
   github.mjs            GitHub 凭据发现、REST 适配、OAuth 设备码、Releases 与产物上传、PR 创建、推送/发布与错误映射
   lfs.mjs               Git LFS 检测、只读状态、参数数组 fetch、安全指针检出与自定义传输代理拦截
   github-url.mjs        GitHub 远程 URL 解析（HTTPS / SSH / SCP 形式）
@@ -286,6 +290,7 @@ npm test                    # 后端总回归：197 Git + 418 GitHub + 130 安�
 npm run test:lfs            # Git LFS 专项：缺失依赖、状态/缺失对象、fetch 进度/取消/超时、安全检出、安全边界与 HTTP API
 
 
+
 npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
 npm run test:github:pr      # W2 G1 PR 审阅后端：mock 服务单测 + 路由 session-token 回归
@@ -305,6 +310,7 @@ UI_TEST_BASE=http://127.0.0.1:4481 npm run test:ui:github:checks  # W2 G4 happy-
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 12 条 happy-dom 界面流程（含 Git LFS 流程）
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:lfs    # Git LFS 页面专项回归
 
+
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项
 ```
 
@@ -314,7 +320,7 @@ UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 
 
 **注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含本分支的安全与工作流修复，尚未重打包。
 
-`test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
+`test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；`ui-dom-bisect.mjs` 例外：未设置 `UI_TEST_BASE` 时会用随机空闲端口自起隔离服务并在结束时关闭。GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 
 ### 在受限宿主中运行（可选）
 

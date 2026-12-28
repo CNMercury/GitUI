@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowRight, GitCommitHorizontal, Play, X } from 'lucide-
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import { capabilityOf } from '../lib/capabilities';
+import { BisectBanner } from './BisectBanner';
 
 const COMPLETE_LABEL: Record<string, string> = { merge: '合并已提交', rebase: '变基已完成', 'cherry-pick': '拣选已完成', revert: '还原已完成' };
 const REBASE_ACTION_LABEL: Record<string, string> = { pick: 'pick · 保留', reword: 'reword · 改词', squash: 'squash · 压缩', fixup: 'fixup · 并入', drop: 'drop · 删除' };
@@ -16,6 +17,7 @@ export function OperationBanner() {
   const skipCap = capabilityOf(repo, 'skipOperation');
   const abortCap = capabilityOf(repo, 'abortOperation');
   const createBranchCap = capabilityOf(repo, 'createBranch');
+  if (state?.type === 'bisect') return <BisectBanner />;
   if (!state) {
     if (repo.detached && repo.head) {
       return (
