@@ -66,6 +66,7 @@ export interface RepoCapabilities {
   fetch: Capability;
   pull: Capability;
   push: Capability;
+  forcePush: Capability;
   createBranch: Capability;
   merge: Capability;
   rebase: Capability;
@@ -298,6 +299,30 @@ export interface TagInfo {
 
 export interface RemoteGitHubInfo { owner: string; repo: string; fullName: string; webUrl: string; }
 export interface RemoteInfo { name: string; fetchUrl: string; pushUrl: string; github: RemoteGitHubInfo | null; }
+
+export interface ForcePushCommit {
+  hash: string;
+  short: string;
+  subject: string;
+  author: string;
+  date: string;
+}
+
+export interface ForcePushPreview {
+  branch: string;
+  remoteName: string;
+  upstream: string;
+  upstreamRef: string;
+  trackingRef: string;
+  lease: { ref: string; oid: string; short: string; trackingRef: string };
+  leaseFlag: string;
+  local: { hash: string; short: string; subject: string };
+  remote: { hash: string; short: string; subject: string; author: string; date: string };
+  ahead: number;
+  behind: number;
+  needsForce: boolean;
+  discarded: { total: number; truncated: boolean; commits: ForcePushCommit[] };
+}
 
 export type GitHubAuthSource = 'session' | 'oauth' | 'environment' | 'gh';
 export interface GitHubAuthState {

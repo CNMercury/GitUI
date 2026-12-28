@@ -1790,6 +1790,24 @@ export function createGitHubService(options = {}) {
     } catch { return null; }
   }
 
+  /**
+   * Resolve the temporary Git credential for an HTTPS github.com remote only.
+   * Non-GitHub remotes and SSH remotes return null without touching the API.
+   */
+  async function gitTokenForRepo(repo, remoteName) {
+    try {
+      const remotes = await listRemotes(repo);
+      const target = remotes.find((item) => item.name === remoteName);
+      if (!target?.github) return null;
+      let url;
+      try { url = new URL(target.pushUrl || target.fetchUrl); } catch { return null; }
+      if (url.protocol !== 'https:') return null;
+      const host = url.hostname.toLowerCase();
+      if (host !== 'github.com' && host !== 'www.github.com') return null;
+      return await tokenForGit();
+    } catch { return null; }
+  }
+
   async function pushWithFallback(repo, remoteName, token) {
     try {
       return await pushBranchImpl(repo, { remoteName, token: token || null });
@@ -2169,6 +2187,7 @@ export function createGitHubService(options = {}) {
 
   return {
     overview, connect, disconnect, createPullRequest, listRemoteBranches, pushCurrentBranch, publishRepository,
+    gitTokenForRepo,
     createRelease, uploadReleaseAsset,
     getPullRequestBundle, listPullRequestFiles, listPullRequestCommits, listPullRequestReviews, listPullRequestComments,
     listPullRequestThreads, createReview, createPullRequestComment, createReviewComment, replyReviewComment, setReviewThreadResolved,

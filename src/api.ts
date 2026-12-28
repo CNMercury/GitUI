@@ -14,7 +14,8 @@ import type {
   GitHubIssueOptionsResponse, GitHubIssueCreateInput, GitHubIssueUpdateInput, GitHubIssueMutationResponse,
   GitHubIssueCommentResponse,
 
-  SearchResponse, FileHistoryResponse, BlameResponse,
+  SearchResponse, FileHistoryResponse, BlameResponse, ForcePushPreview,
+
   RebaseRange, RebasePreview, RebaseTodoItem, RebaseStartResponse, RebaseRecoverResponse, RebaseCompletion,
   WorktreesResponse, CreateWorktreeInput, CreateWorktreeResponse, RemoveWorktreeResponse, PruneWorktreesResponse,
   SubmodulesOverview, SubmoduleActionResult,
@@ -206,9 +207,14 @@ export const gitApi = {
   deleteTag: (path: string, name: string) => post<ActionResponse>('/tags/delete', { path, name }),
   addRemote: (path: string, name: string, url: string) => post<ActionResponse>('/remotes/add', { path, name, url }),
   removeRemote: (path: string, name: string) => post<ActionResponse>('/remotes/remove', { path, name }),
-  startSync: (path: string, action: 'fetch' | 'pull' | 'push', remoteName?: string) => post<TaskStartedResponse>('/sync', { path, action, ...(remoteName ? { remoteName } : {}) }),
+  startSync: (path: string, action: 'fetch' | 'pull' | 'push' | 'force-push', remoteName?: string, options: { expectedOid?: string; confirm?: boolean } = {}) => post<TaskStartedResponse>('/sync', {
+    path, action, ...(remoteName ? { remoteName } : {}),
+    ...(action === 'force-push' ? { expectedOid: options.expectedOid, confirm: options.confirm === true } : {}),
+  }),
+  forcePushPreview: (path: string) => get<ForcePushPreview>('/sync/force-preview', { path }),
   lfsStatus: (path: string) => get<LfsStatus>('/lfs/status', { path }),
   startLfs: (path: string, action: LfsAction, remoteName?: string) => post<TaskStartedResponse>('/lfs/' + action, { path, ...(remoteName ? { remoteName } : {}) }),
+
   githubOverview: (path: string) => get<GitHubOverview>('/github/overview', { path }),
   connectGitHub: (token: string) => post<GitHubConnectResponse>('/github/session', { token }),
   disconnectGitHub: () => post<GitHubDisconnectResponse>('/github/disconnect', {}),

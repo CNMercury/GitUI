@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowUp, CircleAlert, Cloud, GitBranch, Github, LoaderCircle, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, CircleAlert, Cloud, GitBranch, Github, LoaderCircle, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type { BranchesResponse, RemoteInfo } from '../types';
@@ -40,7 +40,7 @@ function AddRemoteModal({ onClose }: { onClose: () => void }) {
 }
 
 export function RemotesPage() {
-  const { repo, version, refresh, toast, confirm, runSync, syncing, navigate } = useApp();
+  const { repo, version, refresh, toast, confirm, runSync, syncing, navigate, openModal } = useApp();
   const [data, setData] = useState<RemoteData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -65,6 +65,7 @@ export function RemotesPage() {
   const remoteBranches = data?.branches.remote ?? [];
   const writeCap = capabilityOf(repo, 'write');
   const fetchCap = capabilityOf(repo, 'fetch');
+  const forcePushCap = capabilityOf(repo, 'forcePush');
   const remotePushCap = combined(
     writeCap,
     when(!repo.detached, '当前处于分离 HEAD 状态，请先切换分支后再推送。'),
@@ -76,7 +77,7 @@ export function RemotesPage() {
       <PageHeader
         eyebrow="REMOTES / 远程同步"
         title="远程仓库"
-        description="让本地历史与世界同步。拉取只采用安全快进，不会悄悄制造意外的合并提交。"
+        description="让本地历史与世界同步。拉取只采用安全快进；安全强推只针对当前已配置上游，并需先确认 lease 与将被覆盖的远端提交。"
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
           <button type="button" className="btn btn--primary btn--small" onClick={() => setAddOpen(true)} disabled={!writeCap.enabled} title={writeCap.reason || '添加远程仓库'}><Plus size={15} />添加远程</button>
@@ -121,13 +122,14 @@ export function RemotesPage() {
           <section className="paper-panel tracking-card" aria-labelledby="tracking-heading">
             <header className="panel-head"><div><span className="section-label">UPSTREAM TRACKING</span><h2 id="tracking-heading">本地分支的上游</h2></div><span className="panel-head__hint">同步前先了解领先与落后</span></header>
             {branches.length === 0 ? <div className="panel-empty">完成第一次提交后，这里会显示分支和上游的关系。</div> : (
-              <div className="tracking-table-wrap"><table className="tracking-table"><thead><tr><th>本地分支</th><th>上游分支</th><th>状态</th><th>最新提交</th></tr></thead><tbody>
+              <div className="tracking-table-wrap"><table className="tracking-table"><thead><tr><th>本地分支</th><th>上游分支</th><th>状态</th><th>最新提交</th><th>操作</th></tr></thead><tbody>
                 {branches.map((branch) => (
                   <tr key={branch.name}>
                     <td><span className="tracking-branch"><GitBranch size={14} />{branch.name}{branch.current ? <em>当前</em> : null}</span></td>
                     <td>{branch.upstream ? <code>{branch.upstream}</code> : <span className="muted">未关联</span>}</td>
                     <td><span className="tracking-state">{branch.upstreamGone ? <span className="tracking-pill tracking-pill--danger">上游不存在</span> : branch.ahead > 0 ? <span className="tracking-pill tracking-pill--ahead"><ArrowUp size={11} />领先 {branch.ahead}</span> : null}{branch.behind > 0 ? <span className="tracking-pill tracking-pill--behind"><ArrowDown size={11} />落后 {branch.behind}</span> : null}{!branch.upstreamGone && branch.ahead === 0 && branch.behind === 0 && branch.upstream ? <span className="tracking-pill tracking-pill--ok">已同步</span> : null}</span></td>
                     <td><span className="tracking-subject" title={branch.subject}>{branch.subject}</span></td>
+                    <td>{branch.current ? <button type="button" className="btn btn--ghost btn--small force-push-trigger" onClick={() => openModal({ type: 'force-push' })} disabled={syncing !== null || !forcePushCap.enabled} title={syncing !== null ? '同步任务进行中' : forcePushCap.reason || '用 --force-with-lease 覆盖当前分支已配置的上游'}><ShieldAlert size={13} aria-hidden="true" />安全强推…</button> : <span className="muted">—</span>}</td>
                   </tr>
                 ))}
               </tbody></table></div>

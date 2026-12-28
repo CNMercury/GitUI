@@ -64,7 +64,8 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 ## 1.3.0 GitHub 推送与版本发布
 
-- **推送当前分支**：GitHub 页显示当前分支到 GitHub 上游的同步状态（领先 / 落后 / 已同步）与未提交文件数；领先或尚未关联上游时可一键推送，首次推送自动设置上游。落后时阻止推送并引导先获取、拉取；不会强推。
+- **推送当前分支**：GitHub 页显示当前分支到 GitHub 上游的同步状态（领先 / 落后 / 已同步）与未提交文件数；领先或尚未关联上游时可一键推送，首次推送自动设置上游。落后时普通推送会阻止并引导先获取、拉取；改写历史后可使用下方的安全强推。
+- **安全强推（force-with-lease）**：仅对当前分支已配置的同名上游提供。确认窗口会展示将被覆盖的远端提交、远程跟踪引用与显式 lease（`--force-with-lease=<ref>:<expected-oid>`），勾选确认后才可执行；无上游或本地已包含全部远端提交时禁用。推送复用现有异步同步任务（可取消），GitHub HTTPS 远程继续只通过子进程临时环境传递令牌；若远端在确认后又有新提交，Git 会拒绝推送且不会自动重试。Gitrail 绝不使用裸 `--force`。
 - **发布当前项目**：没有 GitHub 远程的仓库，连接账号后可在空状态打开“发布到 GitHub”弹窗，填写仓库名、简介与可见性（默认私有），一次性创建 GitHub 仓库、添加远程并推送当前分支。首次发布只推送当前分支；若创建成功但推送失败，会保留新远程并说明如何重试。
 - **查看版本发布**：GitHub 页展示最近 10 个 GitHub Release 的版本名称、标签、作者、发布时间、附件数与草稿 / 预发布标记；无发布时提供创建入口，所有条目均可直达 GitHub。
 - **推送凭据**：HTTPS 推送优先使用当前连接的 GitHub 账号令牌（令牌只通过子进程环境临时传递，不写入 Git 配置或磁盘）；若令牌无写入权限会回退到本机 Git 凭据。未连接账号时直接使用 `gh auth login` / 本机 Git 凭据完成推送；SSH 远程继续使用 SSH 密钥。
@@ -106,10 +107,11 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | **标签** | 附注与轻量标签卡片、版本说明、查看目标提交、从此标签新建分支、删除标签 |
 | **储藏** | 储藏当前更改（可包含未跟踪文件），查看逐行差异、应用、恢复并移除、删除；冲突会引导到变更页，储藏仍保留 |
 | **工作树** | 列出同一仓库的主工作区与关联工作树（路径、分支、HEAD、锁定与工作区脏状态）；新建工作树时可选已有本地分支或新建分支（可选起点），切换窗口前给出明确提示；安全移除（脏 / 锁定需显式强制确认）与清理失效记录（prune）；拒绝移除主工作区或当前窗口工作树，支持含空格与中文的路径 |
-| **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
+| **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、安全强推（`--force-with-lease`，仅当前已配置同名上游）、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
 | **Git LFS** | 检测本机 `git-lfs`；查看跟踪规则、已跟踪文件与缺失对象；安全获取缺失对象或“拉取并检出”（只替换未修改的 LFS 指针文件）；缺失依赖给出明确提示且不会自动安装；获取任务支持进度、取消与超时 |
 | **子模块** | 展示 `.gitmodules` 与 gitlink（160000）状态、检出提交偏差与本地修改；显式初始化、更新、同步地址与移除；默认不递归，失败保留现场可重试；不会把 gitlink 当普通文件读取 |
 | **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request；打开开放 Pull Request 的详情，读取描述、文件 diff、提交、审查结论、会话评论与行内讨论，支持发表评论、提交审查（评论/批准/请求修改）、行内评论、回复以及解决/重开讨论；分页查看 Issue 详情与评论，并在登录后新建/编辑 Issue、维护标签与指派人、发表评论、关闭或重开 Issue（匿名可读公开仓库，写操作需要当前 GitHub 凭据） |
+
 
 | **引用日志** | HEAD 的提交、切换、重置等移动记录；可把任意旧状态设为当前版本（同样有备份与撤销） |
 | **命令面板** | `Ctrl + K` 打开，搜索页面、操作、提交（标题 / 说明 / 作者 / 短哈希 / 路径）、分支与标签（走全历史搜索，不受已加载的 80/100 条提交限制），方向键选择、Enter 执行、Esc 关闭；加载中、无结果与失败三种状态清晰可辨 |
@@ -132,7 +134,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 ### 尚未支持的 Git 能力（路线图）
 
 当前明确未提供：
-Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
+Git hooks 管理、bisect UI；
 
 多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成。
 
@@ -166,7 +168,8 @@ Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
 - 写入型操作按仓库串行排队，减少多个按钮并发导致的索引锁冲突；
 - 危险动作（丢弃改动、删除未跟踪文件、删除分支/标签/远程、中止冲突操作）都要求确认；
 - 工作树写操作（create / remove / prune）同样要求会话令牌并按仓库排队：只接受绝对路径（可含空格与中文、可 `~` 展开），拒绝已存在、位于现有仓库/工作树内部或含控制字符的路径；主工作区与当前窗口工作树始终拒绝移除；脏 / 锁定状态需要显式强制确认，缺失目录只能 prune；错误信息不回显绝对路径、令牌或堆栈；
-- 拉取固定 `--ff-only`，不会在背后制造合并提交；推送在落后于远程时被禁用；不提供强推，GitHub 页拒绝非快进更新；
+- 拉取固定 `--ff-only`，不会在背后制造合并提交；普通推送在落后于远程时被禁用，GitHub 页普通推送拒绝非快进更新；安全强推只针对当前分支已配置的同名上游，必须由用户勾选确认后以显式 `--force-with-lease=<ref>:<expected-oid>` 执行（lease 来自最近一次获取的远程跟踪引用，若未获取则要求先获取），展示将被覆盖的远端提交与完整 lease，无上游或无需强推时禁用，失败不自动重试，且绝不使用裸 `--force`；
+
 - “发布到 GitHub”只在用户打开弹窗并确认后创建仓库，默认私有；创建成功但推送失败时会保留已添加的远程，便于修复凭据后重试；
 - 回退 `hard` 前自动把未提交更改（包括未跟踪文件）存入一条新储藏；发生冲突会留下可恢复现场；
  - 交互式变基前创建 `refs/gitrail/rebase-backups/…` 备份；只允许干净工作区与线性历史，冲突时可继续 / 跳过 / 中止，中止会恢复原 HEAD；恢复变基前状态前会校验当前 HEAD 并拒绝覆盖未提交的改动；
@@ -245,10 +248,12 @@ dist/                   已构建前端（npm start 直接读取）
 均为同源 `/api` JSON 接口，错误统一返回 `{ error, code, detail }`。`GET /api/bootstrap` 额外返回本次进程的 `sessionToken`；若 `state.json` 损坏，原文件会备份为 `state.json.corrupt-*` 隔离，并返回 `stateNotice` 提示（不会静默清空）。所有非 GET/HEAD/OPTIONS 的 `/api` 请求都需要带 `X-Gitrail-Token` 请求头（未带或错误返回 403 `SESSION_TOKEN_INVALID`）。
 
 - 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；`GET /api/repo` 同时返回 `capabilities`（统一的按钮可用性模型：每个动作是否可用及不可用原因）；
-- 异步任务：`POST /api/sync` 与 `POST /api/repos/clone` 返回 `202 { taskId, task }`；`GET /api/tasks/:id` 查询结果，`POST /api/tasks/:id/cancel` 取消并等待子进程树结束；拉取的网络 fetch 阶段可取消，已进入本地 fast-forward 的临界阶段会完成并如实记为 succeeded；克隆先写入同目录的私有 `.gitrail-clone-*` 暂存目录，成功才发布到目标路径；`GET /api/tasks?path=…` 列出最近任务。任务状态为 `running | succeeded | failed | cancelled`；同步失败/取消后新出现的 Git 锁与临时对象只记录为待检查候选，不自动删除（不能证明属于本任务）；
+- 异步任务：`POST /api/sync`（支持 `action=fetch|pull|push|force-push`，其中 `force-push` 必须同时携带 `confirm=true` 与 `expectedOid`）与 `POST /api/repos/clone` 返回 `202 { taskId, task }`；`GET /api/tasks/:id` 查询结果，`POST /api/tasks/:id/cancel` 取消并等待子进程树结束；拉取的网络 fetch 阶段可取消，已进入本地 fast-forward 的临界阶段会完成并如实记为 succeeded；克隆先写入同目录的私有 `.gitrail-clone-*` 暂存目录，成功才发布到目标路径；`GET /api/tasks?path=…` 列出最近任务。任务状态为 `running | succeeded | failed | cancelled`；同步失败/取消后新出现的 Git 锁与临时对象只记录为待检查候选，不自动删除（不能证明属于本任务）；
 - Git LFS：`GET /api/lfs/status?path=…` 返回 `available`/`version`、跟踪规则、已跟踪文件、缺失对象、远程名称、截断信息与告警（缺失依赖返回 200 且 `available:false`）；`POST /api/lfs/fetch` 与 `POST /api/lfs/pull`（`{ path, remoteName? }`）经会话令牌校验和远程/输入校验后返回 `202 { taskId, task }`，共用 `/api/tasks/:id` 查询进度与取消；`pull` 的安全检出结果包含 `checkedOut/skipped/unresolved`。
+
 - 自动刷新：`GET /api/events?path=…` 是 SSE 流，文件监听经 250ms 尾沿防抖、1200ms 最大等待后推送 `repo-changed` 事件；运行期监听错误会发送 `watch-error` 并带退避重启，恢复后补发一次刷新；前端再以 300ms 防抖合并刷新；
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
+- 安全强推预览：`GET /api/sync/force-preview?path=…` 返回当前分支已配置同名上游的显式 lease（ref / oid / `--force-with-lease=…`）、远端与本地提交，以及将被覆盖的远端提交列表；无上游、上游不存在或分支不一致时返回明确错误；
 - 全历史搜索与文件追溯：`GET /api/search`（`q`、`scope=all|current`、`limit`、`skip`，返回提交、分支、标签、作者、路径命中与分页信息）、`GET /api/file-history`（`file`、`rev` 或 `all=1`、`follow`、`limit`、`skip`；默认跟随重命名）、`GET /api/blame`（`file`、`rev`，逐行返回提交、作者、时间与内容）；
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
  - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|skip|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`；
@@ -275,6 +280,8 @@ npm run test:worktrees      # 工作树后端专项（路径校验 / 脏与锁�
 npm run test:ui:worktrees   # 工作树 happy-dom 回归（自托管临时服务与临时仓库，不依赖 4173）
 npm run test:submodule      # A2 子模块后端专项（临时仓库/临时服务，不触网）
 npm run test:ui:submodule   # A2 子模块 happy-dom 回归（自动启动临时服务，不触碰 4173）
+node scripts/test-force-lease.mjs  # 安全强推后端专项（也已包含在 npm test）
+node scripts/ui-dom-force-lease.mjs  # 安全强推 happy-dom 回归（自行启动独立端口/数据目录并停止）
 
 # 先启动当前源码构建的服务，然后：
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 12 条 happy-dom 界面流程（含 Git LFS 流程）

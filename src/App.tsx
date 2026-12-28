@@ -217,13 +217,13 @@ export default function App() {
       void gitApi.bootstrap().then((info) => setBootstrapInfo((previous) => previous ? { ...previous, recents: info.recents, demoPresent: info.demoPresent } : info)).catch(() => {});
     } catch (caught) { toast(caught instanceof Error ? caught.message : '切换仓库失败', 'error'); }
   }, [toast]);
-  const runSync = useCallback(async (action: 'fetch' | 'pull' | 'push', remoteName?: string) => {
+  const runSync = useCallback(async (action: 'fetch' | 'pull' | 'push' | 'force-push', remoteName?: string, options?: { expectedOid?: string; confirm?: boolean }) => {
     const currentPath = repo?.path;
     if (!currentPath || syncBusyRef.current) return;
     syncBusyRef.current = true;
     setSyncing(action);
     try {
-      const started = await gitApi.startSync(currentPath, action, remoteName);
+      const started = await gitApi.startSync(currentPath, action, remoteName, options);
       setSyncTask(started.task);
       const finished = await pollTask(started.taskId, started.task, (next) => setSyncTask(next));
       const stillCurrent = repoPathRef.current === currentPath;
@@ -231,9 +231,9 @@ export default function App() {
       // and don't surface a toast that appears to belong to the new repo.
       if (stillCurrent) {
         if (finished.status === 'succeeded') {
-          toast(action === 'fetch' ? (remoteName ? remoteName + ' 的远程引用已更新' : '远程引用已更新') : action === 'pull' ? '已拉取远程更新' : (remoteName ? '当前分支已推送到 ' + remoteName : '当前分支已推送到远程'), 'success');
+          toast(action === 'fetch' ? (remoteName ? remoteName + ' 的远程引用已更新' : '远程引用已更新') : action === 'pull' ? '已拉取远程更新' : action === 'force-push' ? (remoteName ? '已安全强推当前分支到 ' + remoteName : '当前分支已安全强推到远程') : (remoteName ? '当前分支已推送到 ' + remoteName : '当前分支已推送到远程'), 'success');
         } else if (finished.status === 'cancelled') {
-          toast('已取消' + (action === 'fetch' ? '获取' : action === 'pull' ? '拉取' : '推送') + '。', 'info');
+          toast('已取消' + (action === 'fetch' ? '获取' : action === 'pull' ? '拉取' : action === 'push' ? '推送' : '强推') + '。', 'info');
         } else {
           toast(taskFailureMessage(finished), 'error');
         }
