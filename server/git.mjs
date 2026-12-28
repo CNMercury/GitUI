@@ -2065,8 +2065,19 @@ export async function resolveConflict(repo, file, side) {
   return { file: rel, side, deleted: removed, output };
 }
 
+// A signed commit can fail before Git writes the commit object (missing key,
+// bad passphrase, verifier program unavailable). Those failures get a stable
+// code and a friendly message without echoing raw paths or key material.
+function isSigningFailureOutput(text) {
+  const raw = String(text || '');
+  if (/Please tell me who you are|unable to auto-detect email|Author identity unknown|empty ident name/i.test(raw)) return false;
+  return /(failed to sign|signing failed|cannot spawn|Couldn't load public key|could not load public key|failed to write commit object|unable to sign|No secret key|gpg failed|ssh-keygen|agent socket|no signing key|signing key|signingkey|defaultKeyCommand|gpg\.ssh\.|failed to run gpg|gpg: cannot|error: gpg)/i.test(raw);
+}
+
 export async function commitChanges(repo, options = {}) {
   const amend = Boolean(options.amend);
+  const sign = options.sign;
+  if (sign !== undefined && typeof sign !== 'boolean') throw new GitrailError('签名选项无效。', { code: 'INVALID_SIGN_OPTION' });
   const message = typeof options.message === 'string' ? options.message.trim() : '';
   if (!amend && !message) throw new GitrailError('请填写提交标题。', { code: 'EMPTY_MESSAGE' });
   if (message.length > 8000) throw new GitrailError('提交信息过长。', { code: 'MESSAGE_TOO_LONG' });
@@ -2075,12 +2086,29 @@ export async function commitChanges(repo, options = {}) {
   const staged = status.files.filter((f) => f.staged).length;
   if (!amend && staged === 0) throw new GitrailError('暂存区为空，请先暂存要提交的更改。', { code: 'NOTHING_STAGED' });
   if (amend && staged === 0 && !message) throw new GitrailError('没有可修补的更改，请填写新的提交信息。', { code: 'NOTHING_TO_AMEND' });
-  const args = ['commit'];
+  // Imported lazily so signing.mjs can depend on this module without a static
+  // import cycle. The guard arguments override repository-local gpg programs,
+  // gpg.ssh.defaultKeyCommand and allowedSignersFile at command scope for every
+  // commit (including plain commits that might inherit commit.gpgsign=true).
+  const signing = await import('./signing.mjs');
+  const { config: signingConfig, guardArgs } = await signing.getSigningContext(repo);
+  if (sign === true && !signingConfig.available) {
+    throw new GitrailError('尚未配置可用的提交签名密钥，无法创建签名提交。请先配置 user.signingkey 与 gpg.format（Gitrail 不会修改你的 Git 配置），或取消签名后普通提交。', { status: 400, code: 'SIGNING_NOT_CONFIGURED' });
+  }
+  const args = [...guardArgs, 'commit'];
   if (amend) args.push('--amend');
+  if (sign === true) args.push('-S');
+  else if (sign === false) args.push('--no-gpg-sign');
   if (message) args.push('-m', message);
   else args.push('--no-edit');
   const r = await runGit(repo, args, { allowFail: true, timeout: 120000 });
-  if (!r.ok) throw gitErrorFromResult(r);
+  if (!r.ok) {
+    const rawOutput = [r.stdout, r.stderr].filter(Boolean).join('\n');
+    if (sign !== false && isSigningFailureOutput(rawOutput)) {
+      throw new GitrailError('提交签名失败，未创建提交。请检查本机的 GPG/SSH 签名密钥与配置后重试。', { status: 400, code: 'SIGNING_FAILED', detail: null });
+    }
+    throw gitErrorFromResult(r);
+  }
   const head = await gitOrThrow(repo, ['rev-parse', 'HEAD']);
   const sub = await runGit(repo, ['log', '-1', '--format=%s', 'HEAD']);
   const hash = head.stdout.trim();

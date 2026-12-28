@@ -24,6 +24,7 @@ import type {
   SubmodulesOverview, SubmoduleActionResult,
   LfsStatus, LfsAction,
   RebaseBackupListResponse,
+  SigningConfigResponse, VerifyCommitResponse,
 
 
 } from './types';
@@ -193,7 +194,9 @@ export const gitApi = {
   unstage: (path: string, files: string[] = []) => post<ActionResponse>('/unstage', { path, files }),
   discard: (path: string, file: string) => post<ActionResponse>('/discard', { path, file }),
   resolveConflict: (path: string, file: string, side: 'ours' | 'theirs') => post<ActionResponse>('/conflict/resolve', { path, file, side }),
-  commitChanges: (path: string, message: string, amend = false) => post<ActionResponse>('/commit', { path, message, amend }),
+  commitChanges: (path: string, message: string, amend = false, sign?: boolean) => post<ActionResponse>('/commit', { path, message, amend, ...(typeof sign === 'boolean' ? { sign } : {}) }),
+  signingConfig: (path: string) => get<SigningConfigResponse>('/signing/config', { path }),
+  verifyCommit: (path: string, rev: string) => get<VerifyCommitResponse>('/signing/verify', { path, rev }),
   rollback: (path: string, target: string, mode: 'soft' | 'mixed' | 'hard') => post<ActionResponse & RollbackReceipt>('/rollback', { path, target, mode }),
   undoRollback: (path: string, payload: { backupRef: string; expectedHead: string; previousBranch?: string | null; mode: string; indexTree?: string | null; autoStash?: boolean; autoStashRef?: string | null }) => post<ActionResponse & { head: string; short: string; restoredAutoStash?: boolean }>('/rollback/undo', { path, ...payload }),
   createBranch: (path: string, name: string, startPoint: string, checkout: boolean) => post<ActionResponse>('/branches/create', { path, name, startPoint, checkout }),

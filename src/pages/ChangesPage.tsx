@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   CheckCircle2, CircleAlert, FileText, GitBranch, GitCommitHorizontal, Layers, LoaderCircle,
-  Minus, Plus, RefreshCw, ShieldCheck, TriangleAlert, X,
+  Minus, Plus, RefreshCw, ShieldAlert, ShieldCheck, TriangleAlert, X,
 } from 'lucide-react';
 import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
-import type { DiffResponse, StatusFile, StatusResponse } from '../types';
+import type { DiffResponse, SigningConfig, StatusFile, StatusResponse } from '../types';
 import { basename, cn, dirname, fileStatusCode, fileStatusLabel } from '../lib/format';
 import { parsePatch } from '../lib/diff';
 import { applyPatchSelection, getConflictWorkbench, type ConflictKind, type HunkLineSelection, type PatchAction, type PatchScope } from '../lib/patchOps';
 import { capabilityOf } from '../lib/capabilities';
+import { describeSigningConfig } from '../lib/signing';
 
 import { Avatar } from '../components/Avatar';
 import { ConflictWorkbench } from '../components/ConflictWorkbench';
@@ -76,6 +77,26 @@ export function ChangesPage() {
   const [amend, setAmend] = useState(false);
   const [commitBusy, setCommitBusy] = useState(false);
   const [commitError, setCommitError] = useState<string | null>(null);
+  const [signing, setSigning] = useState<SigningConfig | null>(null);
+  const [signingError, setSigningError] = useState<string | null>(null);
+  const [signChecked, setSignChecked] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    gitApi.signingConfig(repo.path).then((result) => {
+      if (!alive) return;
+      setSigning(result.signing);
+      setSigningError(null);
+    }).catch((caught) => {
+      if (!alive) return;
+      setSigning(null);
+      setSigningError(caught instanceof Error ? caught.message : '读取签名配置失败');
+    });
+    return () => { alive = false; };
+  }, [repo.path, version, tick]);
+  const signingAvailable = Boolean(signing?.available);
+  const signingDefault = signing?.available ? signing.defaultSign : false;
+  useEffect(() => { setSignChecked(signingDefault); }, [repo.path, signingAvailable, signingDefault]);
+  const signingView = signing ? describeSigningConfig(signing) : null;
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -351,11 +372,16 @@ export function ChangesPage() {
     if (!title.trim() && !amend) { setCommitError('请填写提交标题。'); return; }
     setCommitBusy(true);
     const message = title.trim() + (description.trim() ? '\n\n' + description.trim() : '');
+    // Only send an explicit signing choice when Gitrail can offer one; otherwise
+    // omit the field so ordinary commits keep following the repository's own Git
+    // configuration, exactly like before signing support existed.
+    const sign = signing?.available ? signChecked : undefined;
     try {
-      const result = await gitApi.commitChanges(repo.path, message, amend);
+      const result = await gitApi.commitChanges(repo.path, message, amend, sign);
       const short = typeof result.short === 'string' ? result.short : '';
-      toast('已创建提交 ' + short + ' · 写入 ' + branchLabel, 'success');
+      toast('已创建' + (sign === true ? '签名' : '') + '提交 ' + short + ' · 写入 ' + branchLabel, 'success');
       setTitle(''); setDescription(''); setAmend(false);
+      if (signing?.available) setSignChecked(signing.defaultSign);
       await refresh();
       navigate('timeline');
     } catch (caught) { setCommitError(caught instanceof Error ? caught.message : '提交失败'); }
@@ -482,6 +508,22 @@ export function ChangesPage() {
               <div className="field"><label htmlFor="commit-title">提交标题 <span>必填</span></label><input id="commit-title" value={title} onChange={(event) => { setTitle(event.target.value); setCommitError(null); }} placeholder={amend ? '留空则沿用上一次提交信息' : '简要描述这次改动'} maxLength={120} disabled={commitBusy} autoComplete="off" /></div>
               <div className="field"><label htmlFor="commit-description">详细描述 <span>可选</span></label><textarea id="commit-description" rows={4} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="为什么做这次改动？补充背景、取舍或后续计划…" disabled={commitBusy} /></div>
               <label className="checkbox-row commit-amend"><input type="checkbox" checked={amend} onChange={(event) => setAmend(event.target.checked)} disabled={commitBusy} /><span><strong>修补上一次提交（amend）</strong><small>会改写最近一次提交并产生新的哈希，请谨慎使用。</small></span></label>
+              {signing && signing.available && signingView ? (
+                <label className="checkbox-row commit-amend commit-signing__option" htmlFor="commit-sign" title={signingView.title}>
+                  <input id="commit-sign" type="checkbox" checked={signChecked} onChange={(event) => setSignChecked(event.target.checked)} disabled={commitBusy} aria-describedby="commit-signing-hint" />
+                  <span><strong>{signingView.toggleLabel}</strong><small id="commit-signing-hint">{signingView.detail}</small></span>
+                </label>
+              ) : signing && signingView ? (
+                <div className="commit-signing commit-signing--note" role="note" data-signing-state="unavailable">
+                  <ShieldAlert size={16} aria-hidden="true" />
+                  <div><strong>{signingView.title}</strong><small>{signingView.detail}</small></div>
+                </div>
+              ) : signingError ? (
+                <div className="commit-signing commit-signing--note" role="note" data-signing-state="error">
+                  <ShieldAlert size={16} aria-hidden="true" />
+                  <div><strong>无法读取签名配置</strong><small>{signingError} 普通提交不受影响。</small></div>
+                </div>
+              ) : null}
               {commitError ? <div className="form-error form-error--inline" role="alert"><CircleAlert size={16} /><div className="form-error__copy"><strong>{commitError}</strong></div></div> : null}
               <button type="submit" className="btn btn--primary commit-submit" disabled={commitBusy || !canCommit} title={commitReason || '创建一次新的提交'}><GitCommitHorizontal size={17} />{commitBusy ? '正在提交…' : '提交到 ' + branchLabel}<span className="commit-shortcut">Ctrl ↵</span></button>
             </form>

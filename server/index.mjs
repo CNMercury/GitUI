@@ -11,6 +11,7 @@ import { TaskManager, cancelledError, snapshotGitArtifacts, findNewGitArtifacts 
 import { createRepoWatcher } from './watcher.mjs';
 import { getGitIdentity, saveGitIdentity } from './settings.mjs';
 import { pickDirectory } from './directory-picker.mjs';
+import { getSigningConfig, verifyCommitSignature, inspectCommitSignature } from './signing.mjs';
 
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from './github.mjs';
 import { registerGitHubIssueRoutes } from './github-issues.mjs';
@@ -364,7 +365,11 @@ app.get('/api/blame', wrap(async (req, res) => {
 
 app.get('/api/commit', wrap(async (req, res) => {
   const root = await rootOf(req);
-  res.json(await getCommitDetail(root, String(req.query.hash || '')));
+  const detail = await getCommitDetail(root, String(req.query.hash || ''));
+  // Verification is an enhancement: a verifier failure must not hide commit details.
+  let signature = null;
+  try { signature = await inspectCommitSignature(root, detail.hash); } catch { signature = null; }
+  res.json({ ...detail, signature });
 }));
 
 app.get('/api/status', wrap(async (req, res) => {
@@ -430,8 +435,25 @@ app.post('/api/conflict/resolve', wrap(async (req, res) => {
 }));
 
 app.post('/api/commit', wrap(async (req, res) => {
-  const result = await mutate(req, (root) => commitChanges(root, { message: req.body?.message, amend: Boolean(req.body?.amend) }));
+  const sign = req.body?.sign;
+  if (sign !== undefined && typeof sign !== 'boolean') throw new GitrailError('签名选项无效。', { code: 'INVALID_SIGN_OPTION' });
+  const result = await mutate(req, (root) => commitChanges(root, { message: req.body?.message, amend: Boolean(req.body?.amend), sign }));
   res.json({ ok: true, ...result });
+}));
+
+// Signing availability (read-only Git config inspection) and commit signature
+// verification. Both endpoints only read through controlled Git commands; they
+// never modify Git configuration and never host or fetch private keys.
+app.get('/api/signing/config', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  res.json({ signing: await getSigningConfig(root) });
+}));
+
+app.get('/api/signing/verify', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const rev = req.query.rev;
+  if (typeof rev !== 'string' || !rev.trim()) throw new GitrailError('缺少提交引用。', { status: 400, code: 'INVALID_REVISION' });
+  res.json({ signature: await verifyCommitSignature(root, rev) });
 }));
 
 app.post('/api/rollback', wrap(async (req, res) => {
