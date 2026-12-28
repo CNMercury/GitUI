@@ -15,6 +15,7 @@ import './styles/palette.css';
 import './styles/landing.css';
 import './styles/github.css';
 import './styles/recovery.css';
+import './styles/worktrees.css';
 import './styles/settings.css';
 
 import App from './App';

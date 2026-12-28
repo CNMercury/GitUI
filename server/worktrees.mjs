@@ -33,6 +33,8 @@ function wtError(message, code, status = 400, detail = null) {
 /** Redact absolute paths (Windows, UNC and POSIX) from Git output before returning it. */
 export function redactWorktreeDetail(value) {
   let text = String(value ?? '');
+  // Quoted absolute paths may legitimately contain spaces, so remove them first.
+  text = text.replace(/(['"])((?:[A-Za-z]:[\\/]|\\\\|\/)[^'"]*)\1/g, '$1<路径>$1');
   text = text.replace(/[A-Za-z]:[\\/][^\s'"`<>|]*/g, '<路径>');
   text = text.replace(/\\\\[^\s'"`<>|]+/g, '<路径>');
   text = text.replace(/(^|[\s'"`(=:,])\/(?:[^\s'"`<>|]+\/)*[^\s'"`<>|]+/g, '$1<路径>');

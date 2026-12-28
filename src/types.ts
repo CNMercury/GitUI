@@ -1,4 +1,4 @@
-export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'recovery' | 'remotes' | 'github' | 'reflog';
+export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'recovery' | 'worktrees' | 'remotes' | 'github' | 'reflog';
 
 export interface OperationState {
   type: 'rebase' | 'merge' | 'cherry-pick' | 'revert' | 'bisect' | string;
@@ -587,4 +587,79 @@ export interface RebaseCompletion {
   oldShort: string;
   previousBranch: string | null;
 }
+
+export interface WorktreeStatusCounts {
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicted: number;
+  changed: number;
+}
+
+export interface WorktreeInfo {
+  path: string;
+  name: string;
+  head: string | null;
+  short: string | null;
+  branch: string | null;
+  detached: boolean;
+  bare: boolean;
+  isMain: boolean;
+  isCurrent: boolean;
+  locked: boolean;
+  lockReason: string | null;
+  prunable: boolean;
+  prunableReason: string | null;
+  exists: boolean;
+  /** null when the working tree state cannot be read (missing directory, bare, status failure). */
+  dirty: boolean | null;
+  counts: WorktreeStatusCounts | null;
+  statusError: boolean;
+}
+
+export interface WorktreesResponse {
+  worktrees: WorktreeInfo[];
+  prunableCount: number;
+  mainPath: string | null;
+  currentPath: string;
+}
+
+export interface CreateWorktreeInput {
+  /** Absolute destination path; rejected when it already exists or lies inside an existing worktree. */
+  target: string;
+  mode: 'new' | 'existing';
+  branch: string;
+  /** For mode 'new': 'HEAD' or an existing local branch name. */
+  startPoint?: string;
+}
+
+export interface CreateWorktreeResponse {
+  ok: true;
+  worktree: WorktreeInfo | null;
+  branch: string;
+  mode: 'new' | 'existing';
+  currentPath: string;
+}
+
+export interface RemovedWorktreeSummary {
+  path: string;
+  name: string;
+  branch: string | null;
+  head: string | null;
+  short: string | null;
+  wasDirty: boolean | null;
+  wasLocked: boolean;
+}
+
+export interface RemoveWorktreeResponse { ok: true; removed: RemovedWorktreeSummary; }
+
+export interface PrunedWorktreeSummary {
+  path: string;
+  name: string;
+  branch: string | null;
+  head: string | null;
+  short: string | null;
+}
+
+export interface PruneWorktreesResponse { ok: true; pruned: PrunedWorktreeSummary[]; remaining: number; }
 

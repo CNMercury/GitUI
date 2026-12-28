@@ -31,6 +31,8 @@
     "test:ui:w6": "node scripts/ui-dom-w6.mjs",
     "test:ui:rebase": "node scripts/ui-dom-rebase.mjs",
     "test:w7": "node scripts/test-w7-settings.mjs",
+    "test:worktrees": "node scripts/test-worktrees.mjs",
+    "test:ui:worktrees": "node scripts/ui-dom-worktrees.mjs",
     "test:ui:a11y": "node scripts/ui-browser-a11y.mjs",
     "test:ui:all": "node scripts/ui-dom-flow.mjs && node scripts/ui-dom-mutate.mjs && node scripts/ui-dom-conflict.mjs && node scripts/ui-dom-landing.mjs && node scripts/ui-dom-long-history.mjs && node scripts/ui-dom-search.mjs && node scripts/ui-dom-github.mjs && node scripts/ui-dom-recovery.mjs && node scripts/ui-dom-w3.mjs && node scripts/ui-dom-rebase.mjs && node scripts/ui-dom-w6.mjs"
   },

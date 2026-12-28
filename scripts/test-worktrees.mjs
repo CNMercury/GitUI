@@ -137,11 +137,14 @@ try {
       await expectReject(Promise.resolve().then(() => normalizeWorktreePathInput('C:\\work\\trailing. ')), 'INVALID_WORKTREE_PATH', 'trailing dot/space rejected');
     }
 
-    const redacted = redactWorktreeDetail("fatal: 'C:/Users/张三/repo' /home/alice/work and \\\\server\\share\\dir failed");
+    const redacted = redactWorktreeDetail("fatal: 'C:/Users/张三/My Repo' /home/alice/work and \\\\server\\share\\dir failed");
     ok(!redacted.includes('C:/Users'), 'Windows absolute path redacted');
+    ok(!redacted.includes('My Repo'), 'quoted Windows path with spaces fully redacted');
     ok(!redacted.includes('/home/alice'), 'POSIX absolute path redacted');
     ok(!redacted.includes('server\\share'), 'UNC path redacted');
     ok(redacted.includes('<路径>'), 'redaction marker present');
+    const quotedPosix = redactWorktreeDetail("fatal: '/home/al ice/My Work' and '/tmp/中文 目录' failed");
+    ok(!quotedPosix.includes('al ice') && !quotedPosix.includes('My Work') && !quotedPosix.includes('中文 目录'), 'quoted POSIX paths with spaces and Chinese fully redacted');
   }
 
   // -------------------------------------------------------------------------
