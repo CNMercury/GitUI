@@ -7,6 +7,7 @@ import type {
   GitHubReleaseAssetResponse, GitHubBranchesResponse, TaskSnapshot, TaskStartedResponse,
   GitHubPullRequestDetailResponse, GitHubPullRequestFilesResponse, GitHubPullRequestCommitsResponse,
   GitHubPullRequestReviewsResponse, GitHubPullRequestCommentsResponse, GitHubPullRequestThreadsResponse,
+  GitHubPullRequestChecksResponse,
   GitHubCreateReviewInput, GitHubCreateReviewResponse, GitHubCreateIssueCommentResponse,
   GitHubCreateReviewCommentInput, GitHubCreateReviewCommentResponse, GitHubReplyReviewCommentResponse,
   GitHubResolveThreadResponse,
@@ -251,6 +252,8 @@ export const gitApi = {
   setGitHubPullRequestState: (path: string, number: number, state: 'open' | 'closed') => post<GitHubSetPullRequestStateResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/state', { path, state }),
   setGitHubPullRequestDraft: (path: string, number: number, draft: boolean) => post<GitHubSetPullRequestDraftResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/draft', { path, draft }),
   deleteGitHubPullRequestHeadBranch: (path: string, number: number) => post<GitHubDeletePullRequestHeadBranchResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/delete-head-branch', { path }),
+  githubPullRequestChecks: (path: string, number: number, page = 1, perPage = 30) => get<GitHubPullRequestChecksResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/checks', { path, page, perPage }),
+
   uploadGitHubReleaseAsset: (path: string, releaseId: number, file: File) => {
     const query = new URLSearchParams({ path, releaseId: String(releaseId), name: file.name });
     return requestRaw<GitHubReleaseAssetResponse>('/api/github/releases/assets?' + query.toString(), file, file.type || 'application/octet-stream');

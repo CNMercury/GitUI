@@ -13,8 +13,10 @@ import { absoluteTime, cn, relativeTime } from '../lib/format';
 import { parsePatch } from '../lib/diff';
 import { Avatar } from './Avatar';
 import { PullRequestLifecycle } from './PullRequestLifecycle';
+import { PullRequestChecksPanel, usePullRequestChecks } from './PullRequestChecks';
 
-type PullTab = 'overview' | 'files' | 'commits' | 'threads';
+
+type PullTab = 'overview' | 'files' | 'commits' | 'checks' | 'threads';
 type InlineTarget = { file: string; line: number; side: GitHubDiffSide };
 
 const REVIEW_EVENT_OPTIONS: Array<{ value: GitHubReviewEvent; label: string }> = [
@@ -350,6 +352,8 @@ export function PullRequestDetail({ repoPath, number, authenticated, onBack, onC
   const [readinessLoading, setReadinessLoading] = useState(true);
   const [readinessError, setReadinessError] = useState<string | null>(null);
   const [readinessTick, setReadinessTick] = useState(0);
+  const checks = usePullRequestChecks(repoPath, number, tick, authenticated);
+
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -499,6 +503,7 @@ export function PullRequestDetail({ repoPath, number, authenticated, onBack, onC
         <button type="button" role="tab" aria-selected={tab === 'overview'} className={cn('github-pr-tab', tab === 'overview' && 'is-active')} onClick={() => setTab('overview')}>概览</button>
         <button type="button" role="tab" aria-selected={tab === 'files'} className={cn('github-pr-tab', tab === 'files' && 'is-active')} onClick={() => setTab('files')}>文件 <span>{data.files.items.length}</span></button>
         <button type="button" role="tab" aria-selected={tab === 'commits'} className={cn('github-pr-tab', tab === 'commits' && 'is-active')} onClick={() => setTab('commits')}>提交 <span>{data.commits.items.length}</span></button>
+        <button type="button" role="tab" aria-selected={tab === 'checks'} className={cn('github-pr-tab', tab === 'checks' && 'is-active')} onClick={() => setTab('checks')}>检查 <span>{checks.data ? checks.data.checks.total : 0}</span></button>
         <button type="button" role="tab" aria-selected={tab === 'threads'} className={cn('github-pr-tab', tab === 'threads' && 'is-active')} onClick={() => setTab('threads')}>讨论 <span>{threads.length}</span></button>
       </div>
       {tab === 'overview' ? (
@@ -589,6 +594,11 @@ export function PullRequestDetail({ repoPath, number, authenticated, onBack, onC
             </div>
           )}
           {data.commits.hasMore ? <LoadMore label="加载更多提交" busy={moreBusy === 'commits'} error={moreErrorFor('commits')} onClick={() => { void loadMoreCommits(); }} /> : null}
+        </div>
+      ) : null}
+      {tab === 'checks' ? (
+        <div className="github-pr-panel" role="tabpanel" aria-label="检查">
+          <PullRequestChecksPanel controller={checks} pullRequest={data.pullRequest} />
         </div>
       ) : null}
       {tab === 'threads' ? (
