@@ -14,6 +14,80 @@ const ACCEPT_HEADER = 'application/vnd.github+json';
 const API_VERSION = '2022-11-28';
 const REQUEST_TIMEOUT_MS = 15000;
 export const RELEASE_ASSET_MAX_BYTES = 512 * 1024 * 1024;
+const MAX_PATCH_CHARS = 30000;
+const MAX_COMMENT_CHARS = 65536;
+const MAX_REVIEW_COMMENTS = 50;
+const MAX_ANON_THREAD_PAGES = 3;
+const ANON_THREADS_NOTE = '当前为匿名读取：仅通过 REST 展示审查评论，无法获取讨论的已解决状态。连接 GitHub 账号后可查看解决状态并解决或重新打开讨论。';
+const STALE_REVIEW_LINE_MESSAGE = '行内评论无法提交：所选代码行不在该提交的差异中（可能已过时）。请在刷新差异后重新选择行并提交，已填写的内容仍保留在输入框中。';
+const PULL_NUMBER_PATTERN = /^[1-9]\d{0,9}$/;
+const COMMIT_SHA_PATTERN = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
+const THREAD_NODE_ID_PATTERN = /^[A-Za-z0-9_+/=-]{8,512}$/;
+const CURSOR_PATTERN = /^[A-Za-z0-9_+/=-]+$/;
+const REVIEW_EVENTS = new Set(['COMMENT', 'APPROVE', 'REQUEST_CHANGES']);
+const DIFF_SIDES = new Set(['LEFT', 'RIGHT']);
+const PULL_REQUEST_REVIEW_THREADS_QUERY = [
+  'query PullRequestReviewThreads($owner: String!, $repo: String!, $number: Int!, $first: Int!, $after: String) {',
+  '  repository(owner: $owner, name: $repo) {',
+  '    pullRequest(number: $number) {',
+  '      id',
+  '      reviewThreads(first: $first, after: $after) {',
+  '        totalCount',
+  '        pageInfo { hasNextPage endCursor }',
+  '        nodes {',
+  '          id',
+  '          isResolved',
+  '          isOutdated',
+  '          path',
+  '          line',
+  '          startLine',
+  '          diffSide',
+  '          resolvedBy { login }',
+  '          comments(first: 100) {',
+  '            totalCount',
+  '            pageInfo { hasNextPage endCursor }',
+  '            nodes {',
+  '              id',
+  '              databaseId',
+  '              body',
+  '              createdAt',
+  '              updatedAt',
+  '              url',
+  '              author { login avatarUrl }',
+  '              replyTo { databaseId }',
+  '              commit { oid }',
+  '              originalCommit { oid }',
+  '              path',
+  '              line',
+  '              originalLine',
+  '              startLine',
+  '              diffSide',
+  '              diffHunk',
+  '            }',
+  '          }',
+  '        }',
+  '      }',
+  '    }',
+  '  }',
+  '  rateLimit { cost remaining resetAt limit }',
+  '}',
+].join('\n');
+const RESOLVE_REVIEW_THREAD_MUTATION = [
+  'mutation ResolveReviewThread($threadId: ID!) {',
+  '  resolveReviewThread(input: { threadId: $threadId }) {',
+  '    thread { id isResolved }',
+  '  }',
+  '  rateLimit { cost remaining resetAt limit }',
+  '}',
+].join('\n');
+const UNRESOLVE_REVIEW_THREAD_MUTATION = [
+  'mutation UnresolveReviewThread($threadId: ID!) {',
+  '  unresolveReviewThread(input: { threadId: $threadId }) {',
+  '    thread { id isResolved }',
+  '  }',
+  '  rateLimit { cost remaining resetAt limit }',
+  '}',
+].join('\n');
 
 // Turn an upload byte stream into a fetch body that is counted and cut off at
 // the same limit as the buffered path. The source is not read until fetch
@@ -141,7 +215,7 @@ function createApiError(status, payload, context = {}) {
     code = 'GITHUB_AUTH_INVALID';
     outStatus = 401;
     message = 'GitHub 凭据无效或已过期，请重新连接 GitHub。';
-  } else if ((status === 403 || status === 429) && (rate?.remaining === 0 || /rate limit|secondary rate/i.test(raw))) {
+  } else if ((status === 403 && (rate?.remaining === 0 || /rate limit|secondary rate/i.test(raw))) || status === 429) {
     code = 'GITHUB_RATE_LIMITED';
     outStatus = 429;
     message = 'GitHub API 请求次数已达上限，请稍后重试' + resetHint(rate) + '。连接 GitHub 账号可获得更高配额。';
@@ -159,8 +233,11 @@ function createApiError(status, payload, context = {}) {
     code = 'GITHUB_VALIDATION';
     outStatus = 422;
     const mapped = typeof context.mapValidationMessage === 'function' ? context.mapValidationMessage(payload) : null;
-    if (mapped) message = mapped;
-    else {
+    if (mapped) {
+      message = mapped;
+      const mappedCode = typeof context.mapValidationCode === 'function' ? context.mapValidationCode(payload) : null;
+      if (typeof mappedCode === 'string' && mappedCode) code = mappedCode;
+    } else {
       message = 'GitHub 拒绝了该请求' + (raw && raw !== 'Validation Failed' ? '：' + raw : '。');
       if (validationDetails.length > 0) message += ' ' + validationDetails.slice(0, 3).join('；');
     }
@@ -172,6 +249,158 @@ function createApiError(status, payload, context = {}) {
 
   const error = new GitrailError(message, { status: outStatus, code, detail });
   error.rateLimit = rate;
+  return error;
+}
+
+function linkHasNext(link) {
+  return typeof link === 'string' && /rel="?next"?/.test(link);
+}
+
+function mergeGraphqlRateLimit(headersRate, payloadRate) {
+  let fromPayload = null;
+  if (payloadRate && typeof payloadRate === 'object' && typeof payloadRate.remaining === 'number' && Number.isFinite(payloadRate.remaining)) {
+    const reset = typeof payloadRate.resetAt === 'string' && !Number.isNaN(new Date(payloadRate.resetAt).getTime()) ? new Date(payloadRate.resetAt).toISOString() : null;
+    fromPayload = {
+      remaining: Math.max(0, payloadRate.remaining),
+      limit: typeof payloadRate.limit === 'number' && Number.isFinite(payloadRate.limit) && payloadRate.limit > 0 ? payloadRate.limit : 0,
+      resetAt: reset,
+    };
+  }
+  return mergeRateLimit(headersRate || null, fromPayload);
+}
+
+function isStaleReviewLinePayload(payload) {
+  const text = [payload?.message, ...flattenedValidation(payload)].filter(Boolean).join(' ').toLowerCase();
+  if (!text) return false;
+  if (/line must be part of the diff|line is not part of the diff|pull_request_review_thread\.line/.test(text)) return true;
+  return /(?:start_line|start_side|\bline\b)/.test(text) && /diff|hunk|outdated|stale/.test(text);
+}
+
+function mapReviewValidation(payload) {
+  return isStaleReviewLinePayload(payload) ? STALE_REVIEW_LINE_MESSAGE : null;
+}
+
+function mapReviewValidationCode(payload) {
+  return isStaleReviewLinePayload(payload) ? 'GITHUB_REVIEW_LINE_INVALID' : null;
+}
+
+function invalidReview(message) { return new GitrailError(message, { status: 400, code: 'GITHUB_INVALID_REVIEW' }); }
+function invalidComment(message) { return new GitrailError(message, { status: 400, code: 'GITHUB_INVALID_COMMENT' }); }
+function invalidThread(message) { return new GitrailError(message, { status: 400, code: 'GITHUB_INVALID_THREAD' }); }
+
+function validatePullNumber(value) {
+  const raw = typeof value === 'number' ? String(value) : String(value ?? '').trim();
+  if (!PULL_NUMBER_PATTERN.test(raw) || Number(raw) > 2147483647) {
+    throw new GitrailError('Pull Request 编号无效，请刷新页面后重试。', { status: 400, code: 'GITHUB_INVALID_PULL_REQUEST' });
+  }
+  return Number(raw);
+}
+
+function parseBoundedInteger(value, fallback, min, max, errorCode, label) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const raw = typeof value === 'number' ? String(value) : (typeof value === 'string' ? value.trim() : '');
+  if (!/^\d+$/.test(raw)) throw new GitrailError(label + ' 无效：必须是 ' + min + '–' + max + ' 的整数。', { status: 400, code: errorCode });
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
+    throw new GitrailError(label + ' 无效：必须是 ' + min + '–' + max + ' 的整数。', { status: 400, code: errorCode });
+  }
+  return parsed;
+}
+
+function validateCursor(value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string' || value.length > 512 || !CURSOR_PATTERN.test(value)) {
+    throw new GitrailError('分页游标无效，请刷新页面后重试。', { status: 400, code: 'GITHUB_INVALID_CURSOR' });
+  }
+  return value;
+}
+
+function validateBodyText(value, { label, required, factory }) {
+  if (value === undefined || value === null) {
+    if (required) throw factory('请填写' + label + '。');
+    return '';
+  }
+  if (typeof value !== 'string') throw factory(label + '必须是文本。');
+  if (required && !value.trim()) throw factory('请填写' + label + '。');
+  if (value.length > MAX_COMMENT_CHARS) throw factory(label + '不能超过 ' + MAX_COMMENT_CHARS + ' 个字符。');
+  return value;
+}
+
+function validateFilePath(value, factory) {
+  if (typeof value !== 'string') throw factory('文件路径无效。');
+  const filePath = value.trim();
+  if (!filePath || filePath.length > 4096) throw factory('文件路径无效：不能为空且不能超过 4096 个字符。');
+  if (/[\x00-\x1f\x7f\\:]/.test(filePath)) throw factory('文件路径无效：不能包含控制字符、反斜杠或冒号。');
+  if (filePath.startsWith('/') || filePath.endsWith('/')) throw factory('文件路径无效：必须是仓库内的相对路径。');
+  const segments = filePath.split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..')) throw factory('文件路径无效：不能包含空路径段、"." 或 ".."。');
+  return filePath;
+}
+
+function validateCommitSha(value, factory, required) {
+  if (value === undefined || value === null || value === '') {
+    if (required) throw factory('提交 SHA 无效：必须是 40 或 64 位十六进制字符串。');
+    return null;
+  }
+  if (typeof value !== 'string' || !COMMIT_SHA_PATTERN.test(value)) throw factory('提交 SHA 无效：必须是 40 或 64 位十六进制字符串。');
+  return value.toLowerCase();
+}
+
+function validateLineNumber(value, factory, label) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 1000000) {
+    throw factory(label + '无效：必须是 1–1000000 的整数。');
+  }
+  return value;
+}
+
+function validateDiffSide(value, factory, label = '行内评论的 side ') {
+  if (typeof value !== 'string' || !DIFF_SIDES.has(value)) throw factory(label + '无效：必须是 LEFT 或 RIGHT。');
+  return value;
+}
+
+function validateRange(startLineValue, startSideValue, line, factory) {
+  let startLine = null;
+  let startSide = null;
+  if (startLineValue !== undefined && startLineValue !== null) {
+    startLine = validateLineNumber(startLineValue, factory, '行内评论的起始行号');
+    if (startLine > line) throw factory('行内评论的起始行号不能大于结束行号。');
+    if (startSideValue === undefined || startSideValue === null) throw factory('多行行内评论必须同时提供 startSide。');
+    startSide = validateDiffSide(startSideValue, factory, '行内评论的 startSide ');
+  } else if (startSideValue !== undefined && startSideValue !== null) {
+    throw factory('提供 startSide 时必须同时提供 startLine。');
+  }
+  return { startLine, startSide };
+}
+
+function validateReviewCommentInput(comment, factory) {
+  if (!comment || typeof comment !== 'object' || Array.isArray(comment)) throw factory('行内评论格式无效。');
+  const filePath = validateFilePath(comment.filePath, factory);
+  const line = validateLineNumber(comment.line, factory, '行内评论的行号');
+  const side = validateDiffSide(comment.side, factory);
+  const body = validateBodyText(comment.body, { label: '行内评论内容', required: true, factory });
+  const range = validateRange(comment.startLine, comment.startSide, line, factory);
+  const commitId = validateCommitSha(comment.commitId, factory, false);
+  return { filePath, line, side, body, startLine: range.startLine, startSide: range.startSide, commitId };
+}
+
+function restReviewCommentPayload(comment) {
+  const payload = { path: comment.filePath, line: comment.line, side: comment.side, body: comment.body };
+  if (comment.startLine !== null) { payload.start_line = comment.startLine; payload.start_side = comment.startSide; }
+  return payload;
+}
+
+function validatePositiveId(value, factory, label) {
+  const raw = typeof value === 'number' ? String(value) : (typeof value === 'string' ? value.trim() : '');
+  if (!/^[1-9]\d{0,15}$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw factory(label + '无效。');
+  return Number(raw);
+}
+
+function rethrowPullNotFound(error, number, notFound = {}) {
+  if (error instanceof GitrailError && error.status === 404 && error.code === 'GITHUB_REPO_NOT_FOUND') {
+    const mapped = new GitrailError(notFound.message || ('找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。'), { status: 404, code: notFound.code || 'GITHUB_PULL_REQUEST_NOT_FOUND', detail: error.detail });
+    mapped.rateLimit = error.rateLimit || null;
+    return mapped;
+  }
   return error;
 }
 
@@ -294,6 +523,254 @@ function toPullRequest(data, remote) {
   };
 }
 
+function toPullRequestDetail(data, remote) {
+  if (!data || typeof data !== 'object') return null;
+  const number = numberOr(data.number, NaN);
+  const title = stringOrNull(data.title);
+  if (!Number.isFinite(number) || number <= 0 || !title) return null;
+  const labels = Array.isArray(data.labels)
+    ? data.labels.map((label) => typeof label === 'string' ? label : stringOrNull(label?.name)).filter(Boolean).slice(0, 20)
+    : [];
+  const requestedReviewers = [];
+  if (Array.isArray(data.requested_reviewers)) {
+    for (const reviewer of data.requested_reviewers) { const login = stringOrNull(reviewer?.login); if (login) requestedReviewers.push(login); }
+  }
+  if (Array.isArray(data.requested_teams)) {
+    for (const team of data.requested_teams) { const slug = stringOrNull(team?.slug); if (slug) requestedReviewers.push(slug); }
+  }
+  return {
+    number,
+    title,
+    body: typeof data.body === 'string' ? data.body : null,
+    htmlUrl: safeGitHubHtmlUrl(data.html_url, remote.webUrl + '/pull/' + number),
+    author: stringOrNull(data.user?.login) || '未知作者',
+    authorAvatarUrl: safeHttpsUrl(data.user?.avatar_url),
+    state: stringOrNull(data.state) || 'open',
+    draft: Boolean(data.draft),
+    merged: Boolean(data.merged),
+    mergeable: typeof data.mergeable === 'boolean' ? data.mergeable : null,
+    mergeableState: stringOrNull(data.mergeable_state),
+    headBranch: stringOrNull(data.head?.ref) || '未知分支',
+    headSha: stringOrNull(data.head?.sha) || '',
+    headRepo: stringOrNull(data.head?.repo?.full_name),
+    baseBranch: stringOrNull(data.base?.ref) || '未知分支',
+    baseSha: stringOrNull(data.base?.sha) || '',
+    baseRepo: stringOrNull(data.base?.repo?.full_name),
+    createdAt: stringOrNull(data.created_at),
+    updatedAt: stringOrNull(data.updated_at) || stringOrNull(data.created_at),
+    closedAt: stringOrNull(data.closed_at),
+    mergedAt: stringOrNull(data.merged_at),
+    comments: numberOr(data.comments),
+    reviewComments: numberOr(data.review_comments),
+    commits: numberOr(data.commits),
+    additions: numberOr(data.additions),
+    deletions: numberOr(data.deletions),
+    changedFiles: numberOr(data.changed_files),
+    labels,
+    requestedReviewers: requestedReviewers.slice(0, 20),
+  };
+}
+
+function toPullRequestFile(data) {
+  if (!data || typeof data !== 'object') return null;
+  const filename = stringOrNull(data.filename);
+  if (!filename) return null;
+  let patch = typeof data.patch === 'string' ? data.patch : null;
+  let patchTruncated = false;
+  if (patch && patch.length > MAX_PATCH_CHARS) {
+    let cut = patch.slice(0, MAX_PATCH_CHARS);
+    const lastNewline = cut.lastIndexOf('\n');
+    if (lastNewline > 0) cut = cut.slice(0, lastNewline);
+    patch = cut;
+    patchTruncated = true;
+  }
+  return {
+    filename,
+    previousFilename: stringOrNull(data.previous_filename),
+    status: stringOrNull(data.status) || 'modified',
+    additions: numberOr(data.additions),
+    deletions: numberOr(data.deletions),
+    changes: numberOr(data.changes),
+    sha: stringOrNull(data.sha),
+    patch,
+    patchTruncated,
+    blobUrl: safeHttpsUrl(data.blob_url),
+    rawUrl: safeHttpsUrl(data.raw_url),
+  };
+}
+
+function toPullRequestCommit(data, remote, number) {
+  if (!data || typeof data !== 'object') return null;
+  const sha = stringOrNull(data.sha);
+  if (!sha) return null;
+  const message = typeof data.commit?.message === 'string' ? data.commit.message : '';
+  return {
+    sha,
+    shortSha: sha.slice(0, 7),
+    message,
+    subject: message.split('\n')[0] || '',
+    author: stringOrNull(data.commit?.author?.name) || stringOrNull(data.author?.login) || '未知作者',
+    authorEmail: stringOrNull(data.commit?.author?.email),
+    authorLogin: stringOrNull(data.author?.login),
+    authorAvatarUrl: safeHttpsUrl(data.author?.avatar_url),
+    date: stringOrNull(data.commit?.author?.date) || stringOrNull(data.commit?.committer?.date),
+    htmlUrl: safeGitHubHtmlUrl(data.html_url, remote.webUrl + '/pull/' + number + '/commits/' + sha),
+  };
+}
+
+function toPullRequestReview(data, remote, number) {
+  if (!data || typeof data !== 'object') return null;
+  const id = numberOr(data.id, NaN);
+  if (!Number.isFinite(id) || id <= 0) return null;
+  return {
+    id,
+    author: stringOrNull(data.user?.login) || '未知作者',
+    authorAvatarUrl: safeHttpsUrl(data.user?.avatar_url),
+    state: stringOrNull(data.state) || 'COMMENTED',
+    body: typeof data.body === 'string' ? data.body : '',
+    commitId: stringOrNull(data.commit_id),
+    submittedAt: stringOrNull(data.submitted_at),
+    htmlUrl: safeGitHubHtmlUrl(data.html_url, remote.webUrl + '/pull/' + number + '#pullrequestreview-' + id),
+  };
+}
+
+function toIssueComment(data, remote, number) {
+  if (!data || typeof data !== 'object') return null;
+  const id = numberOr(data.id, NaN);
+  if (!Number.isFinite(id) || id <= 0) return null;
+  return {
+    id,
+    author: stringOrNull(data.user?.login) || '未知作者',
+    authorAvatarUrl: safeHttpsUrl(data.user?.avatar_url),
+    body: typeof data.body === 'string' ? data.body : '',
+    createdAt: stringOrNull(data.created_at),
+    updatedAt: stringOrNull(data.updated_at) || stringOrNull(data.created_at),
+    htmlUrl: safeGitHubHtmlUrl(data.html_url, remote.webUrl + '/pull/' + number + '#issuecomment-' + id),
+    authorAssociation: stringOrNull(data.author_association),
+  };
+}
+
+function toReviewComment(data, remote, number) {
+  if (!data || typeof data !== 'object') return null;
+  const id = numberOr(data.id, NaN);
+  if (!Number.isFinite(id) || id <= 0) return null;
+  const sideRaw = typeof data.side === 'string' ? data.side.toUpperCase() : '';
+  return {
+    id,
+    nodeId: stringOrNull(data.node_id),
+    author: stringOrNull(data.user?.login) || '未知作者',
+    authorAvatarUrl: safeHttpsUrl(data.user?.avatar_url),
+    body: typeof data.body === 'string' ? data.body : '',
+    createdAt: stringOrNull(data.created_at),
+    updatedAt: stringOrNull(data.updated_at) || stringOrNull(data.created_at),
+    htmlUrl: safeGitHubHtmlUrl(data.html_url, remote.webUrl + '/pull/' + number + '#discussion_r' + id),
+    path: stringOrNull(data.path),
+    line: numberOr(data.line, null),
+    originalLine: numberOr(data.original_line, null),
+    startLine: numberOr(data.start_line, null),
+    side: DIFF_SIDES.has(sideRaw) ? sideRaw : null,
+    commitId: stringOrNull(data.commit_id) || stringOrNull(data.original_commit_id),
+    inReplyToId: numberOr(data.in_reply_to_id, null),
+    diffHunk: typeof data.diff_hunk === 'string' ? data.diff_hunk : null,
+  };
+}
+
+function toGraphqlReviewComment(node, fallback) {
+  if (!node || typeof node !== 'object') return null;
+  const databaseId = numberOr(node.databaseId, NaN);
+  const nodeId = stringOrNull(node.id);
+  const hasDatabaseId = Number.isFinite(databaseId) && databaseId > 0;
+  if (!nodeId && !hasDatabaseId) return null;
+  const sideRaw = typeof node.diffSide === 'string' ? node.diffSide.toUpperCase() : '';
+  return {
+    id: hasDatabaseId ? databaseId : null,
+    nodeId,
+    author: stringOrNull(node.author?.login) || '未知作者',
+    authorAvatarUrl: safeHttpsUrl(node.author?.avatarUrl),
+    body: typeof node.body === 'string' ? node.body : '',
+    createdAt: stringOrNull(node.createdAt),
+    updatedAt: stringOrNull(node.updatedAt) || stringOrNull(node.createdAt),
+    htmlUrl: safeHttpsUrl(node.url),
+    path: stringOrNull(node.path) || stringOrNull(fallback?.path),
+    line: numberOr(node.line, null),
+    originalLine: numberOr(node.originalLine, null),
+    startLine: numberOr(node.startLine, null),
+    side: DIFF_SIDES.has(sideRaw) ? sideRaw : null,
+    commitId: stringOrNull(node.commit?.oid) || stringOrNull(node.originalCommit?.oid),
+    inReplyToId: numberOr(node.replyTo?.databaseId, null),
+    diffHunk: typeof node.diffHunk === 'string' ? node.diffHunk : null,
+  };
+}
+
+function toGraphqlReviewThread(node) {
+  if (!node || typeof node !== 'object') return null;
+  const id = stringOrNull(node.id);
+  if (!id) return null;
+  const nodes = Array.isArray(node.comments?.nodes) ? node.comments.nodes : [];
+  const comments = nodes.map((entry) => toGraphqlReviewComment(entry, node)).filter(Boolean);
+  const sideRaw = typeof node.diffSide === 'string' ? node.diffSide.toUpperCase() : '';
+  return {
+    id,
+    resolved: Boolean(node.isResolved),
+    outdated: Boolean(node.isOutdated),
+    path: stringOrNull(node.path),
+    line: numberOr(node.line, null),
+    startLine: numberOr(node.startLine, null),
+    side: DIFF_SIDES.has(sideRaw) ? sideRaw : null,
+    resolvedBy: stringOrNull(node.resolvedBy?.login),
+    commentsTotal: numberOr(node.comments?.totalCount, comments.length),
+    commentsTruncated: Boolean(node.comments?.pageInfo?.hasNextPage),
+    comments,
+  };
+}
+
+function groupReviewCommentsIntoThreads(comments) {
+  const byId = new Map(comments.map((comment) => [comment.id, comment]));
+  function rootOf(comment) {
+    let current = comment;
+    const seen = new Set();
+    while (current && current.inReplyToId) {
+      if (seen.has(current.id)) return { key: current.id, root: null };
+      seen.add(current.id);
+      const parent = byId.get(current.inReplyToId);
+      if (!parent) return { key: current.inReplyToId, root: null };
+      if (!parent.inReplyToId) return { key: parent.id, root: parent };
+      current = parent;
+    }
+    return { key: comment.id, root: comment };
+  }
+  const groups = new Map();
+  for (const comment of comments) {
+    const { key, root } = rootOf(comment);
+    if (!groups.has(key)) groups.set(key, { root, comments: [] });
+    groups.get(key).comments.push(comment);
+  }
+  const collected = [];
+  for (const group of groups.values()) {
+    group.comments.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    const latest = group.comments.reduce((max, comment) => Math.max(max, Date.parse(comment.createdAt || '') || 0), 0);
+    const first = group.comments[0] || {};
+    collected.push({
+      latest,
+      thread: {
+        id: null,
+        resolved: null,
+        outdated: Boolean(group.root && group.root.line === null && group.root.originalLine !== null),
+        path: first.path ?? null,
+        line: first.line ?? null,
+        startLine: first.startLine ?? null,
+        side: first.side ?? null,
+        resolvedBy: null,
+        commentsTotal: group.comments.length,
+        commentsTruncated: false,
+        comments: group.comments,
+      },
+    });
+  }
+  collected.sort((a, b) => b.latest - a.latest);
+  return collected.map((entry) => entry.thread);
+}
+
 function toRelease(data, remote) {
   if (!data || typeof data !== 'object') return null;
   const id = numberOr(data.id, NaN);
@@ -359,6 +836,10 @@ function toIssue(data, remote) {
 
 function repoApiPath(remote) {
   return '/repos/' + encodeURIComponent(remote.owner) + '/' + encodeURIComponent(remote.repo);
+}
+
+function pullApiPath(remote, number, suffix = '') {
+  return repoApiPath(remote) + '/pulls/' + number + suffix;
 }
 
 async function defaultGhToken() {
@@ -453,11 +934,12 @@ export function createGitHubService(options = {}) {
         rateLimit,
         notFoundMessage: requestOptions.notFoundMessage,
         mapValidationMessage: requestOptions.mapValidationMessage,
+        mapValidationCode: requestOptions.mapValidationCode,
         forbiddenMessage: requestOptions.forbiddenMessage,
       });
     }
     if (payload === null) throw new GitrailError('GitHub 返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
-    return { data: payload, rateLimit };
+    return { data: payload, rateLimit, link: headerValue(response.headers, 'link') };
   }
 
   async function candidateToken() {
@@ -860,6 +1342,414 @@ export function createGitHubService(options = {}) {
     return { pullRequest, rateLimit: mergeRateLimit(rateLimit, result.rateLimit) };
   }
 
+  async function graphqlRequest(token, query, variables = {}, requestOptions = {}) {
+    const headers = {
+      Accept: ACCEPT_HEADER,
+      'X-GitHub-Api-Version': API_VERSION,
+      'User-Agent': 'Gitrail/' + APP_VERSION,
+      'Content-Type': 'application/json',
+    };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    let response;
+    try {
+      response = await fetchImpl(apiBase + '/graphql', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ query, variables }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw new GitrailError('GitHub 请求超时，请检查网络后重试。', { status: 504, code: 'GITHUB_TIMEOUT' });
+      }
+      throw new GitrailError('无法连接 GitHub API，请检查网络后重试。', { status: 502, code: 'GITHUB_UNREACHABLE' });
+    }
+    const headerRate = rateFromHeaders(response.headers);
+    let payload = null;
+    try {
+      const text = await response.text();
+      if (text) payload = JSON.parse(text);
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw new GitrailError('读取 GitHub 响应超时，请检查网络后重试。', { status: 504, code: 'GITHUB_TIMEOUT' });
+      }
+      if (!response.ok) payload = null;
+      else throw new GitrailError('GitHub 返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    const rateLimit = mergeGraphqlRateLimit(headerRate, payload && typeof payload === 'object' ? payload.data?.rateLimit : null);
+    if (!response.ok) {
+      throw createApiError(response.status, payload, { rateLimit, forbiddenMessage: requestOptions.forbiddenMessage });
+    }
+    const errors = Array.isArray(payload?.errors) ? payload.errors.filter((entry) => entry && typeof entry === 'object') : [];
+    if (errors.length > 0) {
+      const first = errors[0];
+      const type = String(first.type || '').toUpperCase();
+      const detail = errors.map((entry) => stringOrNull(entry.message)).filter(Boolean).join(' | ').slice(0, 3000) || null;
+      let error;
+      if (type === 'NOT_FOUND') {
+        error = new GitrailError(requestOptions.notFoundMessage || '找不到请求的 GitHub 资源，可能是私有内容，或当前凭据无权访问。', { status: 404, code: requestOptions.notFoundCode || 'GITHUB_PULL_REQUEST_NOT_FOUND', detail });
+      } else if (type === 'FORBIDDEN') {
+        error = new GitrailError(requestOptions.forbiddenMessage || '当前 GitHub 凭据无权执行此操作，请确认你拥有该仓库的访问权限。', { status: 403, code: 'GITHUB_FORBIDDEN', detail });
+      } else if (type === 'RATE_LIMITED') {
+        error = new GitrailError('GitHub API 请求次数已达上限，请稍后重试' + resetHint(rateLimit) + '。连接 GitHub 账号可获得更高配额。', { status: 429, code: 'GITHUB_RATE_LIMITED', detail });
+      } else if (type === 'UNAUTHENTICATED') {
+        error = new GitrailError('GitHub 凭据无效或已过期，请重新连接 GitHub。', { status: 401, code: 'GITHUB_AUTH_INVALID', detail });
+      } else {
+        error = new GitrailError('GitHub 拒绝了该请求：' + (stringOrNull(first.message) || '未知错误'), { status: 422, code: 'GITHUB_VALIDATION', detail });
+      }
+      error.rateLimit = rateLimit;
+      throw error;
+    }
+    const data = payload && typeof payload === 'object' ? payload.data : null;
+    if (!payload || typeof payload !== 'object' || !data || typeof data !== 'object') {
+      throw new GitrailError('GitHub 返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    return { data, rateLimit };
+  }
+
+  async function resolveWriteAuth(actionLabel) {
+    const authContext = await resolveAuth();
+    if (!authContext.token || !authContext.auth.authenticated) {
+      throw new GitrailError(authContext.auth.invalid
+        ? 'GitHub 凭据无效或已过期，请重新连接后再' + actionLabel + '。'
+        : '连接 GitHub 账号后才能' + actionLabel + '。', { status: 401, code: 'GITHUB_AUTH_REQUIRED' });
+    }
+    return authContext;
+  }
+
+  async function resolvePullContext(repo, pullNumberValue) {
+    const number = validatePullNumber(pullNumberValue);
+    const remote = await detectGitHubRemote(repo);
+    if (!remote) throw new GitrailError('这个仓库还没有关联 GitHub 远程仓库。请先在“远程”页添加一个 GitHub 地址。', { code: 'GITHUB_REMOTE_NOT_FOUND' });
+    return { number, remote };
+  }
+
+  async function fetchPullDetail(token, remote, number) {
+    let result;
+    try {
+      result = await apiRequest(token, pullApiPath(remote, number), {
+        notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+        forbiddenMessage: '当前 GitHub 凭据没有读取这个 Pull Request 的权限。',
+      });
+    } catch (error) { throw rethrowPullNotFound(error, number); }
+    const pullRequest = toPullRequestDetail(result.data, remote);
+    if (!pullRequest) throw new GitrailError('GitHub 返回了无法识别的 Pull Request 数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { pullRequest, rateLimit: result.rateLimit || null };
+  }
+
+  async function fetchPagedApi(token, apiPath, page, perPage, mapper, number) {
+    let result;
+    try {
+      result = await apiRequest(token, apiPath + '?per_page=' + perPage + '&page=' + page, {
+        notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+      });
+    } catch (error) { throw rethrowPullNotFound(error, number); }
+    if (!Array.isArray(result.data)) {
+      throw new GitrailError('GitHub 返回了无法识别的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    const items = result.data.map(mapper).filter(Boolean);
+    const hasMore = typeof result.link === 'string' ? linkHasNext(result.link) : result.data.length === perPage;
+    return { items, page, perPage, hasMore, rateLimit: result.rateLimit || null };
+  }
+
+  async function loadFiles(authContext, remote, number, page, perPage) {
+    const result = await fetchPagedApi(authContext.token, pullApiPath(remote, number, '/files'), page, perPage, toPullRequestFile, number);
+    return { ...result, rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit) };
+  }
+
+  async function loadCommits(authContext, remote, number, page, perPage) {
+    const result = await fetchPagedApi(authContext.token, pullApiPath(remote, number, '/commits'), page, perPage, (item) => toPullRequestCommit(item, remote, number), number);
+    return { ...result, rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit) };
+  }
+
+  async function loadReviews(authContext, remote, number, page, perPage) {
+    const result = await fetchPagedApi(authContext.token, pullApiPath(remote, number, '/reviews'), page, perPage, (item) => toPullRequestReview(item, remote, number), number);
+    return { ...result, rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit) };
+  }
+
+  async function loadComments(authContext, remote, number, page, perPage) {
+    const result = await fetchPagedApi(authContext.token, repoApiPath(remote) + '/issues/' + number + '/comments', page, perPage, (item) => toIssueComment(item, remote, number), number);
+    return { ...result, rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit) };
+  }
+
+  async function loadThreadsFromGraphql(authContext, remote, number, cursor, first) {
+    const result = await graphqlRequest(authContext.token, PULL_REQUEST_REVIEW_THREADS_QUERY, {
+      owner: remote.owner, repo: remote.repo, number, first, after: cursor,
+    }, {
+      notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+      notFoundCode: 'GITHUB_PULL_REQUEST_NOT_FOUND',
+      forbiddenMessage: '当前 GitHub 凭据没有读取这个 Pull Request 讨论的权限。',
+    });
+    const connection = result.data?.repository?.pullRequest?.reviewThreads;
+    if (!connection || !Array.isArray(connection.nodes)) {
+      throw new GitrailError('GitHub 返回了无法识别的讨论数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    return {
+      threads: connection.nodes.map(toGraphqlReviewThread).filter(Boolean),
+      pageInfo: { hasNextPage: Boolean(connection.pageInfo?.hasNextPage), endCursor: stringOrNull(connection.pageInfo?.endCursor) },
+      totalCount: typeof connection.totalCount === 'number' && Number.isFinite(connection.totalCount) ? connection.totalCount : null,
+      source: 'graphql',
+      canResolve: true,
+      resolvedStateAvailable: true,
+      truncated: false,
+      note: null,
+      rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit),
+    };
+  }
+
+  async function loadThreadsFromRest(authContext, remote, number) {
+    const comments = [];
+    let rateLimit = authContext.rateLimit || null;
+    let truncated = false;
+    for (let page = 1; page <= MAX_ANON_THREAD_PAGES; page += 1) {
+      const result = await fetchPagedApi(authContext.token, pullApiPath(remote, number, '/comments'), page, 100, (item) => toReviewComment(item, remote, number), number);
+      rateLimit = mergeRateLimit(rateLimit, result.rateLimit);
+      for (const comment of result.items) if (comment && comment.id !== null) comments.push(comment);
+      if (!result.hasMore) break;
+      if (page === MAX_ANON_THREAD_PAGES) truncated = true;
+    }
+    return {
+      threads: groupReviewCommentsIntoThreads(comments),
+      pageInfo: { hasNextPage: false, endCursor: null },
+      totalCount: null,
+      source: 'rest',
+      canResolve: false,
+      resolvedStateAvailable: false,
+      truncated,
+      note: ANON_THREADS_NOTE,
+      rateLimit,
+    };
+  }
+
+  async function loadThreads(authContext, remote, number, options = {}) {
+    const first = parseBoundedInteger(options.first, 30, 1, 100, 'GITHUB_INVALID_FIRST', '讨论分页大小 first');
+    const cursor = validateCursor(options.cursor);
+    if (authContext.token && authContext.auth.authenticated) return loadThreadsFromGraphql(authContext, remote, number, cursor, first);
+    return loadThreadsFromRest(authContext, remote, number);
+  }
+
+  function threadListResponse(result) {
+    return {
+      threads: result.threads,
+      pageInfo: result.pageInfo,
+      totalCount: result.totalCount,
+      source: result.source,
+      canResolve: result.canResolve,
+      resolvedStateAvailable: result.resolvedStateAvailable,
+      truncated: result.truncated,
+      note: result.note,
+      rateLimit: result.rateLimit,
+    };
+  }
+
+  async function getPullRequestBundle(repo, pullNumberValue) {
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveAuth();
+    const detailResult = await fetchPullDetail(authContext.token, remote, number);
+    const [files, commits, reviews, comments, threads] = await Promise.all([
+      loadFiles(authContext, remote, number, 1, 20),
+      loadCommits(authContext, remote, number, 1, 20),
+      loadReviews(authContext, remote, number, 1, 30),
+      loadComments(authContext, remote, number, 1, 30),
+      loadThreads(authContext, remote, number, {}),
+    ]);
+    let rateLimit = mergeRateLimit(authContext.rateLimit, detailResult.rateLimit);
+    for (const part of [files, commits, reviews, comments, threads]) rateLimit = mergeRateLimit(rateLimit, part.rateLimit);
+    return {
+      remote,
+      auth: authContext.auth,
+      pullRequest: detailResult.pullRequest,
+      files: { items: files.items, page: files.page, perPage: files.perPage, hasMore: files.hasMore },
+      commits: { items: commits.items, page: commits.page, perPage: commits.perPage, hasMore: commits.hasMore },
+      reviews: { items: reviews.items, page: reviews.page, perPage: reviews.perPage, hasMore: reviews.hasMore },
+      comments: { items: comments.items, page: comments.page, perPage: comments.perPage, hasMore: comments.hasMore },
+      threads: threadListResponse(threads),
+      rateLimit,
+    };
+  }
+
+  async function listPullRequestFiles(repo, pullNumberValue, options = {}) {
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const page = parseBoundedInteger(options.page, 1, 1, 1000, 'GITHUB_INVALID_PAGE', '分页参数 page');
+    const perPage = parseBoundedInteger(options.perPage, 20, 1, 100, 'GITHUB_INVALID_PER_PAGE', '分页参数 perPage');
+    const authContext = await resolveAuth();
+    const result = await loadFiles(authContext, remote, number, page, perPage);
+    return { files: result.items, page: result.page, perPage: result.perPage, hasMore: result.hasMore, rateLimit: result.rateLimit };
+  }
+
+  async function listPullRequestCommits(repo, pullNumberValue, options = {}) {
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const page = parseBoundedInteger(options.page, 1, 1, 1000, 'GITHUB_INVALID_PAGE', '分页参数 page');
+    const perPage = parseBoundedInteger(options.perPage, 20, 1, 100, 'GITHUB_INVALID_PER_PAGE', '分页参数 perPage');
+    const authContext = await resolveAuth();
+    const result = await loadCommits(authContext, remote, number, page, perPage);
+    return { commits: result.items, page: result.page, perPage: result.perPage, hasMore: result.hasMore, rateLimit: result.rateLimit };
+  }
+
+  async function listPullRequestReviews(repo, pullNumberValue, options = {}) {
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const page = parseBoundedInteger(options.page, 1, 1, 1000, 'GITHUB_INVALID_PAGE', '分页参数 page');
+    const perPage = parseBoundedInteger(options.perPage, 30, 1, 100, 'GITHUB_INVALID_PER_PAGE', '分页参数 perPage');
+    const authContext = await resolveAuth();
+    const result = await loadReviews(authContext, remote, number, page, perPage);
+    return { reviews: result.items, page: result.page, perPage: result.perPage, hasMore: result.hasMore, rateLimit: result.rateLimit };
+  }
+
+  async function listPullRequestComments(repo, pullNumberValue, options = {}) {
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const page = parseBoundedInteger(options.page, 1, 1, 1000, 'GITHUB_INVALID_PAGE', '分页参数 page');
+    const perPage = parseBoundedInteger(options.perPage, 30, 1, 100, 'GITHUB_INVALID_PER_PAGE', '分页参数 perPage');
+    const authContext = await resolveAuth();
+    const result = await loadComments(authContext, remote, number, page, perPage);
+    return { comments: result.items, page: result.page, perPage: result.perPage, hasMore: result.hasMore, rateLimit: result.rateLimit };
+  }
+
+  async function listPullRequestThreads(repo, pullNumberValue, options = {}) {
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const first = parseBoundedInteger(options.first, 30, 1, 100, 'GITHUB_INVALID_FIRST', '讨论分页大小 first');
+    const cursor = validateCursor(options.cursor);
+    const authContext = await resolveAuth();
+    const result = await loadThreads(authContext, remote, number, { first, cursor });
+    return threadListResponse(result);
+  }
+
+  async function createReview(repo, pullNumberValue, input = {}) {
+    const event = typeof input.event === 'string' ? input.event.trim().toUpperCase() : '';
+    if (!REVIEW_EVENTS.has(event)) throw invalidReview('审查结论无效：event 只能是 COMMENT、APPROVE 或 REQUEST_CHANGES。');
+    if (input.comments !== undefined && input.comments !== null && !Array.isArray(input.comments)) throw invalidReview('行内评论列表必须是数组。');
+    const rawComments = Array.isArray(input.comments) ? input.comments : [];
+    if (rawComments.length > MAX_REVIEW_COMMENTS) throw invalidReview('一次审查最多附带 ' + MAX_REVIEW_COMMENTS + ' 条行内评论。');
+    const body = validateBodyText(input.body, { label: '审查说明', required: false, factory: invalidReview });
+    const comments = rawComments.map((entry) => validateReviewCommentInput(entry, invalidReview));
+    if (event !== 'COMMENT' && !body.trim()) throw invalidReview((event === 'APPROVE' ? '批准' : '请求修改') + '时必须填写审查说明。');
+    if (event === 'COMMENT' && !body.trim() && comments.length === 0) throw invalidReview('请填写审查说明，或至少添加一条行内评论。');
+    let commitId = validateCommitSha(input.commitId, invalidReview, false);
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveWriteAuth('提交 Pull Request 审查');
+    let rateLimit = authContext.rateLimit || null;
+    if (comments.length > 0 && !commitId) {
+      const detail = await fetchPullDetail(authContext.token, remote, number);
+      rateLimit = mergeRateLimit(rateLimit, detail.rateLimit);
+      commitId = detail.pullRequest.headSha;
+      if (!commitId) throw new GitrailError('无法确定 Pull Request 的最新提交，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    for (const comment of comments) {
+      if (comment.commitId && commitId && comment.commitId !== commitId) {
+        throw new GitrailError('行内评论的提交 SHA 与本次审查的提交不一致，请刷新页面后重试。', { status: 400, code: 'GITHUB_REVIEW_COMMIT_MISMATCH' });
+      }
+    }
+    const payload = { event };
+    if (body.trim()) payload.body = body;
+    if (commitId) payload.commit_id = commitId;
+    if (comments.length > 0) payload.comments = comments.map(restReviewCommentPayload);
+    let result;
+    try {
+      result = await apiRequest(authContext.token, pullApiPath(remote, number, '/reviews'), {
+        method: 'POST',
+        body: payload,
+        notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+        forbiddenMessage: '当前 GitHub 凭据没有提交 Pull Request 审查的权限。需要目标仓库的 Pull requests 写入权限（fine-grained）或 repo 范围（classic）。',
+        mapValidationMessage: mapReviewValidation,
+        mapValidationCode: mapReviewValidationCode,
+      });
+    } catch (error) { throw rethrowPullNotFound(error, number); }
+    const review = toPullRequestReview(result.data, remote, number);
+    if (!review) throw new GitrailError('GitHub 返回了无法识别的审查数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { review, rateLimit: mergeRateLimit(rateLimit, result.rateLimit) };
+  }
+
+  async function createIssueComment(repo, pullNumberValue, input = {}) {
+    const body = validateBodyText(input.body, { label: '评论内容', required: true, factory: invalidComment });
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveWriteAuth('发表 Pull Request 评论');
+    let result;
+    try {
+      result = await apiRequest(authContext.token, repoApiPath(remote) + '/issues/' + number + '/comments', {
+        method: 'POST',
+        body: { body },
+        notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+        forbiddenMessage: '当前 GitHub 凭据没有发表 Pull Request 评论的权限。需要目标仓库的 Issues 或 Pull requests 写入权限（fine-grained）或 repo 范围（classic）。',
+      });
+    } catch (error) { throw rethrowPullNotFound(error, number); }
+    const comment = toIssueComment(result.data, remote, number);
+    if (!comment) throw new GitrailError('GitHub 返回了无法识别的评论数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { comment, rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit) };
+  }
+
+  async function createReviewComment(repo, pullNumberValue, input = {}) {
+    const body = validateBodyText(input.body, { label: '评论内容', required: true, factory: invalidReview });
+    const filePath = validateFilePath(input.filePath, invalidReview);
+    const line = validateLineNumber(input.line, invalidReview, '行内评论的行号');
+    const side = validateDiffSide(input.side, invalidReview);
+    const range = validateRange(input.startLine, input.startSide, line, invalidReview);
+    let commitId = validateCommitSha(input.commitId, invalidReview, false);
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveWriteAuth('发表行内评论');
+    let rateLimit = authContext.rateLimit || null;
+    if (!commitId) {
+      const detail = await fetchPullDetail(authContext.token, remote, number);
+      rateLimit = mergeRateLimit(rateLimit, detail.rateLimit);
+      commitId = detail.pullRequest.headSha;
+      if (!commitId) throw new GitrailError('无法确定 Pull Request 的最新提交，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    const payload = { body, commit_id: commitId, path: filePath, line, side };
+    if (range.startLine !== null) { payload.start_line = range.startLine; payload.start_side = range.startSide; }
+    let result;
+    try {
+      result = await apiRequest(authContext.token, pullApiPath(remote, number, '/comments'), {
+        method: 'POST',
+        body: payload,
+        notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+        forbiddenMessage: '当前 GitHub 凭据没有发表行内评论的权限。需要目标仓库的 Pull requests 写入权限（fine-grained）或 repo 范围（classic）。',
+        mapValidationMessage: mapReviewValidation,
+        mapValidationCode: mapReviewValidationCode,
+      });
+    } catch (error) { throw rethrowPullNotFound(error, number); }
+    const comment = toReviewComment(result.data, remote, number);
+    if (!comment) throw new GitrailError('GitHub 返回了无法识别的评论数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { comment, rateLimit: mergeRateLimit(rateLimit, result.rateLimit) };
+  }
+
+  async function replyReviewComment(repo, pullNumberValue, commentIdValue, input = {}) {
+    const commentId = validatePositiveId(commentIdValue, invalidComment, '评论编号');
+    const body = validateBodyText(input.body, { label: '回复内容', required: true, factory: invalidComment });
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveWriteAuth('回复行内评论');
+    let result;
+    try {
+      result = await apiRequest(authContext.token, pullApiPath(remote, number, '/comments/' + commentId + '/replies'), {
+        method: 'POST',
+        body: { body },
+        notFoundMessage: '找不到要回复的评论（可能已被删除）。请刷新页面后重试。',
+        forbiddenMessage: '当前 GitHub 凭据没有回复行内评论的权限。需要目标仓库的 Pull requests 写入权限（fine-grained）或 repo 范围（classic）。',
+      });
+    } catch (error) {
+      throw rethrowPullNotFound(error, number, { code: 'GITHUB_COMMENT_NOT_FOUND', message: '找不到要回复的评论（可能已被删除）。请刷新页面后重试。' });
+    }
+    const comment = toReviewComment(result.data, remote, number);
+    if (!comment) throw new GitrailError('GitHub 返回了无法识别的评论数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    return { comment, rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit) };
+  }
+
+  async function setReviewThreadResolved(repo, pullNumberValue, threadIdValue, input = {}) {
+    const threadId = typeof threadIdValue === 'string' ? threadIdValue.trim() : '';
+    if (!THREAD_NODE_ID_PATTERN.test(threadId)) throw invalidThread('讨论编号无效，请刷新页面后重试。');
+    if (typeof input.resolved !== 'boolean') throw invalidThread('resolved 必须是布尔值。');
+    await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveWriteAuth('解决或重新打开讨论');
+    const mutation = input.resolved ? RESOLVE_REVIEW_THREAD_MUTATION : UNRESOLVE_REVIEW_THREAD_MUTATION;
+    const result = await graphqlRequest(authContext.token, mutation, { threadId }, {
+      notFoundCode: 'GITHUB_THREAD_NOT_FOUND',
+      notFoundMessage: '找不到要处理的讨论串，可能已被删除或当前凭据无权访问。请刷新后重试。',
+      forbiddenMessage: '当前 GitHub 凭据没有解决或重开讨论的权限。需要目标仓库的 Pull requests 写入权限（fine-grained）或 repo 范围（classic）。',
+    });
+    const thread = input.resolved ? result.data?.resolveReviewThread?.thread : result.data?.unresolveReviewThread?.thread;
+    if (!thread || stringOrNull(thread.id) !== threadId || typeof thread.isResolved !== 'boolean') {
+      throw new GitrailError('GitHub 返回了无法识别的讨论数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    return { threadId, isResolved: thread.isResolved, rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit) };
+  }
+
   async function tokenForGit() {
     try {
       const context = await resolveAuth();
@@ -1057,6 +1947,8 @@ export function createGitHubService(options = {}) {
   return {
     overview, connect, disconnect, createPullRequest, listRemoteBranches, pushCurrentBranch, publishRepository,
     createRelease, uploadReleaseAsset,
+    getPullRequestBundle, listPullRequestFiles, listPullRequestCommits, listPullRequestReviews, listPullRequestComments,
+    listPullRequestThreads, createReview, createIssueComment, createReviewComment, replyReviewComment, setReviewThreadResolved,
     oauthInfo, configureOAuth, startDeviceAuthorization, pollDeviceAuthorization, cancelDeviceAuthorization,
   };
 }

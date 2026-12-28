@@ -609,6 +609,85 @@ app.post('/api/github/pulls', wrap(async (req, res) => {
   res.json({ ok: true, ...result });
 }));
 
+app.get('/api/github/pulls/:number', wrap(async (req, res) => {
+  await oauthStateReady;
+  const root = await rootOf(req);
+  res.json({ ok: true, ...(await github.getPullRequestBundle(root, req.params.number)) });
+}));
+
+app.get('/api/github/pulls/:number/files', wrap(async (req, res) => {
+  await oauthStateReady;
+  const root = await rootOf(req);
+  res.json({ ok: true, ...(await github.listPullRequestFiles(root, req.params.number, { page: req.query.page, perPage: req.query.perPage })) });
+}));
+
+app.get('/api/github/pulls/:number/commits', wrap(async (req, res) => {
+  await oauthStateReady;
+  const root = await rootOf(req);
+  res.json({ ok: true, ...(await github.listPullRequestCommits(root, req.params.number, { page: req.query.page, perPage: req.query.perPage })) });
+}));
+
+app.get('/api/github/pulls/:number/reviews', wrap(async (req, res) => {
+  await oauthStateReady;
+  const root = await rootOf(req);
+  res.json({ ok: true, ...(await github.listPullRequestReviews(root, req.params.number, { page: req.query.page, perPage: req.query.perPage })) });
+}));
+
+app.get('/api/github/pulls/:number/comments', wrap(async (req, res) => {
+  await oauthStateReady;
+  const root = await rootOf(req);
+  res.json({ ok: true, ...(await github.listPullRequestComments(root, req.params.number, { page: req.query.page, perPage: req.query.perPage })) });
+}));
+
+app.get('/api/github/pulls/:number/threads', wrap(async (req, res) => {
+  await oauthStateReady;
+  const root = await rootOf(req);
+  res.json({ ok: true, ...(await github.listPullRequestThreads(root, req.params.number, { cursor: req.query.cursor, first: req.query.first })) });
+}));
+
+app.post('/api/github/pulls/:number/reviews', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.createReview(root, req.params.number, {
+    event: req.body?.event,
+    body: req.body?.body,
+    commitId: req.body?.commitId,
+    comments: req.body?.comments,
+  });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/pulls/:number/comments', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.createIssueComment(root, req.params.number, { body: req.body?.body });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/pulls/:number/review-comments', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.createReviewComment(root, req.params.number, {
+    body: req.body?.body,
+    commitId: req.body?.commitId,
+    filePath: req.body?.filePath,
+    line: req.body?.line,
+    side: req.body?.side,
+    startLine: req.body?.startLine,
+    startSide: req.body?.startSide,
+  });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/pulls/:number/review-comments/:commentId/replies', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.replyReviewComment(root, req.params.number, req.params.commentId, { body: req.body?.body });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/pulls/:number/threads/:threadId/resolve', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.setReviewThreadResolved(root, req.params.number, req.params.threadId, { resolved: req.body?.resolved });
+  res.json({ ok: true, ...result });
+}));
+
 app.post('/api/github/push', wrap(async (req, res) => {
   const result = await mutate(req, (root) => github.pushCurrentBranch(root));
   res.json({ ok: true, ...result });

@@ -451,6 +451,188 @@ export interface GitHubCreateReleaseInput {
 export interface GitHubCreateReleaseResponse { ok: true; release: GitHubRelease; rateLimit: GitHubRateLimit | null; }
 export interface GitHubReleaseAssetResponse { ok: true; asset: GitHubReleaseAsset; releaseId: number; rateLimit: GitHubRateLimit | null; }
 
+export type GitHubDiffSide = 'LEFT' | 'RIGHT';
+export type GitHubReviewEvent = 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES';
+
+export interface GitHubPullRequestDetail {
+  number: number;
+  title: string;
+  body: string | null;
+  htmlUrl: string;
+  author: string;
+  authorAvatarUrl: string | null;
+  state: string;
+  draft: boolean;
+  merged: boolean;
+  mergeable: boolean | null;
+  mergeableState: string | null;
+  headBranch: string;
+  headSha: string;
+  headRepo: string | null;
+  baseBranch: string;
+  baseSha: string;
+  baseRepo: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+  closedAt: string | null;
+  mergedAt: string | null;
+  comments: number;
+  reviewComments: number;
+  commits: number;
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  labels: string[];
+  requestedReviewers: string[];
+}
+
+export interface GitHubPullRequestFile {
+  filename: string;
+  previousFilename: string | null;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+  sha: string | null;
+  patch: string | null;
+  patchTruncated: boolean;
+  blobUrl: string | null;
+  rawUrl: string | null;
+}
+
+export interface GitHubPullRequestCommit {
+  sha: string;
+  shortSha: string;
+  message: string;
+  subject: string;
+  author: string;
+  authorEmail: string | null;
+  authorLogin: string | null;
+  authorAvatarUrl: string | null;
+  date: string | null;
+  htmlUrl: string;
+}
+
+export interface GitHubPullRequestReview {
+  id: number;
+  author: string;
+  authorAvatarUrl: string | null;
+  state: string;
+  body: string;
+  commitId: string | null;
+  submittedAt: string | null;
+  htmlUrl: string;
+}
+
+export interface GitHubIssueComment {
+  id: number;
+  author: string;
+  authorAvatarUrl: string | null;
+  body: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+  htmlUrl: string;
+  authorAssociation: string | null;
+}
+
+export interface GitHubReviewComment {
+  id: number | null;
+  nodeId: string | null;
+  author: string;
+  authorAvatarUrl: string | null;
+  body: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+  htmlUrl: string | null;
+  path: string | null;
+  line: number | null;
+  originalLine: number | null;
+  startLine: number | null;
+  side: GitHubDiffSide | null;
+  commitId: string | null;
+  inReplyToId: number | null;
+  diffHunk: string | null;
+}
+
+export interface GitHubReviewThread {
+  id: string | null;
+  resolved: boolean | null;
+  outdated: boolean;
+  path: string | null;
+  line: number | null;
+  startLine: number | null;
+  side: GitHubDiffSide | null;
+  resolvedBy: string | null;
+  commentsTotal: number;
+  commentsTruncated: boolean;
+  comments: GitHubReviewComment[];
+}
+
+export interface GitHubThreadPageInfo { hasNextPage: boolean; endCursor: string | null; }
+export interface GitHubPullRequestFileList { items: GitHubPullRequestFile[]; page: number; perPage: number; hasMore: boolean; }
+export interface GitHubPullRequestCommitList { items: GitHubPullRequestCommit[]; page: number; perPage: number; hasMore: boolean; }
+export interface GitHubPullRequestReviewList { items: GitHubPullRequestReview[]; page: number; perPage: number; hasMore: boolean; }
+export interface GitHubPullRequestCommentList { items: GitHubIssueComment[]; page: number; perPage: number; hasMore: boolean; }
+export interface GitHubReviewThreadList {
+  threads: GitHubReviewThread[];
+  pageInfo: GitHubThreadPageInfo;
+  totalCount: number | null;
+  source: 'graphql' | 'rest';
+  canResolve: boolean;
+  resolvedStateAvailable: boolean;
+  truncated: boolean;
+  note: string | null;
+}
+export interface GitHubPullRequestDetailResponse {
+  ok: true;
+  remote: GitHubRemote;
+  auth: GitHubAuthState;
+  pullRequest: GitHubPullRequestDetail;
+  files: GitHubPullRequestFileList;
+  commits: GitHubPullRequestCommitList;
+  reviews: GitHubPullRequestReviewList;
+  comments: GitHubPullRequestCommentList;
+  threads: GitHubReviewThreadList;
+  rateLimit: GitHubRateLimit | null;
+}
+export interface GitHubPullRequestFilesResponse { ok: true; files: GitHubPullRequestFile[]; page: number; perPage: number; hasMore: boolean; rateLimit: GitHubRateLimit | null; }
+export interface GitHubPullRequestCommitsResponse { ok: true; commits: GitHubPullRequestCommit[]; page: number; perPage: number; hasMore: boolean; rateLimit: GitHubRateLimit | null; }
+export interface GitHubPullRequestReviewsResponse { ok: true; reviews: GitHubPullRequestReview[]; page: number; perPage: number; hasMore: boolean; rateLimit: GitHubRateLimit | null; }
+export interface GitHubPullRequestCommentsResponse { ok: true; comments: GitHubIssueComment[]; page: number; perPage: number; hasMore: boolean; rateLimit: GitHubRateLimit | null; }
+export interface GitHubPullRequestThreadsResponse extends GitHubReviewThreadList { ok: true; rateLimit: GitHubRateLimit | null; }
+export interface GitHubPendingReviewComment {
+  filePath: string;
+  line: number;
+  side: GitHubDiffSide;
+  body: string;
+  startLine?: number;
+  startSide?: GitHubDiffSide;
+  commitId?: string;
+}
+export interface GitHubCreateReviewInput {
+  event: GitHubReviewEvent;
+  body?: string;
+  commitId?: string;
+  comments?: GitHubPendingReviewComment[];
+}
+export interface GitHubCreateReviewResponse { ok: true; review: GitHubPullRequestReview; rateLimit: GitHubRateLimit | null; }
+export interface GitHubCreateIssueCommentInput { body: string; }
+export interface GitHubCreateIssueCommentResponse { ok: true; comment: GitHubIssueComment; rateLimit: GitHubRateLimit | null; }
+export interface GitHubCreateReviewCommentInput {
+  body: string;
+  commitId?: string;
+  filePath: string;
+  line: number;
+  side: GitHubDiffSide;
+  startLine?: number;
+  startSide?: GitHubDiffSide;
+}
+export interface GitHubCreateReviewCommentResponse { ok: true; comment: GitHubReviewComment; rateLimit: GitHubRateLimit | null; }
+export interface GitHubReplyReviewCommentInput { body: string; }
+export interface GitHubReplyReviewCommentResponse { ok: true; comment: GitHubReviewComment; rateLimit: GitHubRateLimit | null; }
+export interface GitHubResolveThreadInput { resolved: boolean; }
+export interface GitHubResolveThreadResponse { ok: true; threadId: string; isResolved: boolean; rateLimit: GitHubRateLimit | null; }
+
 export interface StashInfo { ref: string; hash: string; message: string; date: string; author: string; }
 
 export interface StashDiff { ref: string; patch: string; truncated: boolean; }

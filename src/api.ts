@@ -5,6 +5,11 @@ import type {
   GitHubCreatePullRequestResponse, GitHubPublishInput, GitHubPublishResponse, GitHubPushResponse,
   GitHubOAuthStartResponse, GitHubOAuthPollResponse, GitHubCreateReleaseInput, GitHubCreateReleaseResponse,
   GitHubReleaseAssetResponse, GitHubBranchesResponse, TaskSnapshot, TaskStartedResponse,
+  GitHubPullRequestDetailResponse, GitHubPullRequestFilesResponse, GitHubPullRequestCommitsResponse,
+  GitHubPullRequestReviewsResponse, GitHubPullRequestCommentsResponse, GitHubPullRequestThreadsResponse,
+  GitHubCreateReviewInput, GitHubCreateReviewResponse, GitHubCreateIssueCommentResponse,
+  GitHubCreateReviewCommentInput, GitHubCreateReviewCommentResponse, GitHubReplyReviewCommentResponse,
+  GitHubResolveThreadResponse,
   SearchResponse, FileHistoryResponse, BlameResponse,
   RebaseRange, RebasePreview, RebaseTodoItem, RebaseStartResponse, RebaseRecoverResponse, RebaseCompletion,
 
@@ -205,6 +210,17 @@ export const gitApi = {
   pollGitHubOAuth: (flowId: string) => post<GitHubOAuthPollResponse>('/github/oauth/poll', { flowId }),
   cancelGitHubOAuth: (flowId: string) => post<{ ok: true; status: string }>('/github/oauth/cancel', { flowId }),
   createGitHubRelease: (path: string, payload: GitHubCreateReleaseInput) => post<GitHubCreateReleaseResponse>('/github/releases', { path, ...payload }),
+  githubPullRequest: (path: string, number: number) => get<GitHubPullRequestDetailResponse>('/github/pulls/' + encodeURIComponent(String(number)), { path }),
+  githubPullRequestFiles: (path: string, number: number, page = 1, perPage = 20) => get<GitHubPullRequestFilesResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/files', { path, page, perPage }),
+  githubPullRequestCommits: (path: string, number: number, page = 1, perPage = 20) => get<GitHubPullRequestCommitsResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/commits', { path, page, perPage }),
+  githubPullRequestReviews: (path: string, number: number, page = 1, perPage = 30) => get<GitHubPullRequestReviewsResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/reviews', { path, page, perPage }),
+  githubPullRequestComments: (path: string, number: number, page = 1, perPage = 30) => get<GitHubPullRequestCommentsResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/comments', { path, page, perPage }),
+  githubPullRequestThreads: (path: string, number: number, cursor?: string | null, first = 30) => get<GitHubPullRequestThreadsResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/threads', { path, first, cursor: cursor || undefined }),
+  createGitHubReview: (path: string, number: number, payload: GitHubCreateReviewInput) => post<GitHubCreateReviewResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/reviews', { path, ...payload }),
+  createGitHubPullRequestComment: (path: string, number: number, body: string) => post<GitHubCreateIssueCommentResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/comments', { path, body }),
+  createGitHubReviewComment: (path: string, number: number, payload: GitHubCreateReviewCommentInput) => post<GitHubCreateReviewCommentResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/review-comments', { path, ...payload }),
+  replyGitHubReviewComment: (path: string, number: number, commentId: number, body: string) => post<GitHubReplyReviewCommentResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/review-comments/' + encodeURIComponent(String(commentId)) + '/replies', { path, body }),
+  resolveGitHubReviewThread: (path: string, number: number, threadId: string, resolved: boolean) => post<GitHubResolveThreadResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/threads/' + encodeURIComponent(threadId) + '/resolve', { path, resolved }),
   uploadGitHubReleaseAsset: (path: string, releaseId: number, file: File) => {
     const query = new URLSearchParams({ path, releaseId: String(releaseId), name: file.name });
     return requestRaw<GitHubReleaseAssetResponse>('/api/github/releases/assets?' + query.toString(), file, file.type || 'application/octet-stream');
