@@ -23,9 +23,9 @@ const URL_QUERY_SECRET_RE = /([?&](?:access_token|auth|token|api_key|apikey|pass
 export function hasEmbeddedUrlCredentials(value) {
   const text = String(value ?? '');
   if (!text) return false;
-  // Credential detection must not fail open on long URLs. Returning true for
-  // oversized input makes callers reject it instead of silently allowing it.
-  if (text.length > 4096) return true;
+  // Scan the whole value rather than treating every long string as a
+  // credential: URL callers enforce their own 4096-character limit, while the
+  // bridge may legitimately receive long commit messages and other arguments.
   URL_USERINFO_RE.lastIndex = 0;
   let match;
   while ((match = URL_USERINFO_RE.exec(text))) {

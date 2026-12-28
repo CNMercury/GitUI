@@ -10,7 +10,7 @@ import { createServer as createViteServer } from 'vite';
 import * as git from '../server/git.mjs';
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from '../server/github.mjs';
 import { validateCloneRequest } from '../server/repos.mjs';
-import { createSessionToken, sanitizeErrorText, sanitizeRemoteUrl, sessionTokenMatches } from '../server/security.mjs';
+import { createSessionToken, hasEmbeddedUrlCredentials, sanitizeErrorText, sanitizeRemoteUrl, sessionTokenMatches } from '../server/security.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SANDBOX = path.join(ROOT, '.test-security-sandbox');
@@ -511,6 +511,8 @@ console.log('6 · Git bridge credential boundary and error redaction');
     const secretUrl = 'https://alice:supersecret@example.test/repo.git';
     const urlBlocked = await expectReject(git.runGit(ROOT, ['fetch', secretUrl]), 'GIT_BRIDGE_CREDENTIALS_BLOCKED');
     eq(urlBlocked.status, 500, 'bridge URL credential rejection is explicit');
+    ok(!hasEmbeddedUrlCredentials('x'.repeat(4100)), 'long non-URL bridge text is not misclassified as a credential');
+    ok(hasEmbeddedUrlCredentials('https://alice:supersecret@example.test/' + 'a'.repeat(4100) + '.git'), 'long URL userinfo is still detected for URL validation');
     ok(!fs.existsSync(requestDir) || fs.readdirSync(requestDir).length === 0, 'no bridge request file was written for a credential URL');
     ok(!walk(bridgeDir).some((file) => fs.readFileSync(file, 'utf8').includes('supersecret')), 'bridge directory contains no URL credential');
   } finally {

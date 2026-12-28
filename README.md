@@ -135,7 +135,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 ### 更多能力
 
-- **Git LFS 状态与获取**：新增独立的 Git LFS 页面与 `server/lfs.mjs` 服务。检测 `git-lfs` 是否可用（未安装时返回明确提示，不崩溃、不自动下载或安装）；只读展示 `.gitattributes` 等属性源中的跟踪规则、当前检出的已跟踪文件与缺失对象，大仓库会限制返回数量并标注截断。`获取缺失对象` 仅执行 `git lfs fetch` 下载到本地缓存；`拉取并检出` 在下载后只替换工作区中仍为 LFS 指针的干净文件，本地修改过的文件会被跳过。获取任务复用共享任务注册表，支持进度、取消、超时与仓库级串行；不会上传对象、托管凭据、自动 `migrate` 或修改跟踪规则。
+- **Git LFS 状态与获取**：新增独立的 Git LFS 页面与 `server/lfs.mjs` 服务。检测 `git-lfs` 是否可用（未安装时返回明确提示，不崩溃、不自动下载或安装）；只读展示 `.gitattributes` 等属性源中的跟踪规则、当前检出的已跟踪文件与缺失对象，大仓库会限制返回数量并标注截断。`获取缺失对象` 仅执行 `git lfs fetch` 下载到本地缓存；`拉取并检出` 在下载后只替换工作区中仍为 LFS 指针的干净文件，本地修改过的文件会被跳过。获取任务复用共享任务注册表，支持进度、取消、超时与仓库级串行；不会上传对象、托管凭据、自动 `migrate` 或修改跟踪规则。**已知限制：** 变更页的暂存仍受 Git 属性安全边界保护（`GIT_ATTR_SOURCE` 为空树），不会运行仓库属性声明的 LFS clean 过滤器；需要编辑并提交 LFS 文件内容时，请先在终端执行 `git add` 再回到 Gitrail 提交。LFS 页面当前只负责状态、获取与安全检出，不在此修复范围内。
 - **仓库接入**：输入路径自动识别仓库根目录、可从子目录打开；仓库切换器与最近仓库；初始化新仓库；克隆远程仓库；
 - **一键回退**：时间线选中任意提交 → “回退到此版本” → 选择模式 → 确认；成功后顶部出现“撤销回退”；
 - **安全恢复**：回退前创建内部引用 `refs/gitrail/backups/<timestamp>-<random>` 并保存原暂存区树；
@@ -299,7 +299,7 @@ dist/                   已构建前端（npm start 直接读取）
 
 ```bash
 npm run demo                 # 干净 checkout 先补齐 gitignored 的 demo-repo / demo-origin.git
-npm test                     # 后端总回归：22 个套件，4853 项检查
+npm test                     # 后端总回归：22 个套件，4855 项检查
 npm run build                # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs   # CSS 解析
 # 先启动当前源码构建的服务，然后：
@@ -307,9 +307,9 @@ UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all     # 21 条 happy-dom �
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y    # 真实 Chrome / axe 可访问性 E2E，174 项
 ```
 
-2026-12-28 在 Windows 源码环境：`npm test` 的 22 个后端/后段专项套件（4853 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 174 项通过；`npm run build` 与 `node scripts/check-css.mjs` 通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
+2026-12-28 在 Windows 源码环境：`npm test` 的 22 个后端/后段专项套件（4855 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 174 项通过；`npm run build` 与 `node scripts/check-css.mjs` 通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
 
-**已知范围外：** Git hooks 管理、多远程同步策略、Git 凭据管理、X.509 签名与私钥托管、LFS 上传/migrate、PR auto-merge/管理员绕过/检查重跑等；各条工作流的详细限制见 `docs/w2-*-contract.md` 与 `docs/w2-a6-signing.md`。
+**已知范围外：** Git hooks 管理、多远程同步策略、Git 凭据管理、X.509 签名与私钥托管、LFS 上传/migrate 与编辑后的属性感知暂存、PR auto-merge/管理员绕过/检查重跑等；各条工作流的详细限制见 `docs/` 下的相关契约与集成文档。
 **注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含第二波源码改动，尚未重打包。
 
 `test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；部分 `ui-dom-*` 测试在未设置 `UI_TEST_BASE` 时会自起随机端口的隔离服务。GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。

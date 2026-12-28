@@ -203,7 +203,7 @@ try {
   // 3 · Explicit update checks out the recorded commit (not remote tip).
   actionBtn('libs/alpha', 'update').click();
   await waitFor(() => card('libs/alpha')?.textContent.includes('已就绪') && actionBtn('libs/alpha', 'update')?.disabled === false, 40000, 'alpha ready after update');
-  equal(fs.readFileSync(path.join(repoPath, 'libs/alpha/a.txt'), 'utf8'), 'one\n', 'alpha worktree checked out');
+  equal(fs.readFileSync(path.join(repoPath, 'libs/alpha/a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'one\n', 'alpha worktree checked out (line-ending tolerant)');
   equal(card('libs/alpha').textContent.includes('已就绪'), true, 'alpha state pill is ready');
   equal(card('libs/beta').textContent.includes('未初始化'), true, 'beta untouched by alpha update');
   ok(document.body.textContent.includes('已更新子模块 libs/alpha'), 'update toast shown');
@@ -266,7 +266,7 @@ try {
   await waitFor(() => !card('libs/beta')?.textContent.includes('地址待同步') && actionBtn('libs/beta', 'update')?.disabled === false, 30000, 'sync clears url mismatch');
   actionBtn('libs/beta', 'update').click();
   await waitFor(() => card('libs/beta')?.textContent.includes('已就绪') && actionBtn('libs/beta', 'update')?.disabled === false, 40000, 'beta ready after retry');
-  equal(fs.readFileSync(path.join(repoPath, 'libs/beta/a.txt'), 'utf8'), 'beta two\n', 'beta worktree checked out after retry');
+  equal(fs.readFileSync(path.join(repoPath, 'libs/beta/a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'beta two\n', 'beta worktree checked out after retry (line-ending tolerant)');
   ok(!document.querySelector('.submodule-action-error'), 'error panel cleared after successful retry');
   ok(document.querySelector('.submodule-config__code').textContent.includes('[submodule "libs/beta"]'), '.gitmodules content still shown');
 
