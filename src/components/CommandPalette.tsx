@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Archive, ArrowDown, ArrowUp, CircleAlert, Cloud, Command, CornerDownLeft, FileDiff, FolderOpen, GitBranch, GitFork, Github,
+  Archive, ArrowDown, ArrowUp, CircleAlert, Boxes, Cloud, Command, CornerDownLeft, FileDiff, FolderOpen, GitBranch, GitFork, Github,
+
   GitCommitHorizontal, History, LayoutDashboard, LoaderCircle, Moon, Plus, RefreshCw, Search, ShieldCheck, Sun, Tag, X,
   type LucideIcon,
 } from 'lucide-react';
@@ -33,6 +34,7 @@ const PAGES: Array<{ id: PageId; label: string; icon: LucideIcon; keywords: stri
   { id: 'recovery', label: '恢复中心', icon: ShieldCheck, keywords: 'recovery backup restore stash 恢复 备份 回退 撤销 自动储藏' },
   { id: 'worktrees', label: '工作树', icon: GitFork, keywords: 'worktree worktrees 工作树 多工作区 并行' },
   { id: 'remotes', label: '远程', icon: Cloud, keywords: 'remote fetch push pull 同步' },
+  { id: 'submodules', label: '子模块', icon: Boxes, keywords: 'submodule gitlink gitmodules 子模块 依赖' },
   { id: 'github', label: 'GitHub', icon: Github, keywords: 'github pull request pr issue 协作 拉取请求 议题' },
   { id: 'reflog', label: '引用日志', icon: History, keywords: 'reflog undo 恢复' },
 ];

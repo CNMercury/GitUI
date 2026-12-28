@@ -17,6 +17,7 @@ import type {
   SearchResponse, FileHistoryResponse, BlameResponse,
   RebaseRange, RebasePreview, RebaseTodoItem, RebaseStartResponse, RebaseRecoverResponse, RebaseCompletion,
   WorktreesResponse, CreateWorktreeInput, CreateWorktreeResponse, RemoveWorktreeResponse, PruneWorktreesResponse,
+  SubmodulesOverview, SubmoduleActionResult,
 
 } from './types';
 
@@ -239,6 +240,11 @@ export const gitApi = {
   },
   createStash: (path: string, payload: { message: string; includeUntracked: boolean }) => post<ActionResponse>('/stashes/create', { path, ...payload }),
   stashAction: (path: string, ref: string, action: 'pop' | 'apply' | 'drop') => post<ActionResponse>('/stashes/action', { path, ref, action }),
+  submodules: (path: string) => get<SubmodulesOverview>('/submodules', { path }),
+  initSubmodules: (path: string, paths: string[]) => post<SubmoduleActionResult>('/submodules/init', { path, paths }),
+  updateSubmodules: (path: string, paths: string[], recursive = false) => post<SubmoduleActionResult>('/submodules/update', { path, paths, recursive }),
+  syncSubmodules: (path: string, paths: string[]) => post<SubmoduleActionResult>('/submodules/sync', { path, paths }),
+  removeSubmodule: (path: string, submodulePath: string, force = false) => post<SubmoduleActionResult>('/submodules/remove', { path, submodulePath, force }),
   forgetRepo: (path: string) => post<{ ok: true; recents: unknown[] }>('/repos/forget', { path }),
   worktrees: (path: string) => get<WorktreesResponse>('/worktrees', { path }),
   createWorktree: (path: string, payload: CreateWorktreeInput) => post<CreateWorktreeResponse>('/worktrees/create', { path, ...payload }),

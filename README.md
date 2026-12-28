@@ -107,6 +107,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | **储藏** | 储藏当前更改（可包含未跟踪文件），查看逐行差异、应用、恢复并移除、删除；冲突会引导到变更页，储藏仍保留 |
 | **工作树** | 列出同一仓库的主工作区与关联工作树（路径、分支、HEAD、锁定与工作区脏状态）；新建工作树时可选已有本地分支或新建分支（可选起点），切换窗口前给出明确提示；安全移除（脏 / 锁定需显式强制确认）与清理失效记录（prune）；拒绝移除主工作区或当前窗口工作树，支持含空格与中文的路径 |
 | **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
+| **子模块** | 展示 `.gitmodules` 与 gitlink（160000）状态、检出提交偏差与本地修改；显式初始化、更新、同步地址与移除；默认不递归，失败保留现场可重试；不会把 gitlink 当普通文件读取 |
 | **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request；打开开放 Pull Request 的详情，读取描述、文件 diff、提交、审查结论、会话评论与行内讨论，支持发表评论、提交审查（评论/批准/请求修改）、行内评论、回复以及解决/重开讨论；分页查看 Issue 详情与评论，并在登录后新建/编辑 Issue、维护标签与指派人、发表评论、关闭或重开 Issue（匿名可读公开仓库，写操作需要当前 GitHub 凭据） |
 
 | **引用日志** | HEAD 的提交、切换、重置等移动记录；可把任意旧状态设为当前版本（同样有备份与撤销） |
@@ -129,7 +130,8 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 ### 尚未支持的 Git 能力（路线图）
 
 当前明确未提供：
-submodule、Git LFS、Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
+Git LFS、Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
+
 多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成。
 
 ## 一键回退的三种方式
@@ -156,6 +158,7 @@ submodule、Git LFS、Git hooks 管理、bisect UI；强推（force push / force
 - `/api/diff` 只读取当前变更列表中的文件，拒绝 `.git` 内部路径、符号链接与指向仓库外的实际路径；
 - 所有 Git 调用使用参数数组（`execFile`）或等价的 spawn 参数传递，不拼接 shell 字符串；
 - 所有 Git 调用都在命令级覆盖 `core.hooksPath`（指向不存在的位置）与 `core.fsmonitor=false`，并给提交详情 diff 加 `--no-ext-diff --no-textconv`：即使仓库本地配置了恶意 hooks、fsmonitor 或 textconv 命令，Gitrail 也不会执行；
+- 子模块操作同样继承上述边界：`.gitmodules` 中的地址只允许 HTTPS / HTTP / SSH / Git / file、SCP 形式与 `./` `../` 相对地址，拒绝 `ext::` 等 remote helper，并在更新时用 `GIT_ALLOW_PROTOCOL` 收紧协议；更新固定显式 `--checkout`，不会执行 `.gitmodules` / `.git/config` 中的自定义 update 命令；默认不递归，子模块有未提交修改时拒绝更新/非强制移除并保留现场；更新失败保留已有检出，修复地址或网络后可重试；`remove` 需要确认，脏子模块需要显式强制确认；
 - 错误响应不返回内部堆栈；未预期异常统一为通用 500，Git 错误和 API 错误中的 URL 凭据、Authorization/Bearer 头与 GitHub 令牌会被脱敏后再返回；
 - 写入型操作按仓库串行排队，减少多个按钮并发导致的索引锁冲突；
 - 危险动作（丢弃改动、删除未跟踪文件、删除分支/标签/远程、中止冲突操作）都要求确认；
@@ -197,6 +200,7 @@ src/                    React 19 + TypeScript 前端
   styles/               设计令牌与分模块原生 CSS（浅/深两套主题）
 server/                 Express 5 + 原生 ESM
   git.mjs               全部 Git CLI 能力 + 可写性探针 + 错误翻译
+  submodules.mjs        子模块状态/偏差/本地修改检查与显式 init/update/sync/remove（参数数组、无 shell）
   github.mjs            GitHub 凭据发现、REST 适配、OAuth 设备码、Releases 与产物上传、PR 创建、推送/发布与错误映射
   github-url.mjs        GitHub 远程 URL 解析（HTTPS / SSH / SCP 形式）
   repos.mjs             初始化 / 克隆仓库
@@ -217,6 +221,8 @@ scripts/
   test-rebase.mjs       交互式变基专项后端测试（Todo / 预览 / 冲突继续跳过中止 / 备份恢复）
   test-github.mjs       GitHub 适配层测试（模拟 REST 响应，不触网）
   test-security.mjs     W1 安全边界：令牌/流式上传/hooks/fsmonitor/OAuth 并发/state 并发/bridge/脱敏/Vite 代理
+  test-submodules.mjs   A2 子模块专项：缺失 .gitmodules、URL/路径校验、锁、网络失败重试、脏修改、移除与 hooks/filters 边界
+  ui-dom-submodules.mjs A2 子模块 happy-dom 界面流程（自带临时服务，不触碰 4173）
   ui-dom-*.mjs          以 happy-dom 驱动真实构建产物的界面交互测试
   git-worker.ps1        可选：Node 无法创建子进程的受限宿主使用的 Git 文件桥 worker
 assets/                 浏览器/Windows 图标源文件
@@ -241,9 +247,8 @@ dist/                   已构建前端（npm start 直接读取）
  - 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消；只允许最新启动的流生效，旧流迟到的轮询结果会被丢弃，界面展示的权限范围与 `oauth.scope` 一致）。
 - GitHub PR 审阅（W2 G1）：`GET /api/github/pulls/:number`（详情聚合）、`GET /api/github/pulls/:number/files|commits|reviews|comments|threads`（分页/游标）、`POST /api/github/pulls/:number/reviews|comments|review-comments`、`POST /api/github/pulls/:number/review-comments/:commentId/replies`、`POST /api/github/pulls/:number/threads/:threadId/resolve`；完整字段、错误码与匿名/登录差异见 `docs/w2-github-pr-contract.md`。
-- GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）；
 - GitHub Issue：`GET /api/github/issues?path=…&state=open|closed|all&page=…&per_page=…`（分页 Issue 列表，过滤 Pull Request）、`GET /api/github/issue?path=…&number=…`（Issue 详情）、`GET /api/github/issue/comments?path=…&number=…&page=…&per_page=…`（分页评论）、`GET /api/github/issue-options?path=…`（仓库标签与可指派成员）；写入（需要连接 GitHub 且具备目标仓库 Issues 读写权限或 repo 范围）：`POST /api/github/issues`（新建）、`POST /api/github/issue/update`（仅更新提交的标题/正文/状态/标签/指派人字段）、`POST /api/github/issue/comments`（发表评论）。匿名仅可读取；失败保留前端草稿，403/404/422/限流返回可操作的中文说明。
-
+- 子模块：`GET /api/submodules?path=…`（`.gitmodules`、gitlink、检出/提交偏差/本地修改/地址不一致/操作锁）；`POST /api/submodules/init|update|sync|remove`（显式操作；`update` 默认不递归，可显式 `recursive: true` 递归更新已初始化的嵌套子模块；`remove` 使用 `submodulePath`，脏子模块需要 `force: true`）。
 
 
 `GET /api/repo` 的返回包含 `writable`（在 `.git` 中创建并删除一个探针文件的真实可写检测）。
@@ -258,6 +263,8 @@ npm run test:github:pr      # W2 G1 PR 审阅后端：mock 服务单测 + 路由
 UI_TEST_BASE=http://127.0.0.1:4397 npm run test:ui:github:pr  # 需先启动隔离端口的当前构建服务
 npm run test:worktrees      # 工作树后端专项（路径校验 / 脏与锁定 / 主工作区拒绝 / prune / 令牌 / 脱敏）
 npm run test:ui:worktrees   # 工作树 happy-dom 回归（自托管临时服务与临时仓库，不依赖 4173）
+npm run test:submodule      # A2 子模块后端专项（临时仓库/临时服务，不触网）
+npm run test:ui:submodule   # A2 子模块 happy-dom 回归（自动启动临时服务，不触碰 4173）
 
 # 先启动当前源码构建的服务，然后：
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 11 条 happy-dom 界面流程，共 530 项

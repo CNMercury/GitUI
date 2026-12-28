@@ -30,6 +30,8 @@ import {
 import { registerPatchRoutes } from './patch-ops.mjs';
 import { registerRecoveryRoutes, restoreRollback } from './recovery.mjs';
 import { registerWorktreeRoutes } from './worktrees.mjs';
+import { registerSubmoduleRoutes } from './submodules.mjs';
+
 
 const github = createGitHubService();
 const oauthStateReady = (async () => {
@@ -752,6 +754,8 @@ app.post('/api/stashes/action', wrap(async (req, res) => {
 
 registerRecoveryRoutes(app, { wrap, rootOf, mutate });
 registerWorktreeRoutes(app, { wrap, rootOf, mutate });
+registerSubmoduleRoutes(app, { wrap, rootOf, mutate });
+
 
 app.post('/api/repos/forget', wrap(async (req, res) => {
   const recents = await forgetRepo(String(req.body?.path || ''));

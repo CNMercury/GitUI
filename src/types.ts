@@ -1,4 +1,4 @@
-export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'recovery' | 'worktrees' | 'remotes' | 'github' | 'reflog';
+export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'recovery' | 'worktrees' | 'submodules' | 'remotes' | 'github' | 'reflog';
 
 export interface OperationState {
   type: 'rebase' | 'merge' | 'cherry-pick' | 'revert' | 'bisect' | string;
@@ -894,4 +894,90 @@ export interface PrunedWorktreeSummary {
 
 export interface PruneWorktreesResponse { ok: true; pruned: PrunedWorktreeSummary[]; remaining: number; }
 
+export type SubmoduleState = 'initialized' | 'pending' | 'uninitialized' | 'conflict' | 'config-only' | 'removed';
 
+export interface SubmoduleDirtyFile { path: string; code: string; origPath?: string | null; }
+
+export interface SubmoduleDirtyState {
+  dirty: boolean;
+  unknown?: boolean;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  conflicted: number;
+  files: SubmoduleDirtyFile[];
+  truncated: boolean;
+}
+
+export interface SubmoduleEntry {
+  path: string;
+  kind: 'gitlink';
+  name: string;
+  configured: boolean;
+  url: string | null;
+  branch: string | null;
+  update: string | null;
+  urlValid: boolean;
+  urlError: string | null;
+  indexSha: string | null;
+  headSha: string | null;
+  gitlinkInIndex: boolean;
+  gitlinkInHead: boolean;
+  state: SubmoduleState;
+  registered: boolean;
+  checkedOut: boolean;
+  checkedOutSha: string | null;
+  submoduleBranch: string | null;
+  detached: boolean;
+  dirty: SubmoduleDirtyState;
+  ahead: number | null;
+  behind: number | null;
+  expectedCommitPresent: boolean | null;
+  commitMismatch: boolean;
+  urlMismatch: boolean;
+  configuredUrl: string | null;
+  actualRemoteUrl: string | null;
+  parentStatus: { code: string; staged: boolean; unstaged: boolean; conflicted: boolean };
+  submoduleLocked: boolean;
+  parentLocked: boolean;
+  issues: string[];
+}
+
+export interface SubmoduleIssue { code: string; message: string; }
+
+export interface SubmoduleSummary {
+  total: number;
+  initialized: number;
+  pending: number;
+  uninitialized: number;
+  dirty: number;
+  conflicted: number;
+  mismatched: number;
+  unconfigured: number;
+  configOnly: number;
+  invalidUrls: number;
+  locked: number;
+}
+
+export interface SubmodulesOverview {
+  hasGitmodules: boolean;
+  gitmodules: { exists: boolean; content: string; truncated: boolean; unsafe: boolean };
+  entries: SubmoduleEntry[];
+  issues: SubmoduleIssue[];
+  summary: SubmoduleSummary;
+  recursion: { default: boolean; supported: boolean };
+}
+
+export type SubmoduleAction = 'init' | 'update' | 'sync' | 'remove';
+
+export interface SubmoduleActionResult {
+  ok: true;
+  action: SubmoduleAction;
+  paths: string[];
+  recursive?: boolean;
+  force?: boolean;
+  removedGitDir?: boolean;
+  warnings?: string[];
+  output: string;
+  overview: SubmodulesOverview;
+}
