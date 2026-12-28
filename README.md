@@ -105,6 +105,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | **分支** | 本地 / 远程分支卡片，切换、合并到当前、变基当前到目标、重命名、安全或强制删除、从远程跟踪分支创建本地分支；领先 / 落后 / 已合并状态 |
 | **标签** | 附注与轻量标签卡片、版本说明、查看目标提交、从此标签新建分支、删除标签 |
 | **储藏** | 储藏当前更改（可包含未跟踪文件），查看逐行差异、应用、恢复并移除、删除；冲突会引导到变更页，储藏仍保留 |
+| **工作树** | 列出同一仓库的主工作区与关联工作树（路径、分支、HEAD、锁定与工作区脏状态）；新建工作树时可选已有本地分支或新建分支（可选起点），切换窗口前给出明确提示；安全移除（脏 / 锁定需显式强制确认）与清理失效记录（prune）；拒绝移除主工作区或当前窗口工作树，支持含空格与中文的路径 |
 | **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
 | **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request；打开开放 Pull Request 的详情，读取描述、文件 diff、提交、审查结论、会话评论与行内讨论，支持发表评论、提交审查（评论/批准/请求修改）、行内评论、回复以及解决/重开讨论；分页查看 Issue 详情与评论，并在登录后新建/编辑 Issue、维护标签与指派人、发表评论、关闭或重开 Issue（匿名可读公开仓库，写操作需要当前 GitHub 凭据） |
 
@@ -122,12 +123,13 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - **交互式变基与提交历史编辑**：从时间线“交互式变基”按钮或提交详情菜单进入，选择最早要改写的提交，在待办列表中为每个提交设置 `pick` / `reword` / `squash` / `fixup` / `drop`，用上移 / 下移按钮重排，并可编辑改词与压缩后的提交信息。点击“预览变更”先查看将生成的提交历史与统计（不改动仓库），确认后才执行。运行前会把原 HEAD 备份到 `refs/gitrail/rebase-backups/…`；冲突时顶部横幅显示“第 x/y 步”与当前动作，可继续、跳过或中止（中止恢复原 HEAD）；跳过 squash/fixup 组的组长会被拒绝，避免把后续提交并入更早提交；无冲突直达完成或经冲突继续/跳过完成后，都可从完成面板恢复变基前状态。仅支持线性历史（不含合并提交）且要求工作区没有未提交的改动，一次最多 120 个提交；
 
 - **提交级操作**：拣选（合并提交取第一父主线）、还原（生成反向提交）、分离 HEAD 检出；
+- **工作树管理**：侧栏“工作树”页展示 `git worktree list` 的路径、分支、HEAD、锁定原因与工作区更改统计；可在新工作树中新建分支（从 HEAD 或已有本地分支起步）或检出未占用的已有本地分支；创建 / 移除 / prune 都不切换当前窗口的仓库，只有确认“打开工作树”才会切换。主工作区与当前窗口工作树不可移除；脏工作树与锁定工作树需要强制确认（锁定需双重 `--force`）；目录缺失的记录只能通过 prune 清理且保留分支；失效且锁定的记录需先在终端执行 `git worktree unlock`；
 - **导入演示数据**：Aster Notes 演示仓库包含真实分支、合并、标签、远程、储藏与未提交改动。
 
 ### 尚未支持的 Git 能力（路线图）
 
 当前明确未提供：
-submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
+submodule、Git LFS、Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
 多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成。
 
 ## 一键回退的三种方式
@@ -157,6 +159,7 @@ submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force p
 - 错误响应不返回内部堆栈；未预期异常统一为通用 500，Git 错误和 API 错误中的 URL 凭据、Authorization/Bearer 头与 GitHub 令牌会被脱敏后再返回；
 - 写入型操作按仓库串行排队，减少多个按钮并发导致的索引锁冲突；
 - 危险动作（丢弃改动、删除未跟踪文件、删除分支/标签/远程、中止冲突操作）都要求确认；
+- 工作树写操作（create / remove / prune）同样要求会话令牌并按仓库排队：只接受绝对路径（可含空格与中文、可 `~` 展开），拒绝已存在、位于现有仓库/工作树内部或含控制字符的路径；主工作区与当前窗口工作树始终拒绝移除；脏 / 锁定状态需要显式强制确认，缺失目录只能 prune；错误信息不回显绝对路径、令牌或堆栈；
 - 拉取固定 `--ff-only`，不会在背后制造合并提交；推送在落后于远程时被禁用；不提供强推，GitHub 页拒绝非快进更新；
 - “发布到 GitHub”只在用户打开弹窗并确认后创建仓库，默认私有；创建成功但推送失败时会保留已添加的远程，便于修复凭据后重试；
 - 回退 `hard` 前自动把未提交更改（包括未跟踪文件）存入一条新储藏；发生冲突会留下可恢复现场；
@@ -199,6 +202,8 @@ server/                 Express 5 + 原生 ESM
   repos.mjs             初始化 / 克隆仓库
   state.mjs             最近仓库状态与 OAuth Client ID 持久化（损坏文件备份隔离并提示）
   security.mjs          启动会话令牌、常量时间比较、URL 凭据检查与错误文本脱敏
+  worktrees.mjs         工作树服务与路由：列表状态、创建、安全移除、prune、路径校验与错误脱敏
+
   index.mjs             本地 REST API、嵌入式静态资源、端口回退、启动器
   paths.mjs / version.mjs  源码与 SEA 模式路径适配 / 版本号
 scripts/
@@ -251,6 +256,9 @@ npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
 npm run test:github:pr      # W2 G1 PR 审阅后端：mock 服务单测 + 路由 session-token 回归
 UI_TEST_BASE=http://127.0.0.1:4397 npm run test:ui:github:pr  # 需先启动隔离端口的当前构建服务
+npm run test:worktrees      # 工作树后端专项（路径校验 / 脏与锁定 / 主工作区拒绝 / prune / 令牌 / 脱敏）
+npm run test:ui:worktrees   # 工作树 happy-dom 回归（自托管临时服务与临时仓库，不依赖 4173）
+
 # 先启动当前源码构建的服务，然后：
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 11 条 happy-dom 界面流程，共 530 项
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项

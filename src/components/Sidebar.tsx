@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  Archive, ChevronDown, Cloud, Command, FileDiff, FolderGit2, FolderOpen, GitBranch, Github,
+  Archive, ChevronDown, Cloud, Command, FileDiff, FolderGit2, FolderOpen, GitBranch, GitFork, Github,
   GitCommitHorizontal, History, LayoutDashboard, Moon, Settings, ShieldCheck, Sun, Tag, X, type LucideIcon,
 
 } from 'lucide-react';
@@ -27,6 +27,7 @@ const LIBRARY: NavDef[] = [
   { id: 'tags', label: '标签', icon: Tag },
   { id: 'stashes', label: '储藏', icon: Archive },
   { id: 'recovery', label: '恢复中心', icon: ShieldCheck },
+  { id: 'worktrees', label: '工作树', icon: GitFork },
   { id: 'remotes', label: '远程', icon: Cloud },
   { id: 'github', label: 'GitHub', icon: Github },
   { id: 'reflog', label: '引用日志', icon: History },
