@@ -31,6 +31,7 @@ import { registerPatchRoutes } from './patch-ops.mjs';
 import { registerRecoveryRoutes, restoreRollback } from './recovery.mjs';
 import { registerWorktreeRoutes } from './worktrees.mjs';
 import { registerSubmoduleRoutes } from './submodules.mjs';
+import { registerLfsRoutes } from './lfs.mjs';
 
 
 const github = createGitHubService();
@@ -755,6 +756,7 @@ app.post('/api/stashes/action', wrap(async (req, res) => {
 registerRecoveryRoutes(app, { wrap, rootOf, mutate });
 registerWorktreeRoutes(app, { wrap, rootOf, mutate });
 registerSubmoduleRoutes(app, { wrap, rootOf, mutate });
+registerLfsRoutes(app, { wrap, rootOf, tasks, withLockAbortable });
 
 
 app.post('/api/repos/forget', wrap(async (req, res) => {

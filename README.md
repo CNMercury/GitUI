@@ -107,6 +107,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | **储藏** | 储藏当前更改（可包含未跟踪文件），查看逐行差异、应用、恢复并移除、删除；冲突会引导到变更页，储藏仍保留 |
 | **工作树** | 列出同一仓库的主工作区与关联工作树（路径、分支、HEAD、锁定与工作区脏状态）；新建工作树时可选已有本地分支或新建分支（可选起点），切换窗口前给出明确提示；安全移除（脏 / 锁定需显式强制确认）与清理失效记录（prune）；拒绝移除主工作区或当前窗口工作树，支持含空格与中文的路径 |
 | **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
+| **Git LFS** | 检测本机 `git-lfs`；查看跟踪规则、已跟踪文件与缺失对象；安全获取缺失对象或“拉取并检出”（只替换未修改的 LFS 指针文件）；缺失依赖给出明确提示且不会自动安装；获取任务支持进度、取消与超时 |
 | **子模块** | 展示 `.gitmodules` 与 gitlink（160000）状态、检出提交偏差与本地修改；显式初始化、更新、同步地址与移除；默认不递归，失败保留现场可重试；不会把 gitlink 当普通文件读取 |
 | **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request；打开开放 Pull Request 的详情，读取描述、文件 diff、提交、审查结论、会话评论与行内讨论，支持发表评论、提交审查（评论/批准/请求修改）、行内评论、回复以及解决/重开讨论；分页查看 Issue 详情与评论，并在登录后新建/编辑 Issue、维护标签与指派人、发表评论、关闭或重开 Issue（匿名可读公开仓库，写操作需要当前 GitHub 凭据） |
 
@@ -116,6 +117,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 ### 更多能力
 
+- **Git LFS 状态与获取**：新增独立的 Git LFS 页面与 `server/lfs.mjs` 服务。检测 `git-lfs` 是否可用（未安装时返回明确提示，不崩溃、不自动下载或安装）；只读展示 `.gitattributes` 等属性源中的跟踪规则、当前检出的已跟踪文件与缺失对象，大仓库会限制返回数量并标注截断。`获取缺失对象` 仅执行 `git lfs fetch` 下载到本地缓存；`拉取并检出` 在下载后只替换工作区中仍为 LFS 指针的干净文件，本地修改过的文件会被跳过。获取任务复用共享任务注册表，支持进度、取消、超时与仓库级串行；不会上传对象、托管凭据、自动 `migrate` 或修改跟踪规则。
 - **仓库接入**：输入路径自动识别仓库根目录、可从子目录打开；仓库切换器与最近仓库；初始化新仓库；克隆远程仓库；
 - **一键回退**：时间线选中任意提交 → “回退到此版本” → 选择模式 → 确认；成功后顶部出现“撤销回退”；
 - **安全恢复**：回退前创建内部引用 `refs/gitrail/backups/<timestamp>-<random>` 并保存原暂存区树；
@@ -130,7 +132,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 ### 尚未支持的 Git 能力（路线图）
 
 当前明确未提供：
-Git LFS、Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
+Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
 
 多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成。
 
@@ -157,6 +159,7 @@ Git LFS、Git hooks 管理、bisect UI；强推（force push / force-with-lease�
 - Release 产物上传在读 body 前完成令牌与大小校验，`req` 作为有界的字节流直接交给 `fetch` 转发（不再用 `express.raw` 整段缓冲）；已知超限的 `Content-Length` 在未读取 body 时即返回 413；
 - `/api/diff` 只读取当前变更列表中的文件，拒绝 `.git` 内部路径、符号链接与指向仓库外的实际路径；
 - 所有 Git 调用使用参数数组（`execFile`）或等价的 spawn 参数传递，不拼接 shell 字符串；
+- Git LFS 安全边界：只允许只读的 `git lfs version` / `track` / `ls-files`（旧版纯文本回退会读取 `git lfs env` 的本地对象目录判断缺失，不返回该绝对路径）与参数数组形式的 `git lfs fetch`；不安装、不上传、不迁移、不修剪；`pull` 不调用会绕过属性边界触发仓库本地 `filter.lfs.*` 的 `git lfs pull/checkout`，而是只替换工作区中未修改的 LFS 指针文件（跳过符号链接、仓库外路径、`.git`/`.gitrail` 和本地修改文件）；仓库本地配置的 `lfs.standalonetransferagent` 与 `lfs.customtransfer.*.path` 会被拒绝并在页面告警，避免执行任意传输代理；LFS 路由错误统一脱敏绝对路径、凭据与堆栈；
 - 所有 Git 调用都在命令级覆盖 `core.hooksPath`（指向不存在的位置）与 `core.fsmonitor=false`，并给提交详情 diff 加 `--no-ext-diff --no-textconv`：即使仓库本地配置了恶意 hooks、fsmonitor 或 textconv 命令，Gitrail 也不会执行；
 - 子模块操作同样继承上述边界：`.gitmodules` 中的地址只允许 HTTPS / HTTP / SSH / Git / file、SCP 形式与 `./` `../` 相对地址，拒绝 `ext::` 等 remote helper，并在更新时用 `GIT_ALLOW_PROTOCOL` 收紧协议；更新固定显式 `--checkout`，不会执行 `.gitmodules` / `.git/config` 中的自定义 update 命令；默认不递归，子模块有未提交修改时拒绝更新/非强制移除并保留现场；更新失败保留已有检出，修复地址或网络后可重试；`remove` 需要确认，脏子模块需要显式强制确认；
 - 错误响应不返回内部堆栈；未预期异常统一为通用 500，Git 错误和 API 错误中的 URL 凭据、Authorization/Bearer 头与 GitHub 令牌会被脱敏后再返回；
@@ -202,6 +205,7 @@ server/                 Express 5 + 原生 ESM
   git.mjs               全部 Git CLI 能力 + 可写性探针 + 错误翻译
   submodules.mjs        子模块状态/偏差/本地修改检查与显式 init/update/sync/remove（参数数组、无 shell）
   github.mjs            GitHub 凭据发现、REST 适配、OAuth 设备码、Releases 与产物上传、PR 创建、推送/发布与错误映射
+  lfs.mjs               Git LFS 检测、只读状态、参数数组 fetch、安全指针检出与自定义传输代理拦截
   github-url.mjs        GitHub 远程 URL 解析（HTTPS / SSH / SCP 形式）
   repos.mjs             初始化 / 克隆仓库
   state.mjs             最近仓库状态与 OAuth Client ID 持久化（损坏文件备份隔离并提示）
@@ -223,7 +227,10 @@ scripts/
   test-security.mjs     W1 安全边界：令牌/流式上传/hooks/fsmonitor/OAuth 并发/state 并发/bridge/脱敏/Vite 代理
   test-submodules.mjs   A2 子模块专项：缺失 .gitmodules、URL/路径校验、锁、网络失败重试、脏修改、移除与 hooks/filters 边界
   ui-dom-submodules.mjs A2 子模块 happy-dom 界面流程（自带临时服务，不触碰 4173）
+  test-lfs.mjs          Git LFS 专项：缺失依赖/状态/缺失对象/fetch 进度与取消超时/安全检出/安全边界/HTTP API
+
   ui-dom-*.mjs          以 happy-dom 驱动真实构建产物的界面交互测试
+  ui-dom-lfs.mjs        Git LFS 页面 happy-dom 回归：状态、缺失对象、进度取消、安全拉取与缺失依赖提示
   git-worker.ps1        可选：Node 无法创建子进程的受限宿主使用的 Git 文件桥 worker
 assets/                 浏览器/Windows 图标源文件
 build-exe/              EXE 构建中间产物
@@ -239,6 +246,7 @@ dist/                   已构建前端（npm start 直接读取）
 
 - 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；`GET /api/repo` 同时返回 `capabilities`（统一的按钮可用性模型：每个动作是否可用及不可用原因）；
 - 异步任务：`POST /api/sync` 与 `POST /api/repos/clone` 返回 `202 { taskId, task }`；`GET /api/tasks/:id` 查询结果，`POST /api/tasks/:id/cancel` 取消并等待子进程树结束；拉取的网络 fetch 阶段可取消，已进入本地 fast-forward 的临界阶段会完成并如实记为 succeeded；克隆先写入同目录的私有 `.gitrail-clone-*` 暂存目录，成功才发布到目标路径；`GET /api/tasks?path=…` 列出最近任务。任务状态为 `running | succeeded | failed | cancelled`；同步失败/取消后新出现的 Git 锁与临时对象只记录为待检查候选，不自动删除（不能证明属于本任务）；
+- Git LFS：`GET /api/lfs/status?path=…` 返回 `available`/`version`、跟踪规则、已跟踪文件、缺失对象、远程名称、截断信息与告警（缺失依赖返回 200 且 `available:false`）；`POST /api/lfs/fetch` 与 `POST /api/lfs/pull`（`{ path, remoteName? }`）经会话令牌校验和远程/输入校验后返回 `202 { taskId, task }`，共用 `/api/tasks/:id` 查询进度与取消；`pull` 的安全检出结果包含 `checkedOut/skipped/unresolved`。
 - 自动刷新：`GET /api/events?path=…` 是 SSE 流，文件监听经 250ms 尾沿防抖、1200ms 最大等待后推送 `repo-changed` 事件；运行期监听错误会发送 `watch-error` 并带退避重启，恢复后补发一次刷新；前端再以 300ms 防抖合并刷新；
 - 读取：`GET /api/history`、`/api/commit`、`/api/status`、`/api/diff`、`/api/branches`、`/api/tags`、`/api/remotes`、`/api/stashes`、`/api/stashes/diff`、`/api/reflog`；
 - 全历史搜索与文件追溯：`GET /api/search`（`q`、`scope=all|current`、`limit`、`skip`，返回提交、分支、标签、作者、路径命中与分页信息）、`GET /api/file-history`（`file`、`rev` 或 `all=1`、`follow`、`limit`、`skip`；默认跟随重命名）、`GET /api/blame`（`file`、`rev`，逐行返回提交、作者、时间与内容）；
@@ -256,7 +264,9 @@ dist/                   已构建前端（npm start 直接读取）
 ## 验证
 
 ```bash
-npm test                    # 后端总回归：197 Git + 418 GitHub + 130 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置
+npm test                    # 后端总回归：197 Git + 418 GitHub + 130 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置 + 217 Git LFS
+npm run test:lfs            # Git LFS 专项：缺失依赖、状态/缺失对象、fetch 进度/取消/超时、安全检出、安全边界与 HTTP API
+
 npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
 npm run test:github:pr      # W2 G1 PR 审阅后端：mock 服务单测 + 路由 session-token 回归
@@ -267,13 +277,15 @@ npm run test:submodule      # A2 子模块后端专项（临时仓库/临时服�
 npm run test:ui:submodule   # A2 子模块 happy-dom 回归（自动启动临时服务，不触碰 4173）
 
 # 先启动当前源码构建的服务，然后：
-UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 11 条 happy-dom 界面流程，共 530 项
+UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 12 条 happy-dom 界面流程（含 Git LFS 流程）
+UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:lfs    # Git LFS 页面专项回归
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项
 ```
 
 2026-12-26 在 Windows 源码环境：以上 `npm test` 通过；`npm run test:ui:all` 的 11 条流程（42+19+13+10+6+40+129+51+75+129+16 项）通过；`test:ui:readonly` 在可写环境自动跳过；`npm run test:ui:a11y` 的真实 Chrome E2E 174 项通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
 
 **尚未完成的质量债：** `pull` 本地快进临界阶段取消、拖拽排序、自动刷新部分边界仍待后续处理。
+
 **注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含本分支的安全与工作流修复，尚未重打包。
 
 `test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。

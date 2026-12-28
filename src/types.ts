@@ -1,4 +1,4 @@
-export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'recovery' | 'worktrees' | 'submodules' | 'remotes' | 'github' | 'reflog';
+export type PageId = 'timeline' | 'overview' | 'changes' | 'branches' | 'tags' | 'stashes' | 'recovery' | 'worktrees' | 'submodules' | 'remotes' | 'github' | 'reflog' | 'lfs';
 
 export interface OperationState {
   type: 'rebase' | 'merge' | 'cherry-pick' | 'revert' | 'bisect' | string;
@@ -981,3 +981,49 @@ export interface SubmoduleActionResult {
   output: string;
   overview: SubmodulesOverview;
 }
+
+export interface LfsPattern {
+  pattern: string;
+  source: string;
+  lockable: boolean;
+}
+
+export interface LfsFile {
+  path: string;
+  oid: string;
+  size: number | null;
+  oidType: string;
+  downloaded: boolean;
+}
+
+export interface LfsWarning {
+  code: string;
+  message: string;
+}
+
+export interface LfsSummary {
+  patterns: number;
+  files: number;
+  downloaded: number;
+  missing: number;
+}
+
+export interface LfsStatus {
+  available: boolean;
+  version: string | null;
+  code: string | null;
+  message: string | null;
+  checkedAt: string;
+  limit: number;
+  patterns: LfsPattern[];
+  patternsTruncated: boolean;
+  files: LfsFile[];
+  missing: LfsFile[];
+  missingTruncated: boolean;
+  truncated: boolean;
+  summary: LfsSummary;
+  remotes: string[];
+  warnings: LfsWarning[];
+}
+
+export type LfsAction = 'fetch' | 'pull';

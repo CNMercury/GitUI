@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Archive, Boxes, ChevronDown, Cloud, Command, FileDiff, FolderGit2, FolderOpen, GitBranch, GitFork, Github,
 
-  GitCommitHorizontal, History, LayoutDashboard, Moon, Settings, ShieldCheck, Sun, Tag, X, type LucideIcon,
+  GitCommitHorizontal, History, LayoutDashboard, Moon, Package, Settings, ShieldCheck, Sun, Tag, X, type LucideIcon,
+
 
 } from 'lucide-react';
 import { LogoMark, Wordmark } from './Logo';
@@ -31,6 +32,8 @@ const LIBRARY: NavDef[] = [
   { id: 'worktrees', label: '工作树', icon: GitFork },
   { id: 'remotes', label: '远程', icon: Cloud },
   { id: 'submodules', label: '子模块', icon: Boxes },
+  { id: 'lfs', label: 'Git LFS', icon: Package },
+
   { id: 'github', label: 'GitHub', icon: Github },
   { id: 'reflog', label: '引用日志', icon: History },
 ];

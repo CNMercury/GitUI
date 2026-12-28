@@ -18,6 +18,8 @@ import './styles/recovery.css';
 import './styles/worktrees.css';
 import './styles/settings.css';
 import './styles/submodules.css';
+import './styles/lfs.css';
+
 
 import App from './App';
 

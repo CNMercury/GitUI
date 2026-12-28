@@ -157,6 +157,12 @@ async function runGitViaBridge(cwd, args, options, bridgeDir) {
       const data = JSON.parse(text);
       const stdout = Buffer.from(data.stdout || '', 'base64').toString('utf8');
       const stderr = Buffer.from(data.stderr || '', 'base64').toString('utf8');
+      if (typeof options.onOutput === 'function') {
+        try {
+          if (stdout) options.onOutput(stdout, 'stdout');
+          if (stderr) options.onOutput(stderr, 'stderr');
+        } catch { /* a progress listener must never break a Git command */ }
+      }
       return { ok: data.code === 0, code: data.code ?? 1, stdout, stderr, timedOut: Boolean(data.timedOut), output: [stdout, stderr].filter(Boolean).join('\n').trim() };
     } catch (error) {
       if (error && error.code !== 'ENOENT') throw error;
@@ -279,15 +285,21 @@ function runGitProcess(cwd, args, env, options) {
     timer = setTimeout(() => { timedOut = true; void startKill(); }, timeoutMs);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
+    const emitOutput = (chunk, stream) => {
+      if (typeof options.onOutput !== 'function') return;
+      try { options.onOutput(chunk, stream); } catch { /* progress must not break the process */ }
+    };
     child.stdout.on('data', (chunk) => {
       stdout += chunk;
       stdoutBytes += Buffer.byteLength(chunk);
       if (stdoutBytes + stderrBytes > maxBuffer) { overflow = true; void startKill(); }
+      emitOutput(chunk, 'stdout');
     });
     child.stderr.on('data', (chunk) => {
       stderr += chunk;
       stderrBytes += Buffer.byteLength(chunk);
       if (stdoutBytes + stderrBytes > maxBuffer) { overflow = true; void startKill(); }
+      emitOutput(chunk, 'stderr');
     });
     const settle = (value) => { if (settled) return; settled = true; cleanup(); resolve(value); };
     child.once('error', (error) => {

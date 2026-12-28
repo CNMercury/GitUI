@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import {
   Archive, ArrowDown, ArrowUp, CircleAlert, Boxes, Cloud, Command, CornerDownLeft, FileDiff, FolderOpen, GitBranch, GitFork, Github,
 
-  GitCommitHorizontal, History, LayoutDashboard, LoaderCircle, Moon, Plus, RefreshCw, Search, ShieldCheck, Sun, Tag, X,
+  GitCommitHorizontal, History, LayoutDashboard, LoaderCircle, Moon, Package, Plus, RefreshCw, Search, ShieldCheck, Sun, Tag, X,
+
   type LucideIcon,
 } from 'lucide-react';
 import { gitApi } from '../api';
@@ -35,6 +36,8 @@ const PAGES: Array<{ id: PageId; label: string; icon: LucideIcon; keywords: stri
   { id: 'worktrees', label: '工作树', icon: GitFork, keywords: 'worktree worktrees 工作树 多工作区 并行' },
   { id: 'remotes', label: '远程', icon: Cloud, keywords: 'remote fetch push pull 同步' },
   { id: 'submodules', label: '子模块', icon: Boxes, keywords: 'submodule gitlink gitmodules 子模块 依赖' },
+  { id: 'lfs', label: 'Git LFS', icon: Package, keywords: 'lfs large file 大文件 对象 缺失 fetch pull 拉取' },
+
   { id: 'github', label: 'GitHub', icon: Github, keywords: 'github pull request pr issue 协作 拉取请求 议题' },
   { id: 'reflog', label: '引用日志', icon: History, keywords: 'reflog undo 恢复' },
 ];

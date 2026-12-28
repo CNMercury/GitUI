@@ -18,6 +18,8 @@ import type {
   RebaseRange, RebasePreview, RebaseTodoItem, RebaseStartResponse, RebaseRecoverResponse, RebaseCompletion,
   WorktreesResponse, CreateWorktreeInput, CreateWorktreeResponse, RemoveWorktreeResponse, PruneWorktreesResponse,
   SubmodulesOverview, SubmoduleActionResult,
+  LfsStatus, LfsAction,
+
 
 } from './types';
 
@@ -205,6 +207,8 @@ export const gitApi = {
   addRemote: (path: string, name: string, url: string) => post<ActionResponse>('/remotes/add', { path, name, url }),
   removeRemote: (path: string, name: string) => post<ActionResponse>('/remotes/remove', { path, name }),
   startSync: (path: string, action: 'fetch' | 'pull' | 'push', remoteName?: string) => post<TaskStartedResponse>('/sync', { path, action, ...(remoteName ? { remoteName } : {}) }),
+  lfsStatus: (path: string) => get<LfsStatus>('/lfs/status', { path }),
+  startLfs: (path: string, action: LfsAction, remoteName?: string) => post<TaskStartedResponse>('/lfs/' + action, { path, ...(remoteName ? { remoteName } : {}) }),
   githubOverview: (path: string) => get<GitHubOverview>('/github/overview', { path }),
   connectGitHub: (token: string) => post<GitHubConnectResponse>('/github/session', { token }),
   disconnectGitHub: () => post<GitHubDisconnectResponse>('/github/disconnect', {}),
