@@ -7,6 +7,7 @@ import type {
   GitHubReleaseAssetResponse, GitHubBranchesResponse, TaskSnapshot, TaskStartedResponse,
   GitHubPullRequestDetailResponse, GitHubPullRequestFilesResponse, GitHubPullRequestCommitsResponse,
   GitHubPullRequestReviewsResponse, GitHubPullRequestCommentsResponse, GitHubPullRequestThreadsResponse,
+  GitHubPullRequestChecksResponse,
   GitHubCreateReviewInput, GitHubCreateReviewResponse, GitHubCreateIssueCommentResponse,
   GitHubCreateReviewCommentInput, GitHubCreateReviewCommentResponse, GitHubReplyReviewCommentResponse,
   GitHubResolveThreadResponse,
@@ -232,6 +233,7 @@ export const gitApi = {
   createGitHubReviewComment: (path: string, number: number, payload: GitHubCreateReviewCommentInput) => post<GitHubCreateReviewCommentResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/review-comments', { path, ...payload }),
   replyGitHubReviewComment: (path: string, number: number, commentId: number, body: string) => post<GitHubReplyReviewCommentResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/review-comments/' + encodeURIComponent(String(commentId)) + '/replies', { path, body }),
   resolveGitHubReviewThread: (path: string, number: number, threadId: string, resolved: boolean) => post<GitHubResolveThreadResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/threads/' + encodeURIComponent(threadId) + '/resolve', { path, resolved }),
+  githubPullRequestChecks: (path: string, number: number, page = 1, perPage = 30) => get<GitHubPullRequestChecksResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/checks', { path, page, perPage }),
   uploadGitHubReleaseAsset: (path: string, releaseId: number, file: File) => {
     const query = new URLSearchParams({ path, releaseId: String(releaseId), name: file.name });
     return requestRaw<GitHubReleaseAssetResponse>('/api/github/releases/assets?' + query.toString(), file, file.type || 'application/octet-stream');

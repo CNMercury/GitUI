@@ -14,6 +14,7 @@ import { pickDirectory } from './directory-picker.mjs';
 
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from './github.mjs';
 import { registerGitHubIssueRoutes } from './github-issues.mjs';
+import { registerGitHubChecksRoutes } from './github-checks.mjs';
 import { createSessionToken, sessionTokenMatches, sanitizeErrorText } from './security.mjs';
 import {
   GitrailError, findRepoRoot, getRepoInfo, getHistory, getCommitDetail, getStatus, getDiff,
@@ -735,6 +736,7 @@ app.post('/api/github/oauth/cancel', wrap(async (req, res) => {
 }));
 
 registerGitHubIssueRoutes(app, { wrap, rootOf, github });
+registerGitHubChecksRoutes(app, { wrap, rootOf, github, oauthStateReady });
 
 app.post('/api/stashes/create', wrap(async (req, res) => {
   const result = await mutate(req, (root) => createStash(root, { message: req.body?.message, includeUntracked: Boolean(req.body?.includeUntracked) }));

@@ -680,6 +680,149 @@ export interface GitHubReplyReviewCommentResponse { ok: true; comment: GitHubRev
 export interface GitHubResolveThreadInput { resolved: boolean; }
 export interface GitHubResolveThreadResponse { ok: true; threadId: string; isResolved: boolean; rateLimit: GitHubRateLimit | null; }
 
+// W2 G4 · Checks / Commit Status / Merge Readiness contract
+export type GitHubChecksItemState = 'success' | 'failure' | 'pending' | 'skipped' | 'neutral' | 'unknown';
+export type GitHubChecksRollupState = 'success' | 'failure' | 'pending' | 'skipped' | 'unchecked' | 'unknown';
+export type GitHubChecksDegradeReason =
+  'anonymous' | 'forbidden' | 'not_found' | 'rate_limited' | 'timeout' | 'network' | 'bad_response' | 'unsupported';
+export type GitHubChecksItemKind = 'check_run' | 'commit_status';
+
+export interface GitHubChecksCounts {
+  total: number;
+  success: number;
+  failure: number;
+  pending: number;
+  skipped: number;
+  neutral: number;
+  unknown: number;
+}
+
+export interface GitHubChecksItemRef {
+  kind: GitHubChecksItemKind;
+  name: string;
+  state: GitHubChecksItemState;
+  status: string | null;
+  detail: string | null;
+  url: string | null;
+}
+
+export interface GitHubChecksSource {
+  ok: boolean;
+  reason: GitHubChecksDegradeReason | null;
+  message: string | null;
+  truncated: boolean;
+}
+
+export interface GitHubChecksSummary {
+  state: GitHubChecksRollupState;
+  total: number;
+  counts: GitHubChecksCounts;
+  checkRuns: { total: number; counts: GitHubChecksCounts };
+  statuses: { total: number; counts: GitHubChecksCounts };
+  complete: boolean;
+  sources: { checkRuns: GitHubChecksSource; statuses: GitHubChecksSource };
+  issues: GitHubChecksItemRef[];
+  notes: string[];
+}
+
+export interface GitHubCheckRun {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  state: GitHubChecksItemState;
+  htmlUrl: string | null;
+  detailsUrl: string | null;
+  app: string | null;
+  outputTitle: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface GitHubCommitStatus {
+  id: number;
+  context: string;
+  state: GitHubChecksItemState;
+  rawState: string;
+  description: string | null;
+  targetUrl: string | null;
+  creator: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface GitHubCheckRunList { items: GitHubCheckRun[]; page: number; perPage: number; hasMore: boolean; totalCount: number; }
+export interface GitHubCommitStatusList { items: GitHubCommitStatus[]; page: number; perPage: number; hasMore: boolean; totalCount: number; }
+
+export interface GitHubPullRequestChecksReadiness {
+  number: number;
+  state: string;
+  draft: boolean;
+  merged: boolean;
+  mergeable: boolean | null;
+  mergeableState: string | null;
+  mergeStateStatus: string | null;
+  headBranch: string;
+  headSha: string;
+  baseBranch: string;
+  baseSha: string;
+}
+
+export interface GitHubPullRequestChecksContext {
+  number: number;
+  title: string;
+  htmlUrl: string;
+  state: string;
+  draft: boolean;
+  merged: boolean;
+  mergeable: boolean | null;
+  mergeableState: string | null;
+  mergeStateStatus: string | null;
+  headSha: string;
+  headBranch: string;
+  baseBranch: string;
+  checksUrl: string;
+}
+
+export interface GitHubPullRequestChecksResponse {
+  ok: true;
+  remote: GitHubRemote;
+  auth: GitHubAuthState;
+  readiness: GitHubPullRequestChecksReadiness;
+  pullRequest: GitHubPullRequestChecksContext;
+  checks: GitHubChecksSummary;
+  checkRuns: GitHubCheckRunList;
+  statuses: GitHubCommitStatusList;
+  rateLimit: GitHubRateLimit | null;
+}
+
+export type GitHubMergeReadinessVerdict = 'ready' | 'blocked' | 'pending' | 'unknown';
+export type GitHubMergeBlockerSeverity = 'blocked' | 'pending' | 'unknown';
+export type GitHubMergeBlockerSource = 'pull' | 'checks' | 'reviews' | 'branch_protection' | 'other';
+
+export interface GitHubMergeBlocker {
+  code: string;
+  label: string;
+  detail: string;
+  severity: GitHubMergeBlockerSeverity;
+  source: GitHubMergeBlockerSource;
+  items?: GitHubChecksItemRef[];
+}
+
+export interface GitHubMergeReadiness {
+  ready: boolean;
+  verdict: GitHubMergeReadinessVerdict;
+  checksState: GitHubChecksRollupState;
+  blockers: GitHubMergeBlocker[];
+  checks: GitHubChecksSummary | null;
+}
+
+export interface GitHubMergeReadinessInput {
+  pullRequest: Pick<GitHubPullRequestDetail, 'state' | 'draft' | 'merged' | 'mergeable' | 'mergeableState'>;
+  checks: GitHubChecksSummary | null | undefined;
+  extraBlockers?: GitHubMergeBlocker[];
+}
+
 export interface StashInfo { ref: string; hash: string; message: string; date: string; author: string; }
 
 export interface StashDiff { ref: string; patch: string; truncated: boolean; }

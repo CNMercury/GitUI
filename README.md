@@ -81,7 +81,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
   3. 在“连接 GitHub”弹窗粘贴个人访问令牌。会话令牌只保存在当前 Gitrail 服务进程的内存中，关闭服务即清除，不写入 `.gitrail`、仓库、最近项目或浏览器存储。
 - **凭据与权限**：公开仓库可匿名浏览；私有仓库、更高 API 配额与创建 Pull Request 需要 GitHub 凭据。Fine-grained token 需要目标仓库访问权、`Pull requests: Read and write` 与 `Contents: Read`；Classic token 使用 `repo` 范围（仅公开仓库时可用 `public_repo`）。
 - **可理解的错误**：未连接/凭据失效、限流、无权限、仓库不存在、PR 已存在、没有新提交、源分支未推送等情况会在界面中说明；GitHub API 错误不会显示本地堆栈。
-- **1.2.0 的范围**：仓库概览 + 创建 Pull Request；PR 详情、文件/提交/审查/评论/讨论读取与审查写操作已由后续 W2 G1 补充（见下文“Pull Request 详情、审阅与讨论”）；PR 合并/关闭、标签编辑、Issue 写入、GitHub Actions、通知与 GitHub Enterprise Server 仍可继续在 GitHub 网站完成。
+- **1.2.0 的范围**：仓库概览 + 创建 Pull Request；PR 详情、文件/提交/审查/评论/讨论读取与审查写操作已由后续 W2 G1 补充（见下文“Pull Request 详情、审阅与讨论”）；PR 合并/关闭、标签编辑、Issue 写入、GitHub Actions、通知与 GitHub Enterprise Server 仍可继续在 GitHub 网站完成。W2 G4 进一步补充了只读的 Checks / commit status 视图与合并就绪阻断原因（不重跑检查、不绕过分支保护）。
 
 ## 1.1.0 精细打磨
 
@@ -237,6 +237,7 @@ dist/                   已构建前端（npm start 直接读取）
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）。
 - GitHub PR 审阅（W2 G1）：`GET /api/github/pulls/:number`（详情聚合）、`GET /api/github/pulls/:number/files|commits|reviews|comments|threads`（分页/游标）、`POST /api/github/pulls/:number/reviews|comments|review-comments`、`POST /api/github/pulls/:number/review-comments/:commentId/replies`、`POST /api/github/pulls/:number/threads/:threadId/resolve`；完整字段、错误码与匿名/登录差异见 `docs/w2-github-pr-contract.md`。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）；
+- GitHub Checks 与合并就绪（W2 G4）：`GET /api/github/pulls/:number/checks?path=…&page=…&perPage=…`（只读汇总当前 PR 最新提交的 Checks 检查与 commit status；Checks 每个名称、提交状态每个 context 取最新一项；成功/失败/进行中/跳过/中性/未知统一计数；列表分页读取并始终汇总所有页；匿名/权限不足/超时/解析失败降级为“未检查”而非通过）；完整字段、降级矩阵、合并就绪阻断 contract 与给 I1/G2 的集成点见 `docs/w2-g4-checks-contract.md`。
 - GitHub Issue：`GET /api/github/issues?path=…&state=open|closed|all&page=…&per_page=…`（分页 Issue 列表，过滤 Pull Request）、`GET /api/github/issue?path=…&number=…`（Issue 详情）、`GET /api/github/issue/comments?path=…&number=…&page=…&per_page=…`（分页评论）、`GET /api/github/issue-options?path=…`（仓库标签与可指派成员）；写入（需要连接 GitHub 且具备目标仓库 Issues 读写权限或 repo 范围）：`POST /api/github/issues`（新建）、`POST /api/github/issue/update`（仅更新提交的标题/正文/状态/标签/指派人字段）、`POST /api/github/issue/comments`（发表评论）。匿名仅可读取；失败保留前端草稿，403/404/422/限流返回可操作的中文说明。
 
 
@@ -250,6 +251,8 @@ npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
 npm run test:github:pr      # W2 G1 PR 审阅后端：mock 服务单测 + 路由 session-token 回归
 UI_TEST_BASE=http://127.0.0.1:4397 npm run test:ui:github:pr  # 需先启动隔离端口的当前构建服务
+npm run test:github:checks # W2 G4 Checks / commit status / 合并就绪后端与纯判断 contract（415 项）
+UI_TEST_BASE=http://127.0.0.1:4481 npm run test:ui:github:checks  # W2 G4 happy-dom UI 回归（66 项，需隔离端口的当前构建服务）
 # 先启动当前源码构建的服务，然后：
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 11 条 happy-dom 界面流程，共 530 项
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项

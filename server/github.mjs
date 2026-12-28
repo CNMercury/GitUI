@@ -9,6 +9,10 @@ import {
   normalizeNewIssueInput, normalizeIssueUpdateInput, validateIssueCommentBody,
   toIssueDetail, toIssueComment, toIssueLabel, toIssueAssignee, mapIssueValidation,
 } from './github-issues.mjs';
+import {
+  CHECKS_DEFAULT_PER_PAGE, CHECKS_MAX_PER_PAGE, CHECKS_AGGREGATE_PAGE_SIZE, CHECKS_AGGREGATE_MAX_PAGES,
+  toCheckRun, toCommitStatus, summarizeChecks, checksFailureInfo, okChecksSource, degradedChecksSource,
+} from './github-checks.mjs';
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_API_BASE = 'https://api.github.com';
@@ -1612,6 +1616,193 @@ export function createGitHubService(options = {}) {
     return threadListResponse(result);
   }
 
+
+  // W2 G4 · read-only Checks (check-runs) and Commit Status aggregation for the PR head.
+  // G2 → G4 shared read: once G2's readPullRequestMergeability exists in this scope we reuse
+  // it so /merge-readiness, /checks and the lifecycle UI all read mergeability the same way.
+  async function readChecksPullContext(authContext, remote, number) {
+    if (typeof readPullRequestMergeability === 'function') return readPullRequestMergeability(authContext, remote, number);
+    const detail = await fetchPullDetail(authContext.token, remote, number);
+    const pr = detail.pullRequest;
+    return {
+      pullRequest: pr,
+      readiness: {
+        number: pr.number,
+        state: pr.state,
+        draft: pr.draft,
+        merged: pr.merged,
+        mergeable: pr.mergeable,
+        mergeableState: pr.mergeableState,
+        mergeStateStatus: null,
+        headBranch: pr.headBranch,
+        headSha: pr.headSha,
+        baseBranch: pr.baseBranch,
+        baseSha: pr.baseSha,
+      },
+      rateLimit: detail.rateLimit || null,
+    };
+  }
+
+  async function fetchCheckRunsPage(authContext, remote, sha, page, perPage) {
+    const apiPath = repoApiPath(remote) + '/commits/' + encodeURIComponent(sha) + '/check-runs?filter=latest&per_page=' + perPage + '&page=' + page;
+    const result = await apiRequest(authContext.token, apiPath, {
+      forbiddenMessage: '当前 GitHub 凭据没有读取该仓库检查状态（Checks）的权限。fine-grained 令牌需要 Checks 读取权限。',
+      notFoundMessage: '找不到该提交的检查状态（Checks），可能仓库未启用相关功能，或当前凭据没有访问权限。',
+      notFoundCode: 'GITHUB_CHECKS_NOT_FOUND',
+    });
+    const payload = result.data;
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.check_runs)) {
+      throw new GitrailError('GitHub 返回了无法识别的检查状态数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    const items = payload.check_runs.map(toCheckRun).filter(Boolean);
+    const totalCount = typeof payload.total_count === 'number' && Number.isFinite(payload.total_count) ? Math.max(0, payload.total_count) : null;
+    const hasMore = typeof result.link === 'string' ? linkHasNext(result.link) : (totalCount !== null ? page * perPage < totalCount : items.length === perPage);
+    return { items, page, perPage, hasMore, totalCount, rateLimit: result.rateLimit || null };
+  }
+
+  async function fetchCommitStatusPage(authContext, remote, sha, page, perPage) {
+    const apiPath = repoApiPath(remote) + '/commits/' + encodeURIComponent(sha) + '/status?per_page=' + perPage + '&page=' + page;
+    const result = await apiRequest(authContext.token, apiPath, {
+      forbiddenMessage: '当前 GitHub 凭据没有读取该仓库提交状态（Commit statuses）的权限。fine-grained 令牌需要 Commit statuses 读取权限。',
+      notFoundMessage: '找不到该提交的提交状态（Commit statuses），可能当前凭据没有访问权限。',
+      notFoundCode: 'GITHUB_CHECKS_NOT_FOUND',
+    });
+    const payload = result.data;
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.statuses)) {
+      throw new GitrailError('GitHub 返回了无法识别的提交状态数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    const items = payload.statuses.map(toCommitStatus).filter(Boolean);
+    const totalCount = typeof payload.total_count === 'number' && Number.isFinite(payload.total_count) ? Math.max(0, payload.total_count) : null;
+    const hasMore = typeof result.link === 'string' ? linkHasNext(result.link) : (totalCount !== null ? page * perPage < totalCount : items.length === perPage);
+    return { items, page, perPage, hasMore, totalCount, rateLimit: result.rateLimit || null };
+  }
+
+  function toChecksList(result) {
+    return {
+      items: result.items,
+      page: result.page,
+      perPage: result.perPage,
+      hasMore: result.hasMore,
+      totalCount: result.totalCount === null || result.totalCount === undefined ? result.items.length : result.totalCount,
+    };
+  }
+
+  async function loadChecksSource(authContext, remote, sha, kind, displayPage, displayPerPage) {
+    const fetchPage = kind === 'checkRuns' ? fetchCheckRunsPage : fetchCommitStatusPage;
+    const cache = new Map();
+    const requestPage = (page, perPage) => {
+      const key = page + ':' + perPage;
+      if (!cache.has(key)) cache.set(key, fetchPage(authContext, remote, sha, page, perPage));
+      return cache.get(key);
+    };
+    const authenticated = Boolean(authContext.auth.authenticated);
+    let rateLimit = null;
+    let display;
+    try {
+      display = await requestPage(displayPage, displayPerPage);
+      rateLimit = mergeRateLimit(rateLimit, display.rateLimit);
+    } catch (error) {
+      const info = checksFailureInfo(error, { authenticated });
+      if (!info) throw error;
+      return {
+        list: toChecksList({ items: [], page: displayPage, perPage: displayPerPage, hasMore: false, totalCount: 0 }),
+        source: degradedChecksSource(info.reason, info.message),
+        aggregateItems: [],
+        rateLimit: mergeRateLimit(rateLimit, error?.rateLimit),
+      };
+    }
+    const aggregate = [];
+    let truncated = false;
+    for (let page = 1; page <= CHECKS_AGGREGATE_MAX_PAGES; page += 1) {
+      let result;
+      try {
+        result = await requestPage(page, CHECKS_AGGREGATE_PAGE_SIZE);
+        rateLimit = mergeRateLimit(rateLimit, result.rateLimit);
+      } catch (error) {
+        const info = checksFailureInfo(error, { authenticated });
+        if (!info) throw error;
+        return {
+          list: toChecksList(display),
+          source: degradedChecksSource(info.reason, info.message),
+          aggregateItems: [],
+          rateLimit: mergeRateLimit(rateLimit, error?.rateLimit),
+        };
+      }
+      aggregate.push(...result.items);
+      const reachedEnd = !result.hasMore || result.items.length === 0 || (result.totalCount !== null && page * CHECKS_AGGREGATE_PAGE_SIZE >= result.totalCount);
+      if (reachedEnd) break;
+      if (page === CHECKS_AGGREGATE_MAX_PAGES) truncated = true;
+    }
+    return { list: toChecksList(display), source: okChecksSource(truncated), aggregateItems: aggregate, rateLimit };
+  }
+
+  async function getPullRequestChecks(repo, pullNumberValue, options = {}) {
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const page = parseBoundedInteger(options.page, 1, 1, 1000, 'GITHUB_INVALID_PAGE', '分页参数 page');
+    const perPage = parseBoundedInteger(options.perPage, CHECKS_DEFAULT_PER_PAGE, 1, CHECKS_MAX_PER_PAGE, 'GITHUB_INVALID_PER_PAGE', '分页参数 perPage');
+    const authContext = await resolveAuth();
+    const pullContext = await readChecksPullContext(authContext, remote, number);
+    const pr = pullContext.pullRequest;
+    const headSha = pr.headSha;
+    if (typeof headSha !== 'string' || !COMMIT_SHA_PATTERN.test(headSha)) {
+      throw new GitrailError('Pull Request 的最新提交无效，请刷新页面后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    let rateLimit = mergeRateLimit(authContext.rateLimit, pullContext.rateLimit);
+    const [runResult, statusResult] = await Promise.all([
+      loadChecksSource(authContext, remote, headSha, 'checkRuns', page, perPage),
+      loadChecksSource(authContext, remote, headSha, 'statuses', page, perPage),
+    ]);
+    rateLimit = mergeRateLimit(rateLimit, runResult.rateLimit);
+    rateLimit = mergeRateLimit(rateLimit, statusResult.rateLimit);
+    const runs = [];
+    const seenRuns = new Set();
+    for (const run of runResult.aggregateItems) {
+      const key = run.id ? 'id:' + run.id : 'name:' + run.name + ':' + (run.startedAt || run.completedAt || '');
+      if (seenRuns.has(key)) continue;
+      seenRuns.add(key);
+      runs.push(run);
+    }
+    const statuses = [];
+    const seenStatuses = new Set();
+    for (const status of statusResult.aggregateItems) {
+      if (seenStatuses.has(status.context)) continue;
+      seenStatuses.add(status.context);
+      statuses.push(status);
+    }
+    const checks = summarizeChecks({ checkRuns: runs, statuses, checkRunsSource: runResult.source, statusesSource: statusResult.source });
+    const readiness = pullContext.readiness && typeof pullContext.readiness === 'object' ? pullContext.readiness : {
+      number: pr.number, state: pr.state, draft: pr.draft, merged: pr.merged,
+      mergeable: pr.mergeable, mergeableState: pr.mergeableState, mergeStateStatus: null,
+      headBranch: pr.headBranch, headSha: pr.headSha, baseBranch: pr.baseBranch, baseSha: pr.baseSha,
+    };
+    const fallbackUrl = 'https://github.com/' + remote.fullName + '/pull/' + number + '/checks';
+    const checksUrl = safeGitHubHtmlUrl((remote.webUrl || ('https://github.com/' + remote.fullName)) + '/pull/' + number + '/checks', fallbackUrl);
+    return {
+      remote,
+      auth: authContext.auth,
+      readiness,
+      pullRequest: {
+        number: pr.number,
+        title: pr.title,
+        htmlUrl: pr.htmlUrl,
+        state: pr.state,
+        draft: pr.draft,
+        merged: pr.merged,
+        mergeable: pr.mergeable,
+        mergeableState: pr.mergeableState,
+        mergeStateStatus: readiness.mergeStateStatus ?? null,
+        headSha: pr.headSha,
+        headBranch: pr.headBranch,
+        baseBranch: pr.baseBranch,
+        checksUrl,
+      },
+      checks,
+      checkRuns: runResult.list,
+      statuses: statusResult.list,
+      rateLimit,
+    };
+  }
+
   async function createReview(repo, pullNumberValue, input = {}) {
     const event = typeof input.event === 'string' ? input.event.trim().toUpperCase() : '';
     if (!REVIEW_EVENTS.has(event)) throw invalidReview('审查结论无效：event 只能是 COMMENT、APPROVE 或 REQUEST_CHANGES。');
@@ -2133,7 +2324,7 @@ export function createGitHubService(options = {}) {
     overview, connect, disconnect, createPullRequest, listRemoteBranches, pushCurrentBranch, publishRepository,
     createRelease, uploadReleaseAsset,
     getPullRequestBundle, listPullRequestFiles, listPullRequestCommits, listPullRequestReviews, listPullRequestComments,
-    listPullRequestThreads, createReview, createPullRequestComment, createReviewComment, replyReviewComment, setReviewThreadResolved,
+    listPullRequestThreads, getPullRequestChecks, createReview, createPullRequestComment, createReviewComment, replyReviewComment, setReviewThreadResolved,
     listIssues, getIssue, listIssueComments, listIssueOptions, createIssue, updateIssue, createIssueComment,
 
     oauthInfo, configureOAuth, startDeviceAuthorization, pollDeviceAuthorization, cancelDeviceAuthorization,
