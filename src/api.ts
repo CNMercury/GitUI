@@ -7,7 +7,7 @@ import type {
   GitHubReleaseAssetResponse, GitHubBranchesResponse, TaskSnapshot, TaskStartedResponse,
   SearchResponse, FileHistoryResponse, BlameResponse,
   RebaseRange, RebasePreview, RebaseTodoItem, RebaseStartResponse, RebaseRecoverResponse, RebaseCompletion,
-
+  SubmodulesOverview, SubmoduleActionResult,
 } from './types';
 
 export class ApiError extends Error {
@@ -211,5 +211,10 @@ export const gitApi = {
   },
   createStash: (path: string, payload: { message: string; includeUntracked: boolean }) => post<ActionResponse>('/stashes/create', { path, ...payload }),
   stashAction: (path: string, ref: string, action: 'pop' | 'apply' | 'drop') => post<ActionResponse>('/stashes/action', { path, ref, action }),
+  submodules: (path: string) => get<SubmodulesOverview>('/submodules', { path }),
+  initSubmodules: (path: string, paths: string[]) => post<SubmoduleActionResult>('/submodules/init', { path, paths }),
+  updateSubmodules: (path: string, paths: string[], recursive = false) => post<SubmoduleActionResult>('/submodules/update', { path, paths, recursive }),
+  syncSubmodules: (path: string, paths: string[]) => post<SubmoduleActionResult>('/submodules/sync', { path, paths }),
+  removeSubmodule: (path: string, submodulePath: string, force = false) => post<SubmoduleActionResult>('/submodules/remove', { path, submodulePath, force }),
   forgetRepo: (path: string) => post<{ ok: true; recents: unknown[] }>('/repos/forget', { path }),
 };

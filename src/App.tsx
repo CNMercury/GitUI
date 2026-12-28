@@ -22,6 +22,7 @@ import { BranchesPage } from './pages/BranchesPage';
 import { TagsPage } from './pages/TagsPage';
 import { StashesPage } from './pages/StashesPage';
 import { RemotesPage } from './pages/RemotesPage';
+import { SubmodulesPage } from './pages/SubmodulesPage';
 import { GitHubPage } from './pages/GitHubPage';
 import { ReflogPage } from './pages/ReflogPage';
 import { RecoveryPage } from './pages/RecoveryPage';
@@ -29,8 +30,8 @@ import { RecoveryPage } from './pages/RecoveryPage';
 const LAST_REPO_KEY = 'gitrail.lastRepo';
 const THEME_KEY = 'gitrail.theme';
 const ROLLBACK_RECEIPT_KEY = 'gitrail.rollbackReceipt';
-const PAGE_IDS: PageId[] = ['timeline', 'overview', 'changes', 'branches', 'tags', 'stashes', 'recovery', 'remotes', 'github', 'reflog'];
-const PAGE_TITLES: Record<PageId, string> = { timeline: '时间线', overview: '工作台', changes: '变更', branches: '分支', tags: '标签', stashes: '储藏', recovery: '恢复中心', remotes: '远程', github: 'GitHub 协作', reflog: '引用日志' };
+const PAGE_IDS: PageId[] = ['timeline', 'overview', 'changes', 'branches', 'tags', 'stashes', 'recovery', 'remotes', 'submodules', 'github', 'reflog'];
+const PAGE_TITLES: Record<PageId, string> = { timeline: '时间线', overview: '工作台', changes: '变更', branches: '分支', tags: '标签', stashes: '储藏', recovery: '恢复中心', remotes: '远程', submodules: '子模块', github: 'GitHub 协作', reflog: '引用日志' };
 
 function pageFromHash(): PageId | null {
   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
@@ -301,6 +302,7 @@ export default function App() {
   else if (route === 'stashes') page = <StashesPage />;
   else if (route === 'recovery') page = <RecoveryPage />;
   else if (route === 'remotes') page = <RemotesPage />;
+  else if (route === 'submodules') page = <SubmodulesPage />;
   else if (route === 'github') page = <GitHubPage />;
   else if (route === 'reflog') page = <ReflogPage />;
   else page = <TimelinePage />;
