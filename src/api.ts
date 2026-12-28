@@ -10,6 +10,8 @@ import type {
   GitHubCreateReviewInput, GitHubCreateReviewResponse, GitHubCreateIssueCommentResponse,
   GitHubCreateReviewCommentInput, GitHubCreateReviewCommentResponse, GitHubReplyReviewCommentResponse,
   GitHubResolveThreadResponse,
+  GitHubPullRequestMergeReadinessResponse, GitHubMergePullRequestInput, GitHubMergePullRequestResponse,
+  GitHubSetPullRequestStateResponse, GitHubSetPullRequestDraftResponse, GitHubDeletePullRequestHeadBranchResponse,
   GitHubIssueListResponse, GitHubIssueListState, GitHubIssueDetailResponse, GitHubIssueCommentsResponse,
   GitHubIssueOptionsResponse, GitHubIssueCreateInput, GitHubIssueUpdateInput, GitHubIssueMutationResponse,
   GitHubIssueCommentResponse,
@@ -232,6 +234,11 @@ export const gitApi = {
   createGitHubReviewComment: (path: string, number: number, payload: GitHubCreateReviewCommentInput) => post<GitHubCreateReviewCommentResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/review-comments', { path, ...payload }),
   replyGitHubReviewComment: (path: string, number: number, commentId: number, body: string) => post<GitHubReplyReviewCommentResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/review-comments/' + encodeURIComponent(String(commentId)) + '/replies', { path, body }),
   resolveGitHubReviewThread: (path: string, number: number, threadId: string, resolved: boolean) => post<GitHubResolveThreadResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/threads/' + encodeURIComponent(threadId) + '/resolve', { path, resolved }),
+  githubPullRequestMergeReadiness: (path: string, number: number) => get<GitHubPullRequestMergeReadinessResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/merge-readiness', { path }),
+  mergeGitHubPullRequest: (path: string, number: number, payload: GitHubMergePullRequestInput) => post<GitHubMergePullRequestResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/merge', { path, ...payload }),
+  setGitHubPullRequestState: (path: string, number: number, state: 'open' | 'closed') => post<GitHubSetPullRequestStateResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/state', { path, state }),
+  setGitHubPullRequestDraft: (path: string, number: number, draft: boolean) => post<GitHubSetPullRequestDraftResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/draft', { path, draft }),
+  deleteGitHubPullRequestHeadBranch: (path: string, number: number) => post<GitHubDeletePullRequestHeadBranchResponse>('/github/pulls/' + encodeURIComponent(String(number)) + '/delete-head-branch', { path }),
   uploadGitHubReleaseAsset: (path: string, releaseId: number, file: File) => {
     const query = new URLSearchParams({ path, releaseId: String(releaseId), name: file.name });
     return requestRaw<GitHubReleaseAssetResponse>('/api/github/releases/assets?' + query.toString(), file, file.type || 'application/octet-stream');

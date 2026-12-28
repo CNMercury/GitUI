@@ -646,6 +646,12 @@ app.get('/api/github/pulls/:number/threads', wrap(async (req, res) => {
   res.json({ ok: true, ...(await github.listPullRequestThreads(root, req.params.number, { cursor: req.query.cursor, first: req.query.first })) });
 }));
 
+app.get('/api/github/pulls/:number/merge-readiness', wrap(async (req, res) => {
+  await oauthStateReady;
+  const root = await rootOf(req);
+  res.json({ ok: true, ...(await github.getPullRequestMergeReadiness(root, req.params.number)) });
+}));
+
 app.post('/api/github/pulls/:number/reviews', wrap(async (req, res) => {
   const root = await rootOf(req);
   const result = await github.createReview(root, req.params.number, {
@@ -686,6 +692,30 @@ app.post('/api/github/pulls/:number/review-comments/:commentId/replies', wrap(as
 app.post('/api/github/pulls/:number/threads/:threadId/resolve', wrap(async (req, res) => {
   const root = await rootOf(req);
   const result = await github.setReviewThreadResolved(root, req.params.number, req.params.threadId, { resolved: req.body?.resolved });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/pulls/:number/merge', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.mergePullRequest(root, req.params.number, { method: req.body?.method, sha: req.body?.sha });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/pulls/:number/state', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.setPullRequestState(root, req.params.number, { state: req.body?.state });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/pulls/:number/draft', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.setPullRequestDraft(root, req.params.number, { draft: req.body?.draft });
+  res.json({ ok: true, ...result });
+}));
+
+app.post('/api/github/pulls/:number/delete-head-branch', wrap(async (req, res) => {
+  const root = await rootOf(req);
+  const result = await github.deletePullRequestHeadBranch(root, req.params.number);
   res.json({ ok: true, ...result });
 }));
 

@@ -62,6 +62,14 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - 行内评论始终携带 `commit_id`、`path`、`line`、`side`；无权限、缺凭据或行已失效时会明确提示并保留已填写的输入，不会自动重试写请求。
 - 匿名读取讨论时无法获得 GraphQL 的已解决状态，评论通过 REST 分组展示（最多 300 条）；登录后显示真实解决状态与讨论串分页。
 
+## Pull Request 合并、关闭与草稿（W2 G2）
+
+- 详情页新增“合并与生命周期”面板：先展示可合并性（REST `mergeable` / `mergeable_state`）与登录后的 GraphQL `mergeStateStatus`、目标分支；合并就绪读取端点与 G4 Checks 共用（详见 `docs/w2-github-pr-lifecycle-contract.md`）。
+- 合并前在确认区明确源分支 → 目标分支与合并方式（`merge` / `squash` / `rebase`），并携带当前 head SHA；支持关闭 / 重开 Pull Request、草稿 / 就绪切换。
+- 405、409、分支保护（403）、422、限流或网络失败都不会乐观更新状态，错误显示在对应 `role="alert"` 区域并保留确认区；成功后刷新详情与列表。未实现 auto-merge、管理员绕过或检查重跑。
+- 合并成功后单独提示是否删除源分支；删除前需二次确认，失败只重试删除，不会重复合并；fork 或无法确认归属的源分支不会自动删除。
+- 写操作需要有效 GitHub 凭据与对应权限：合并/关闭/草稿切换需要 `Pull requests: Read and write`（fine-grained）或 `repo`（classic）；删除源分支还需要 `Contents` 写入权限，且受保护分支无法删除。
+
 ## 1.3.0 GitHub 推送与版本发布
 
 - **推送当前分支**：GitHub 页显示当前分支到 GitHub 上游的同步状态（领先 / 落后 / 已同步）与未提交文件数；领先或尚未关联上游时可一键推送，首次推送自动设置上游。落后时阻止推送并引导先获取、拉取；不会强推。
@@ -81,7 +89,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
   3. 在“连接 GitHub”弹窗粘贴个人访问令牌。会话令牌只保存在当前 Gitrail 服务进程的内存中，关闭服务即清除，不写入 `.gitrail`、仓库、最近项目或浏览器存储。
 - **凭据与权限**：公开仓库可匿名浏览；私有仓库、更高 API 配额与创建 Pull Request 需要 GitHub 凭据。Fine-grained token 需要目标仓库访问权、`Pull requests: Read and write` 与 `Contents: Read`；Classic token 使用 `repo` 范围（仅公开仓库时可用 `public_repo`）。
 - **可理解的错误**：未连接/凭据失效、限流、无权限、仓库不存在、PR 已存在、没有新提交、源分支未推送等情况会在界面中说明；GitHub API 错误不会显示本地堆栈。
-- **1.2.0 的范围**：仓库概览 + 创建 Pull Request；PR 详情、文件/提交/审查/评论/讨论读取与审查写操作已由后续 W2 G1 补充（见下文“Pull Request 详情、审阅与讨论”）；PR 合并/关闭、标签编辑、Issue 写入、GitHub Actions、通知与 GitHub Enterprise Server 仍可继续在 GitHub 网站完成。
+- **1.2.0 的范围**：仓库概览 + 创建 Pull Request；PR 详情、文件/提交/审查/评论/讨论读取与审查写操作已由后续 W2 G1 补充（见“Pull Request 详情、审阅与讨论”），PR 合并/关闭/草稿与合并后清理分支已由 W2 G2 补充（见“Pull Request 合并、关闭与草稿”），Issue 写入与详情已由 W2 G3 补充；标签/指派编辑、GitHub Actions、通知与 GitHub Enterprise Server 仍可继续在 GitHub 网站完成。
 
 ## 1.1.0 精细打磨
 
@@ -106,7 +114,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 | **标签** | 附注与轻量标签卡片、版本说明、查看目标提交、从此标签新建分支、删除标签 |
 | **储藏** | 储藏当前更改（可包含未跟踪文件），查看逐行差异、应用、恢复并移除、删除；冲突会引导到变更页，储藏仍保留 |
 | **远程** | 获取更新、快进拉取（`pull --ff-only`）、推送、添加/移除远程；展示 fetch/push URL、远程跟踪分支与上游状态表 |
-| **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request；打开开放 Pull Request 的详情，读取描述、文件 diff、提交、审查结论、会话评论与行内讨论，支持发表评论、提交审查（评论/批准/请求修改）、行内评论、回复以及解决/重开讨论；分页查看 Issue 详情与评论，并在登录后新建/编辑 Issue、维护标签与指派人、发表评论、关闭或重开 Issue（匿名可读公开仓库，写操作需要当前 GitHub 凭据） |
+| **GitHub** | 识别 GitHub 远程；展示仓库统计、开放 Pull Request / Issue、GitHub Releases（含产物名称、大小与下载链接）与 API 配额；通过账号授权（OAuth 设备码）或个人访问令牌连接账号，发布 Release 与上传/追加产物，推送当前分支、发布新仓库、创建草稿或正式 Pull Request；打开开放 Pull Request 的详情，读取描述、文件 diff、提交、审查结论、会话评论与行内讨论，支持发表评论、提交审查（评论/批准/请求修改）、行内评论、回复以及解决/重开讨论；支持合并（merge/squash/rebase）、关闭/重开、草稿/就绪切换以及合并后单独确认删除源分支；分页查看 Issue 详情与评论，并在登录后新建/编辑 Issue、维护标签与指派人、发表评论、关闭或重开 Issue（匿名可读公开仓库，写操作需要当前 GitHub 凭据） |
 
 | **引用日志** | HEAD 的提交、切换、重置等移动记录；可把任意旧状态设为当前版本（同样有备份与撤销） |
 | **命令面板** | `Ctrl + K` 打开，搜索页面、操作、提交（标题 / 说明 / 作者 / 短哈希 / 路径）、分支与标签（走全历史搜索，不受已加载的 80/100 条提交限制），方向键选择、Enter 执行、Esc 关闭；加载中、无结果与失败三种状态清晰可辨 |
@@ -236,6 +244,7 @@ dist/                   已构建前端（npm start 直接读取）
  - 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）。
 - GitHub PR 审阅（W2 G1）：`GET /api/github/pulls/:number`（详情聚合）、`GET /api/github/pulls/:number/files|commits|reviews|comments|threads`（分页/游标）、`POST /api/github/pulls/:number/reviews|comments|review-comments`、`POST /api/github/pulls/:number/review-comments/:commentId/replies`、`POST /api/github/pulls/:number/threads/:threadId/resolve`；完整字段、错误码与匿名/登录差异见 `docs/w2-github-pr-contract.md`。
+- GitHub PR 生命周期（W2 G2）：`GET /api/github/pulls/:number/merge-readiness`（共享合并就绪读取，响应 `checks: null` 预留给 G4 Checks）、`POST /api/github/pulls/:number/merge`（body `{ path, method, sha }`，仅 merge/squash/rebase，不支持 auto-merge 或管理员绕过）、`POST /api/github/pulls/:number/state`（body `{ path, state: open|closed }`）、`POST /api/github/pulls/:number/draft`（body `{ path, draft: boolean }`，经 GraphQL `ConvertPullRequestToDraft` / `MarkPullRequestReadyForReview`）、`POST /api/github/pulls/:number/delete-head-branch`（仅清理已合并 PR 的同仓库 head 分支，独立请求）；完整字段、错误码与 UI 行为见 `docs/w2-github-pr-lifecycle-contract.md`。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）；
 - GitHub Issue：`GET /api/github/issues?path=…&state=open|closed|all&page=…&per_page=…`（分页 Issue 列表，过滤 Pull Request）、`GET /api/github/issue?path=…&number=…`（Issue 详情）、`GET /api/github/issue/comments?path=…&number=…&page=…&per_page=…`（分页评论）、`GET /api/github/issue-options?path=…`（仓库标签与可指派成员）；写入（需要连接 GitHub 且具备目标仓库 Issues 读写权限或 repo 范围）：`POST /api/github/issues`（新建）、`POST /api/github/issue/update`（仅更新提交的标题/正文/状态/标签/指派人字段）、`POST /api/github/issue/comments`（发表评论）。匿名仅可读取；失败保留前端草稿，403/404/422/限流返回可操作的中文说明。
 
@@ -250,6 +259,8 @@ npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
 npm run test:github:pr      # W2 G1 PR 审阅后端：mock 服务单测 + 路由 session-token 回归
 UI_TEST_BASE=http://127.0.0.1:4397 npm run test:ui:github:pr  # 需先启动隔离端口的当前构建服务
+npm run test:github:pr:lifecycle  # W2 G2 生命周期后端：mock 服务单测 + 路由 session-token 回归
+npm run test:ui:github:pr:lifecycle  # W2 G2 happy-dom UI 回归（自动启动并停止隔离端口临时服务）
 # 先启动当前源码构建的服务，然后：
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 11 条 happy-dom 界面流程，共 530 项
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项

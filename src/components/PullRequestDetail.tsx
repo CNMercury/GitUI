@@ -7,11 +7,12 @@ import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type {
   GitHubDiffSide, GitHubPullRequestCommit, GitHubPullRequestDetailResponse, GitHubPullRequestFile,
-  GitHubPullRequestReview, GitHubReviewEvent, GitHubReviewThread,
+  GitHubPullRequestMergeReadiness, GitHubPullRequestReview, GitHubReviewEvent, GitHubReviewThread,
 } from '../types';
 import { absoluteTime, cn, relativeTime } from '../lib/format';
 import { parsePatch } from '../lib/diff';
 import { Avatar } from './Avatar';
+import { PullRequestLifecycle } from './PullRequestLifecycle';
 
 type PullTab = 'overview' | 'files' | 'commits' | 'threads';
 type InlineTarget = { file: string; line: number; side: GitHubDiffSide };
@@ -336,7 +337,7 @@ function ThreadCard({ thread, index, repoPath, number, canWrite, onChanged }: {
   );
 }
 
-export function PullRequestDetail({ repoPath, number, authenticated, onBack }: { repoPath: string; number: number; authenticated: boolean; onBack: () => void }) {
+export function PullRequestDetail({ repoPath, number, authenticated, onBack, onChanged }: { repoPath: string; number: number; authenticated: boolean; onBack: () => void; onChanged?: () => void }) {
   const [data, setData] = useState<GitHubPullRequestDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -345,6 +346,10 @@ export function PullRequestDetail({ repoPath, number, authenticated, onBack }: {
   const [moreBusy, setMoreBusy] = useState<string | null>(null);
   const [moreError, setMoreError] = useState<{ section: string; message: string } | null>(null);
   const [inlineTarget, setInlineTarget] = useState<InlineTarget | null>(null);
+  const [readiness, setReadiness] = useState<GitHubPullRequestMergeReadiness | null>(null);
+  const [readinessLoading, setReadinessLoading] = useState(true);
+  const [readinessError, setReadinessError] = useState<string | null>(null);
+  const [readinessTick, setReadinessTick] = useState(0);
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -359,6 +364,22 @@ export function PullRequestDetail({ repoPath, number, authenticated, onBack }: {
     });
     return () => { alive = false; };
   }, [repoPath, number, tick, authenticated]);
+
+  useEffect(() => { setReadiness(null); }, [repoPath, number]);
+  useEffect(() => {
+    let alive = true;
+    setReadinessLoading(true); setReadinessError(null);
+    gitApi.githubPullRequestMergeReadiness(repoPath, number).then((result) => {
+      if (!alive) return;
+      setReadiness(result.readiness);
+      setReadinessLoading(false);
+    }).catch((caught) => {
+      if (!alive) return;
+      setReadinessError(errorText(caught, '读取合并就绪状态失败，请稍后重试。'));
+      setReadinessLoading(false);
+    });
+    return () => { alive = false; };
+  }, [repoPath, number, authenticated, tick, readinessTick]);
 
   function reload() { setMoreError(null); setTick((value) => value + 1); }
   function moreErrorFor(section: string): string | null { return moreError?.section === section ? moreError.message : null; }
@@ -461,6 +482,19 @@ export function PullRequestDetail({ repoPath, number, authenticated, onBack }: {
         {pr.labels.length > 0 ? <div className="github-pr-detail__labels">{pr.labels.map((label) => <span className="github-label" key={label}>{label}</span>)}</div> : null}
         {pr.requestedReviewers.length > 0 ? <p className="github-pr-muted">等待审阅：{pr.requestedReviewers.join('、')}</p> : null}
       </div>
+      <PullRequestLifecycle
+        repoPath={repoPath}
+        number={number}
+        pr={pr}
+        canWrite={canWrite}
+        authInvalid={Boolean(data.auth.invalid)}
+        readiness={readiness}
+        readinessLoading={readinessLoading}
+        readinessError={readinessError}
+        onRetryReadiness={() => setReadinessTick((value) => value + 1)}
+        onReload={reload}
+        onChanged={onChanged}
+      />
       <div className="github-pr-tabs" role="tablist" aria-label="Pull Request 详情标签">
         <button type="button" role="tab" aria-selected={tab === 'overview'} className={cn('github-pr-tab', tab === 'overview' && 'is-active')} onClick={() => setTab('overview')}>概览</button>
         <button type="button" role="tab" aria-selected={tab === 'files'} className={cn('github-pr-tab', tab === 'files' && 'is-active')} onClick={() => setTab('files')}>文件 <span>{data.files.items.length}</span></button>

@@ -498,3 +498,63 @@ a.github-release__asset:hover { color: var(--link); text-decoration: none; }
 }
 @media (prefers-reduced-motion: reduce) { .github-issue-tab, .github-row__title--button, .github-row__external { transition: none; } }
 
+/* 1.6.0 · PR 合并、生命周期与合并后清理（G2） */
+.github-pr-lifecycle { display: flex; flex-direction: column; gap: 10px; margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); }
+.github-pr-lifecycle__head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; }
+.github-pr-lifecycle__head h3 { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text); font-size: 13px; font-weight: 700; }
+.github-pr-lifecycle__head h3 svg { flex: 0 0 auto; color: var(--muted); }
+.github-pr-lifecycle__head .btn { min-height: 26px; }
+.github-pr-readiness { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; }
+.github-pr-readiness .github-pill { white-space: normal; overflow-wrap: anywhere; }
+.github-pr-readiness__pill.is-ready { background: var(--moss-soft); color: var(--moss); }
+.github-pr-readiness__pill.is-blocked { background: var(--danger-soft); color: var(--danger); }
+.github-pr-readiness__pill.is-draft { background: var(--gold-soft); color: var(--gold); }
+.github-pr-readiness__pill.is-merged { background: var(--blue-soft); color: var(--blue); }
+.github-pr-readiness__pill.is-closed { background: var(--surface-3); color: var(--text-2); }
+.github-pr-readiness__pill.is-unknown { background: var(--surface-2); color: var(--text-2); }
+.github-pr-lifecycle__target { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; color: var(--muted); font-size: 10.5px; }
+.github-pr-lifecycle__target code { padding: 1px 5px; border-radius: 4px; background: var(--surface); color: var(--text-2); font-size: 10px; overflow-wrap: anywhere; }
+.github-pr-lifecycle__target svg { flex: 0 0 auto; color: var(--faint); }
+.github-pr-lifecycle__note { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.github-pr-lifecycle__note code, .github-pr-cleanup code, .github-pr-confirm code { padding: 1px 4px; border-radius: 4px; background: color-mix(in srgb, var(--surface) 70%, transparent); color: var(--text-2); font-size: 10.5px; overflow-wrap: anywhere; }
+.github-pr-lifecycle__reason { margin: 0; color: var(--text-2); font-size: 11px; line-height: 1.55; }
+.github-pr-lifecycle__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.github-pr-lifecycle .form-error { margin: 0; }
+.github-pr-lifecycle__done { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--moss); font-size: 11.5px; line-height: 1.55; }
+.github-pr-lifecycle__done svg { flex: 0 0 auto; }
+.github-pr-lifecycle__done code { padding: 1px 4px; border-radius: 4px; background: var(--surface); color: var(--text-2); font-size: 10.5px; overflow-wrap: anywhere; }
+.github-pr-merge-box { display: flex; flex-direction: column; gap: 9px; padding-top: 10px; border-top: 1px solid var(--border); }
+.github-pr-merge-box h4 { margin: 0; color: var(--text); font-size: 12px; font-weight: 680; }
+.github-pr-merge-methods { display: flex; flex-wrap: wrap; gap: 7px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.github-pr-merge-methods:disabled { opacity: 0.65; }
+.github-pr-merge-methods legend { width: 100%; padding: 0; margin-bottom: 1px; color: var(--muted); font-size: 10.5px; font-weight: 600; }
+.github-pr-merge-method { display: flex; flex: 1 1 180px; align-items: flex-start; gap: 7px; min-width: 0; min-height: 44px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); cursor: pointer; }
+.github-pr-merge-method:hover { border-color: var(--border-strong); }
+.github-pr-merge-method.is-selected { border-color: var(--moss); background: color-mix(in srgb, var(--moss-soft) 55%, var(--surface)); }
+.github-pr-merge-method:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+.github-pr-merge-method input { flex: 0 0 auto; width: 14px; height: 14px; margin: 2px 0 0; accent-color: var(--moss); }
+.github-pr-merge-method > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.github-pr-merge-method strong { color: var(--text); font-size: 11.5px; font-weight: 660; }
+.github-pr-merge-method small { color: var(--muted); font-size: 10px; line-height: 1.5; }
+.github-pr-merge-methods:disabled .github-pr-merge-method { cursor: not-allowed; }
+.github-pr-confirm { display: flex; flex-direction: column; gap: 8px; padding: 11px 12px; border: 1px solid var(--warning-border); border-radius: 11px; background: var(--warning-soft); }
+.github-pr-confirm__copy { display: flex; flex-direction: column; gap: 3px; }
+.github-pr-confirm__copy strong { color: var(--text); font-size: 12px; font-weight: 680; line-height: 1.5; overflow-wrap: anywhere; }
+.github-pr-confirm__copy span { color: var(--text-2); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+.github-pr-confirm__actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 7px; }
+.github-pr-confirm .form-error { margin: 0; }
+.github-pr-confirm--merge { margin-top: 2px; }
+.github-pr-cleanup { display: flex; flex-direction: column; gap: 9px; padding-top: 10px; border-top: 1px solid var(--border); }
+.github-pr-cleanup__copy { display: flex; flex-direction: column; gap: 3px; }
+.github-pr-cleanup__copy strong { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 12.5px; font-weight: 680; }
+.github-pr-cleanup__copy strong svg { flex: 0 0 auto; color: var(--moss); }
+.github-pr-cleanup__copy span { color: var(--text-2); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
+.github-pr-cleanup__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+
+@media (max-width: 760px) {
+  .github-pr-lifecycle { padding: 10px 11px; }
+  .github-pr-confirm__actions { justify-content: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .github-pr-merge-method { transition: none; }
+}

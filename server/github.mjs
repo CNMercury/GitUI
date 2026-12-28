@@ -93,6 +93,42 @@ const UNRESOLVE_REVIEW_THREAD_MUTATION = [
   '  rateLimit { cost remaining resetAt limit }',
   '}',
 ].join('\n');
+const MERGE_METHODS = new Set(['merge', 'squash', 'rebase']);
+const PULL_REQUEST_MERGE_READINESS_QUERY = [
+  'query PullRequestMergeReadiness($owner: String!, $repo: String!, $number: Int!) {',
+  '  repository(owner: $owner, name: $repo) {',
+  '    pullRequest(number: $number) {',
+  '      id',
+  '      mergeable',
+  '      mergeStateStatus',
+  '      isDraft',
+  '      state',
+  '      merged',
+  '      baseRefName',
+  '      baseRefOid',
+  '      headRefName',
+  '      headRefOid',
+  '    }',
+  '  }',
+  '  rateLimit { cost remaining resetAt limit }',
+  '}',
+].join('\n');
+const CONVERT_PULL_REQUEST_TO_DRAFT_MUTATION = [
+  'mutation ConvertPullRequestToDraft($pullRequestId: ID!) {',
+  '  convertPullRequestToDraft(input: { pullRequestId: $pullRequestId }) {',
+  '    pullRequest { id isDraft }',
+  '  }',
+  '  rateLimit { cost remaining resetAt limit }',
+  '}',
+].join('\n');
+const MARK_PULL_REQUEST_READY_FOR_REVIEW_MUTATION = [
+  'mutation MarkPullRequestReadyForReview($pullRequestId: ID!) {',
+  '  markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) {',
+  '    pullRequest { id isDraft }',
+  '  }',
+  '  rateLimit { cost remaining resetAt limit }',
+  '}',
+].join('\n');
 
 // Turn an upload byte stream into a fetch body that is counted and cut off at
 // the same limit as the buffered path. The source is not read until fetch
@@ -254,6 +290,13 @@ function createApiError(status, payload, context = {}) {
     outStatus = 502;
     code = 'GITHUB_API_UNAVAILABLE';
     message = 'GitHub 服务暂时不可用（HTTP ' + status + '），请稍后重试。';
+  }
+
+  const override = typeof context.mapError === 'function' ? context.mapError(status, payload) : null;
+  if (override && typeof override.message === 'string' && override.message && typeof override.code === 'string' && override.code) {
+    const error = new GitrailError(override.message, { status: Number.isInteger(override.status) ? override.status : outStatus, code: override.code, detail });
+    error.rateLimit = rate;
+    return error;
   }
 
   const error = new GitrailError(message, { status: outStatus, code, detail });
@@ -430,6 +473,86 @@ function mapRepositoryValidation(payload) {
   if (/already exists/.test(text)) return '你名下已经有一个同名仓库。请换一个仓库名称，或先到 GitHub 管理已有仓库。';
   if (/name.*(invalid|reserved|not available)|invalid name/.test(text)) return '仓库名称无效，请使用 ASCII 字母、数字、点、下划线和连字符。';
   return null;
+}
+
+function invalidMerge(message) { return new GitrailError(message, { status: 400, code: 'GITHUB_INVALID_MERGE' }); }
+function invalidPullState(message) { return new GitrailError(message, { status: 400, code: 'GITHUB_INVALID_PULL_STATE' }); }
+
+function pullPayloadText(payload) {
+  return [payload?.message, ...flattenedValidation(payload)].filter(Boolean).join(' ').toLowerCase();
+}
+
+// Map REST merge failures to explicit, non-optimistic outcomes. 405/409/422 and
+// branch protection are all failures: callers must refresh instead of assuming
+// the merge happened. Rate limits, auth and 404 are handled by createApiError.
+function mapMergeError(status, payload) {
+  if (status === 405) {
+    return {
+      status: 405,
+      code: 'GITHUB_MERGE_BLOCKED',
+      message: 'GitHub 拒绝合并：Pull Request 当前不可合并。可能原因包括存在合并冲突、草稿状态、必需审查或状态检查未满足、分支保护规则，或所选合并方式不被仓库允许。请刷新合并就绪状态后重试。',
+    };
+  }
+  if (status === 409) {
+    return {
+      status: 409,
+      code: 'GITHUB_MERGE_CONFLICT',
+      message: 'GitHub 拒绝合并：Pull Request 或目标分支在确认后发生了变化，或当前存在冲突。请刷新详情和合并就绪状态，确认最新提交后重试。',
+    };
+  }
+  if (status === 422) {
+    return {
+      status: 422,
+      code: 'GITHUB_MERGE_BLOCKED',
+      message: 'GitHub 拒绝了此次合并：Pull Request 可能不可合并、源分支已更新，或当前提交不满足合并条件。请刷新合并就绪状态后重试。',
+    };
+  }
+  if (status === 403) {
+    const text = pullPayloadText(payload);
+    if (/protect|required|review|status check|merge method|not allowed|merge commit|squash|rebase|blocked/.test(text)) {
+      return {
+        status: 403,
+        code: 'GITHUB_BRANCH_PROTECTION',
+        message: 'GitHub 分支保护规则或仓库合并设置阻止了此次合并。需要目标仓库的 Pull requests 写入权限（fine-grained）或 repo 范围（classic），并满足必需审查、状态检查等分支保护要求。',
+      };
+    }
+    return {
+      status: 403,
+      code: 'GITHUB_FORBIDDEN',
+      message: '当前 GitHub 凭据没有合并这个 Pull Request 的权限，或分支保护规则不允许合并。需要目标仓库的 Pull requests 写入权限（fine-grained）或 repo 范围（classic）。',
+    };
+  }
+  return null;
+}
+
+function mapPullStateError(status, payload) {
+  const text = pullPayloadText(payload);
+  if (status === 409) {
+    return {
+      status: 409,
+      code: 'GITHUB_PULL_STATE_CONFLICT',
+      message: 'GitHub 拒绝更改 Pull Request 状态：状态已在其他地方发生变化，请刷新详情后重试。',
+    };
+  }
+  if (status === 422) {
+    if (/merged|reopen|closed/.test(text)) {
+      return {
+        status: 409,
+        code: 'GITHUB_PULL_STATE_CONFLICT',
+        message: 'GitHub 拒绝更改 Pull Request 状态：已合并的 Pull Request 不能重新打开，或当前状态不允许该操作。请刷新详情后重试。',
+      };
+    }
+    return {
+      status: 422,
+      code: 'GITHUB_VALIDATION',
+      message: 'GitHub 拒绝了 Pull Request 状态更新。请刷新详情后重试。',
+    };
+  }
+  return null;
+}
+
+function encodeBranchRef(branch) {
+  return branch.split('/').map((segment) => encodeURIComponent(segment)).join('/');
 }
 
 function validateReleaseTag(value) {
@@ -934,9 +1057,15 @@ export function createGitHubService(options = {}) {
         mapValidationMessage: requestOptions.mapValidationMessage,
         mapValidationCode: requestOptions.mapValidationCode,
         forbiddenMessage: requestOptions.forbiddenMessage,
+        mapError: requestOptions.mapError,
       });
     }
-    if (payload === null) throw new GitrailError('GitHub 返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    if (payload === null) {
+      if (response.status === 204 || requestOptions.allowEmpty === true) {
+        return { data: null, rateLimit, link: linkHeader, hasNext: hasNext === true };
+      }
+      throw new GitrailError('GitHub 返回了无法解析的数据，请稍后重试。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
     return { data: payload, rateLimit, link: linkHeader, hasNext };
 
   }
@@ -1423,7 +1552,7 @@ export function createGitHubService(options = {}) {
     return { number, remote };
   }
 
-  async function fetchPullDetail(token, remote, number) {
+  async function fetchPullRaw(token, remote, number) {
     let result;
     try {
       result = await apiRequest(token, pullApiPath(remote, number), {
@@ -1433,7 +1562,57 @@ export function createGitHubService(options = {}) {
     } catch (error) { throw rethrowPullNotFound(error, number); }
     const pullRequest = toPullRequestDetail(result.data, remote);
     if (!pullRequest) throw new GitrailError('GitHub 返回了无法识别的 Pull Request 数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
-    return { pullRequest, rateLimit: result.rateLimit || null };
+    return {
+      pullRequest,
+      nodeId: stringOrNull(result.data?.node_id),
+      rateLimit: result.rateLimit || null,
+    };
+  }
+
+  async function fetchPullDetail(token, remote, number) {
+    const raw = await fetchPullRaw(token, remote, number);
+    return { pullRequest: raw.pullRequest, rateLimit: raw.rateLimit };
+  }
+
+  // Shared mergeability read boundary for G2 lifecycle UI/actions and G4 Checks.
+  // Read-only: REST gives mergeable/mergeable_state, authenticated GraphQL adds
+  // mergeStateStatus and the node id used by draft mutations.
+  async function readPullRequestMergeability(authContext, remote, number) {
+    const raw = await fetchPullRaw(authContext.token, remote, number);
+    let rateLimit = mergeRateLimit(authContext.rateLimit, raw.rateLimit);
+    let mergeStateStatus = null;
+    let nodeId = raw.nodeId;
+    if (authContext.token && authContext.auth.authenticated) {
+      const result = await graphqlRequest(authContext.token, PULL_REQUEST_MERGE_READINESS_QUERY, {
+        owner: remote.owner, repo: remote.repo, number,
+      }, {
+        notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+        notFoundCode: 'GITHUB_PULL_REQUEST_NOT_FOUND',
+        forbiddenMessage: '当前 GitHub 凭据没有读取这个 Pull Request 合并状态的权限。',
+      });
+      rateLimit = mergeRateLimit(rateLimit, result.rateLimit);
+      const node = result.data?.repository?.pullRequest;
+      if (node && typeof node === 'object') {
+        const status = stringOrNull(node.mergeStateStatus);
+        mergeStateStatus = status ? status.toUpperCase() : null;
+        nodeId = stringOrNull(node.id) || nodeId;
+      }
+    }
+    const pr = raw.pullRequest;
+    const readiness = {
+      number: pr.number,
+      state: pr.state,
+      draft: pr.draft,
+      merged: pr.merged,
+      mergeable: pr.mergeable,
+      mergeableState: pr.mergeableState,
+      mergeStateStatus,
+      headBranch: pr.headBranch,
+      headSha: pr.headSha,
+      baseBranch: pr.baseBranch,
+      baseSha: pr.baseSha,
+    };
+    return { readiness, nodeId, pullRequest: pr, rateLimit };
   }
 
   async function fetchPagedApi(token, apiPath, page, perPage, mapper, number) {
@@ -1612,6 +1791,19 @@ export function createGitHubService(options = {}) {
     return threadListResponse(result);
   }
 
+  async function getPullRequestMergeReadiness(repo, pullNumberValue) {
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveAuth();
+    const result = await readPullRequestMergeability(authContext, remote, number);
+    return {
+      remote,
+      auth: authContext.auth,
+      readiness: result.readiness,
+      checks: null,
+      rateLimit: result.rateLimit,
+    };
+  }
+
   async function createReview(repo, pullNumberValue, input = {}) {
     const event = typeof input.event === 'string' ? input.event.trim().toUpperCase() : '';
     if (!REVIEW_EVENTS.has(event)) throw invalidReview('审查结论无效：event 只能是 COMMENT、APPROVE 或 REQUEST_CHANGES。');
@@ -1747,6 +1939,124 @@ export function createGitHubService(options = {}) {
       throw new GitrailError('GitHub 返回了无法识别的讨论数据，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
     }
     return { threadId, isResolved: thread.isResolved, rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit) };
+  }
+
+  async function mergePullRequest(repo, pullNumberValue, input = {}) {
+    const method = typeof input.method === 'string' ? input.method.trim().toLowerCase() : '';
+    if (!MERGE_METHODS.has(method)) throw invalidMerge('合并方式无效：method 只能是 merge、squash 或 rebase。');
+    const sha = validateCommitSha(input.sha, invalidMerge, true);
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveWriteAuth('合并 Pull Request');
+    let result;
+    try {
+      result = await apiRequest(authContext.token, pullApiPath(remote, number, '/merge'), {
+        method: 'PUT',
+        body: { sha, merge_method: method },
+        notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+        forbiddenMessage: '当前 GitHub 凭据没有合并这个 Pull Request 的权限。需要目标仓库的 Pull requests 写入权限（fine-grained）或 repo 范围（classic），并满足分支保护要求。',
+        mapError: mapMergeError,
+      });
+    } catch (error) { throw rethrowPullNotFound(error, number); }
+    const data = result.data && typeof result.data === 'object' ? result.data : null;
+    if (!data || data.merged !== true || !stringOrNull(data.sha)) {
+      throw new GitrailError('GitHub 返回了无法识别的合并结果，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    return {
+      merged: true,
+      sha: stringOrNull(data.sha),
+      message: stringOrNull(data.message) || 'Pull Request 已合并',
+      method,
+      rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit),
+    };
+  }
+
+  async function setPullRequestState(repo, pullNumberValue, input = {}) {
+    const state = input.state;
+    if (state !== 'open' && state !== 'closed') throw invalidPullState('Pull Request 状态只能是 open 或 closed。');
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveWriteAuth(state === 'closed' ? '关闭 Pull Request' : '重新打开 Pull Request');
+    let result;
+    try {
+      result = await apiRequest(authContext.token, pullApiPath(remote, number), {
+        method: 'PATCH',
+        body: { state },
+        notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+        forbiddenMessage: '当前 GitHub 凭据没有关闭或重新打开 Pull Request 的权限。需要目标仓库的 Pull requests 写入权限（fine-grained）或 repo 范围（classic）。',
+        mapError: mapPullStateError,
+      });
+    } catch (error) { throw rethrowPullNotFound(error, number); }
+    const pullRequest = toPullRequestDetail(result.data, remote);
+    if (!pullRequest || pullRequest.state !== state) {
+      throw new GitrailError('GitHub 返回了无法识别的 Pull Request 状态，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    return { pullRequest, rateLimit: mergeRateLimit(authContext.rateLimit, result.rateLimit) };
+  }
+
+  async function setPullRequestDraft(repo, pullNumberValue, input = {}) {
+    if (typeof input.draft !== 'boolean') throw invalidPullState('draft 必须是布尔值。');
+    const draft = input.draft;
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveWriteAuth(draft ? '将 Pull Request 转换为草稿' : '将 Pull Request 标记为就绪');
+    let rateLimit = authContext.rateLimit || null;
+    const raw = await fetchPullRaw(authContext.token, remote, number);
+    rateLimit = mergeRateLimit(rateLimit, raw.rateLimit);
+    const pr = raw.pullRequest;
+    if (pr.merged || pr.state !== 'open') {
+      throw new GitrailError('只有开放的未合并 Pull Request 可以切换草稿/就绪状态，请刷新详情后重试。', { status: 409, code: 'GITHUB_PULL_STATE_CONFLICT' });
+    }
+    if (pr.draft === draft) return { draft: pr.draft, changed: false, rateLimit };
+    const nodeId = raw.nodeId;
+    if (!nodeId) throw new GitrailError('GitHub 返回了无法识别的 Pull Request 编号，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    const mutation = draft ? CONVERT_PULL_REQUEST_TO_DRAFT_MUTATION : MARK_PULL_REQUEST_READY_FOR_REVIEW_MUTATION;
+    const result = await graphqlRequest(authContext.token, mutation, { pullRequestId: nodeId }, {
+      notFoundMessage: '找不到 Pull Request #' + number + '，可能已被删除，或当前凭据没有访问权限。',
+      notFoundCode: 'GITHUB_PULL_REQUEST_NOT_FOUND',
+      forbiddenMessage: '当前 GitHub 凭据没有切换 Pull Request 草稿/就绪状态的权限。需要目标仓库的 Pull requests 写入权限（fine-grained）或 repo 范围（classic）。',
+    });
+    const payload = draft ? result.data?.convertPullRequestToDraft : result.data?.markPullRequestReadyForReview;
+    const updated = payload && typeof payload === 'object' ? payload.pullRequest : null;
+    if (!updated || typeof updated.isDraft !== 'boolean' || updated.isDraft !== draft) {
+      throw new GitrailError('GitHub 返回了无法识别的草稿状态，请刷新页面确认。', { status: 502, code: 'GITHUB_BAD_RESPONSE' });
+    }
+    return { draft: updated.isDraft, changed: true, rateLimit: mergeRateLimit(rateLimit, result.rateLimit) };
+  }
+
+  async function deletePullRequestHeadBranch(repo, pullNumberValue) {
+    const { number, remote } = await resolvePullContext(repo, pullNumberValue);
+    const authContext = await resolveWriteAuth('删除 Pull Request 的源分支');
+    let rateLimit = authContext.rateLimit || null;
+    const raw = await fetchPullRaw(authContext.token, remote, number);
+    rateLimit = mergeRateLimit(rateLimit, raw.rateLimit);
+    const pr = raw.pullRequest;
+    if (!pr.merged) {
+      throw new GitrailError('Pull Request #' + number + ' 尚未合并，不能删除源分支。', { status: 409, code: 'GITHUB_PULL_REQUEST_NOT_MERGED' });
+    }
+    if (!pr.headRepo || !pr.baseRepo || pr.headRepo !== pr.baseRepo) {
+      throw new GitrailError('这个 Pull Request 的源分支不在当前目标仓库（可能来自 fork），Gitrail 不会删除它。请到 fork 仓库手动清理。', { status: 409, code: 'GITHUB_HEAD_BRANCH_NOT_DELETABLE' });
+    }
+    if (!pr.headBranch || pr.headBranch === pr.baseBranch) {
+      throw new GitrailError('源分支与目标分支相同或无法识别，不能删除源分支。', { status: 409, code: 'GITHUB_HEAD_BRANCH_NOT_DELETABLE' });
+    }
+    if (/[\x00-\x1f\x7f]/.test(pr.headBranch)) {
+      throw new GitrailError('源分支名称包含无法处理的字符，不能删除。请到 GitHub 手动清理。', { status: 409, code: 'GITHUB_HEAD_BRANCH_NOT_DELETABLE' });
+    }
+    let result;
+    try {
+      result = await apiRequest(authContext.token, repoApiPath(remote) + '/git/refs/heads/' + encodeBranchRef(pr.headBranch), {
+        method: 'DELETE',
+        allowEmpty: true,
+        notFoundMessage: '删除源分支失败：分支或仓库不存在，或当前凭据没有访问权限。合并已经完成，无需再次合并；请刷新详情确认，或到 GitHub 手动清理。',
+        notFoundCode: 'GITHUB_HEAD_BRANCH_DELETE_FAILED',
+        forbiddenMessage: '当前 GitHub 凭据没有删除源分支的权限。需要目标仓库的 Contents 或 Pull requests 写入权限（fine-grained）或 repo 范围（classic）；受保护的分支无法删除。',
+        mapValidationMessage: () => '无法删除源分支：它可能已被删除或受 GitHub 分支保护规则保护。合并已经完成，无需再次合并；请刷新详情确认，或到 GitHub 手动清理。',
+        mapValidationCode: () => 'GITHUB_HEAD_BRANCH_DELETE_FAILED',
+      });
+    } catch (error) { throw rethrowPullNotFound(error, number); }
+    return {
+      branch: pr.headBranch,
+      deleted: true,
+      rateLimit: mergeRateLimit(rateLimit, result.rateLimit),
+    };
   }
 
   async function tokenForGit() {
@@ -2133,7 +2443,9 @@ export function createGitHubService(options = {}) {
     overview, connect, disconnect, createPullRequest, listRemoteBranches, pushCurrentBranch, publishRepository,
     createRelease, uploadReleaseAsset,
     getPullRequestBundle, listPullRequestFiles, listPullRequestCommits, listPullRequestReviews, listPullRequestComments,
-    listPullRequestThreads, createReview, createPullRequestComment, createReviewComment, replyReviewComment, setReviewThreadResolved,
+    listPullRequestThreads, getPullRequestMergeReadiness,
+    mergePullRequest, setPullRequestState, setPullRequestDraft, deletePullRequestHeadBranch,
+    createReview, createPullRequestComment, createReviewComment, replyReviewComment, setReviewThreadResolved,
     listIssues, getIssue, listIssueComments, listIssueOptions, createIssue, updateIssue, createIssueComment,
 
     oauthInfo, configureOAuth, startDeviceAuthorization, pollDeviceAuthorization, cancelDeviceAuthorization,

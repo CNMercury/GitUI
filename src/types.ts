@@ -680,6 +680,63 @@ export interface GitHubReplyReviewCommentResponse { ok: true; comment: GitHubRev
 export interface GitHubResolveThreadInput { resolved: boolean; }
 export interface GitHubResolveThreadResponse { ok: true; threadId: string; isResolved: boolean; rateLimit: GitHubRateLimit | null; }
 
+export type GitHubMergeMethod = 'merge' | 'squash' | 'rebase';
+
+export interface GitHubPullRequestMergeReadiness {
+  number: number;
+  state: string;
+  draft: boolean;
+  merged: boolean;
+  mergeable: boolean | null;
+  mergeableState: string | null;
+  mergeStateStatus: string | null;
+  headBranch: string;
+  headSha: string;
+  baseBranch: string;
+  baseSha: string;
+}
+
+export interface GitHubPullRequestMergeReadinessResponse {
+  ok: true;
+  remote: GitHubRemote;
+  auth: GitHubAuthState;
+  readiness: GitHubPullRequestMergeReadiness;
+  checks: null;
+  rateLimit: GitHubRateLimit | null;
+}
+
+export interface GitHubMergePullRequestInput { method: GitHubMergeMethod; sha: string; }
+export interface GitHubMergePullRequestResponse {
+  ok: true;
+  merged: true;
+  sha: string;
+  message: string;
+  method: GitHubMergeMethod;
+  rateLimit: GitHubRateLimit | null;
+}
+
+export interface GitHubSetPullRequestStateInput { state: 'open' | 'closed'; }
+export interface GitHubSetPullRequestStateResponse {
+  ok: true;
+  pullRequest: GitHubPullRequestDetail;
+  rateLimit: GitHubRateLimit | null;
+}
+
+export interface GitHubSetPullRequestDraftInput { draft: boolean; }
+export interface GitHubSetPullRequestDraftResponse {
+  ok: true;
+  draft: boolean;
+  changed: boolean;
+  rateLimit: GitHubRateLimit | null;
+}
+
+export interface GitHubDeletePullRequestHeadBranchResponse {
+  ok: true;
+  branch: string;
+  deleted: true;
+  rateLimit: GitHubRateLimit | null;
+}
+
 export interface StashInfo { ref: string; hash: string; message: string; date: string; author: string; }
 
 export interface StashDiff { ref: string; patch: string; truncated: boolean; }
