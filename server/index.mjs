@@ -5,7 +5,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { APP_ROOT, DATA_DIR, DEMO_REPO, IS_SEA, seaModule } from './paths.mjs';
 import { APP_VERSION } from './version.mjs';
-import { loadState, rememberRepo, forgetRepo, rememberOAuthClientId } from './state.mjs';
+import { loadState, getStateNotice, rememberRepo, forgetRepo, rememberOAuthClientId } from './state.mjs';
 import { initRepository, cloneRepository, validateCloneRequest } from './repos.mjs';
 import { TaskManager, cancelledError, snapshotGitArtifacts, findNewGitArtifacts } from './tasks.mjs';
 import { createRepoWatcher } from './watcher.mjs';
@@ -259,13 +259,16 @@ app.get('/api/events', wrap(async (req, res) => {
   }
   try {
     unsubscribe = repoWatcher.subscribe(root, (payload) => send('repo-changed', payload), (message) => {
-      if (message) send('watch-error', { message, at: Date.now() });
-      else send('watch-ready', { at: Date.now(), ...repoWatcher.status(root) });
+      if (message) send('watch-error', { message: sanitizeErrorText(message, { maxLength: 1000 }), at: Date.now() });
+      else {
+        const watchStatus = repoWatcher.status(root);
+        send('watch-ready', { at: Date.now(), ...watchStatus, error: watchStatus.error ? sanitizeErrorText(watchStatus.error, { maxLength: 1000 }) : null });
+      }
     });
     const watchStatus = repoWatcher.status(root);
-    send('ready', { revision: repoWatcher.revision(root), at: Date.now(), watching: watchStatus.watching, error: watchStatus.error });
+    send('ready', { revision: repoWatcher.revision(root), at: Date.now(), watching: watchStatus.watching, error: watchStatus.error ? sanitizeErrorText(watchStatus.error, { maxLength: 1000 }) : null });
   } catch (error) {
-    send('watch-error', { message: String(error?.message || error) });
+    send('watch-error', { message: sanitizeErrorText(error?.message || String(error), { maxLength: 1000 }) });
   }
   req.on('close', close);
   res.on('close', close);
@@ -281,7 +284,7 @@ app.get('/api/bootstrap', wrap(async (req, res) => {
   const state = await loadState();
   let demoPresent = false;
   try { await fsp.access(path.join(DEMO_REPO, '.git')); demoPresent = true; } catch {}
-  res.json({ version: APP_VERSION, recents: state.recents, defaultRepo: defaultRepo || null, demoPresent, sessionToken });
+  res.json({ version: APP_VERSION, recents: state.recents, defaultRepo: defaultRepo || null, demoPresent, sessionToken, stateNotice: getStateNotice() });
 }));
 
 app.post('/api/repos/open', wrap(async (req, res) => {

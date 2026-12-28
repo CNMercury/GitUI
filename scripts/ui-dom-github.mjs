@@ -164,9 +164,16 @@ const repoSeedResponse = await realFetch(BASE + '/api/repo?path=' + encodeURICom
 if (!repoSeedResponse.ok) throw new Error('无法读取 UI 测试仓库状态：' + repoSeedResponse.status);
 const repoSeed = (await repoSeedResponse.json()).repo;
 let mockRepo = { ...repoSeed, ahead: 1, behind: 0, upstream: 'origin/main', upstreamGone: false };
+const stateNoticeText = 'Gitrail 状态文件已损坏，原文件已备份隔离；最近仓库和 OAuth Client ID 已重置。';
 const fetchWrapper = (input, init) => {
   const raw = typeof input === 'string' ? input : input.url;
   const url = new URL(raw, BASE);
+  if (url.pathname === '/api/bootstrap') {
+    return realFetch(url.toString(), init).then(async (response) => {
+      const data = await response.json();
+      return jsonResponse({ ...data, stateNotice: stateNoticeText });
+    });
+  }
   if (url.pathname.startsWith('/api/github/')) return mockGitHub(url, init);
   if (url.pathname === '/api/repo' || url.pathname === '/api/repos/open') return jsonResponse({ repo: mockRepo });
   return realFetch(url.toString(), init);
@@ -203,6 +210,7 @@ function setInputValue(element, value) {
 try {
   await import(pathToFileURL(path.join(ROOT, 'dist', 'assets', jsName)).href + '?t=' + Date.now());
   await waitFor(() => Boolean(document.querySelector('.github-page .github-repo-card')), 60000, 'GitHub page with repository');
+  ok(document.body.textContent.includes('状态文件已损坏'), 'corrupt state notice is surfaced to the UI');
   equal(document.querySelector('.github-page .page-header h1').textContent, 'GitHub 协作');
   ok(document.querySelector('.nav-item.is-active')?.textContent.includes('GitHub'), 'GitHub navigation is active');
   ok(document.querySelector('.github-account').textContent.includes('未连接 GitHub 账号'), 'anonymous account state');
@@ -482,6 +490,9 @@ try {
   oauthTab.click();
   await waitFor(() => Boolean(document.querySelector('dialog[open] #github-oauth-client-id')), 3000, 'OAuth setup panel shown');
   ok(document.querySelector('dialog[open]').textContent.includes('Enable Device Flow'), 'device flow setup instructions shown');
+  const scopePanel = document.querySelector('dialog[open] .github-oauth-scope');
+  ok(scopePanel && scopePanel.textContent.includes('repo') && scopePanel.textContent.includes('read:user'), 'requested OAuth scopes are shown from the server payload');
+  ok(scopePanel && scopePanel.textContent.includes('含私有仓库'), 'scope description matches the access Gitrail asks for');
   ok(document.querySelector('dialog[open] .github-oauth-start').disabled, 'start is disabled without a client id');
   setInputValue(document.querySelector('#github-oauth-client-id'), 'Ov23liUiTestClientId01');
   await waitFor(() => !document.querySelector('dialog[open] .github-oauth-start').disabled, 2000, 'valid client id enables authorization');
@@ -497,6 +508,7 @@ try {
   await waitFor(() => !document.querySelector('dialog[open]'), 20000, 'OAuth modal closes after authorization');
   await waitFor(() => document.querySelector('.github-account__name')?.textContent.includes('@octo-oauth'), 12000, 'oauth account shown');
   ok(document.querySelector('.github-account').textContent.includes('账号授权'), 'oauth credential source shown');
+  ok(document.querySelector('.github-account').textContent.includes('不会在 GitHub 上撤销应用授权'), 'disconnect scope is explained truthfully');
   ok(calls.oauthPoll >= 2, 'device flow polled until complete');
   ok(document.body.textContent.includes('已通过 GitHub 账号授权连接：@octo-oauth'), 'oauth success toast shown');
   console.log('GitHub account OAuth device flow passed');
@@ -504,6 +516,7 @@ try {
   byText('.github-account__actions button', '断开连接').click();
   await waitFor(() => document.querySelector('.github-account__name')?.textContent.includes('未连接 GitHub 账号'), 10000, 'oauth disconnect returns to anonymous');
   ok(calls.disconnect >= 2, 'oauth disconnect request sent');
+  ok(document.body.textContent.includes('不会撤销 GitHub 上的应用授权'), 'disconnect toast says local token only');
   console.log('OAuth disconnect flow passed');
 
 

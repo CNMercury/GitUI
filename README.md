@@ -197,8 +197,8 @@ server/                 Express 5 + 原生 ESM
   github.mjs            GitHub 凭据发现、REST 适配、OAuth 设备码、Releases 与产物上传、PR 创建、推送/发布与错误映射
   github-url.mjs        GitHub 远程 URL 解析（HTTPS / SSH / SCP 形式）
   repos.mjs             初始化 / 克隆仓库
-  state.mjs             最近仓库状态与 OAuth Client ID 持久化
-  security.mjs          启动会话令牌、常量时间比较与错误文本脱敏
+  state.mjs             最近仓库状态与 OAuth Client ID 持久化（损坏文件备份隔离并提示）
+  security.mjs          启动会话令牌、常量时间比较、URL 凭据检查与错误文本脱敏
   index.mjs             本地 REST API、嵌入式静态资源、端口回退、启动器
   paths.mjs / version.mjs  源码与 SEA 模式路径适配 / 版本号
 scripts/
@@ -224,7 +224,7 @@ dist/                   已构建前端（npm start 直接读取）
 
 ### 后端接口概览
 
-均为同源 `/api` JSON 接口，错误统一返回 `{ error, code, detail }`。`GET /api/bootstrap` 额外返回本次进程的 `sessionToken`；所有非 GET/HEAD/OPTIONS 的 `/api` 请求都需要带 `X-Gitrail-Token` 请求头（未带或错误返回 403 `SESSION_TOKEN_INVALID`）。
+均为同源 `/api` JSON 接口，错误统一返回 `{ error, code, detail }`。`GET /api/bootstrap` 额外返回本次进程的 `sessionToken`；若 `state.json` 损坏，原文件会备份为 `state.json.corrupt-*` 隔离，并返回 `stateNotice` 提示（不会静默清空）。所有非 GET/HEAD/OPTIONS 的 `/api` 请求都需要带 `X-Gitrail-Token` 请求头（未带或错误返回 403 `SESSION_TOKEN_INVALID`）。
 
 - 仓库：`POST /api/repos/open|init|clone|demo`、`GET /api/repo`、`GET /api/bootstrap`；`GET /api/repo` 同时返回 `capabilities`（统一的按钮可用性模型：每个动作是否可用及不可用原因）；
 - 异步任务：`POST /api/sync` 与 `POST /api/repos/clone` 返回 `202 { taskId, task }`；`GET /api/tasks/:id` 查询结果，`POST /api/tasks/:id/cancel` 取消并等待子进程树结束；拉取的网络 fetch 阶段可取消，已进入本地 fast-forward 的临界阶段会完成并如实记为 succeeded；克隆先写入同目录的私有 `.gitrail-clone-*` 暂存目录，成功才发布到目标路径；`GET /api/tasks?path=…` 列出最近任务。任务状态为 `running | succeeded | failed | cancelled`；同步失败/取消后新出现的 Git 锁与临时对象只记录为待检查候选，不自动删除（不能证明属于本任务）；
@@ -234,10 +234,11 @@ dist/                   已构建前端（npm start 直接读取）
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`。
  - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|skip|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`；
  - 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
-- GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）。
+- GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消；只允许最新启动的流生效，旧流迟到的轮询结果会被丢弃，界面展示的权限范围与 `oauth.scope` 一致）。
 - GitHub PR 审阅（W2 G1）：`GET /api/github/pulls/:number`（详情聚合）、`GET /api/github/pulls/:number/files|commits|reviews|comments|threads`（分页/游标）、`POST /api/github/pulls/:number/reviews|comments|review-comments`、`POST /api/github/pulls/:number/review-comments/:commentId/replies`、`POST /api/github/pulls/:number/threads/:threadId/resolve`；完整字段、错误码与匿名/登录差异见 `docs/w2-github-pr-contract.md`。
 - GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消）；
 - GitHub Issue：`GET /api/github/issues?path=…&state=open|closed|all&page=…&per_page=…`（分页 Issue 列表，过滤 Pull Request）、`GET /api/github/issue?path=…&number=…`（Issue 详情）、`GET /api/github/issue/comments?path=…&number=…&page=…&per_page=…`（分页评论）、`GET /api/github/issue-options?path=…`（仓库标签与可指派成员）；写入（需要连接 GitHub 且具备目标仓库 Issues 读写权限或 repo 范围）：`POST /api/github/issues`（新建）、`POST /api/github/issue/update`（仅更新提交的标题/正文/状态/标签/指派人字段）、`POST /api/github/issue/comments`（发表评论）。匿名仅可读取；失败保留前端草稿，403/404/422/限流返回可操作的中文说明。
+
 
 
 `GET /api/repo` 的返回包含 `writable`（在 `.git` 中创建并删除一个探针文件的真实可写检测）。
@@ -245,7 +246,7 @@ dist/                   已构建前端（npm start 直接读取）
 ## 验证
 
 ```bash
-npm test                    # 后端总回归：197 Git + 406 GitHub + 90 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置
+npm test                    # 后端总回归：197 Git + 418 GitHub + 130 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置
 npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
 npm run test:github:pr      # W2 G1 PR 审阅后端：mock 服务单测 + 路由 session-token 回归
@@ -257,7 +258,7 @@ UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 
 
 2026-12-26 在 Windows 源码环境：以上 `npm test` 通过；`npm run test:ui:all` 的 11 条流程（42+19+13+10+6+40+129+51+75+129+16 项）通过；`test:ui:readonly` 在可写环境自动跳过；`npm run test:ui:a11y` 的真实 Chrome E2E 174 项通过。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
 
-**尚未完成的质量债：** OAuth scope/授权提示与最新流代次校验、状态文件损坏清空、Git bridge URL 凭据、`pull` 本地快进临界阶段取消、拖拽排序、自动刷新部分边界仍待后续处理。
+**尚未完成的质量债：** `pull` 本地快进临界阶段取消、拖拽排序、自动刷新部分边界仍待后续处理。
 **注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含本分支的安全与工作流修复，尚未重打包。
 
 `test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
@@ -276,7 +277,7 @@ node server/index.mjs
 
 桥接模式对本地 Git 读写、状态、提交、回退、合并冲突等生效；其中依赖 Git 命名管道的远程 helper
 （例如本地裸仓库上的 fetch/push）仍应在普通终端中验证。设置 `GITRAIL_TEST_SKIP_SYNC=1` 可在该模式下跳过后端远程测试组。
-文件桥不接收认证凭据：`buildGitHubAuthEnv` 在桥接模式返回空，`runGit` 会拒绝包含凭据的桥接环境变量，推送回退到本机 Git 凭据；请求文件不再包含 Token/Authorization 头。
+文件桥不接收认证凭据：`buildGitHubAuthEnv` 在桥接模式返回空，`runGit` 会拒绝包含凭据的桥接环境变量或 URL 内嵌凭据的参数（添加远程与克隆也会拒绝内嵌凭据地址），推送回退到本机 Git 凭据；请求文件不再包含 Token/Authorization 头。
 这是受限环境的调试/验证方式；**普通用户请直接使用 release\Gitrail.exe**。
 
 ## 常见问题

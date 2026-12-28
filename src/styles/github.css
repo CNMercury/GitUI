@@ -224,6 +224,11 @@ a.github-release__asset:hover { color: var(--link); text-decoration: none; }
 .github-auth-tab.is-active { background: var(--surface); color: var(--text); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
 .github-auth-tab em { padding: 1px 5px; border-radius: 99px; background: var(--moss-soft); color: var(--moss); font-size: 9px; font-style: normal; font-weight: 650; }
 .github-oauth-panel { display: flex; flex-direction: column; gap: 12px; }
+.github-oauth-scope { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--text-2); font-size: 11.5px; line-height: 1.6; }
+.github-oauth-scope strong { color: var(--text); font-weight: 600; }
+.github-oauth-scope ul { display: flex; flex-direction: column; gap: 2px; margin: 0; padding-left: 17px; }
+.github-oauth-scope code { padding: 1px 4px; border-radius: 4px; background: var(--surface); font-size: 10.5px; }
+.github-oauth-scope small { color: var(--muted); font-size: 10.5px; }
 .github-oauth-steps { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 19px; color: var(--text-2); font-size: 11.5px; line-height: 1.7; }
 .github-oauth-steps code { padding: 1px 4px; border-radius: 4px; background: var(--surface-2); font-size: 10.5px; }
 .github-oauth-code-panel { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); text-align: center; }

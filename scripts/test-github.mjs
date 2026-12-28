@@ -763,5 +763,66 @@ console.log('10 · OAuth device-flow authorization');
   }
 }
 
+console.log('11 · OAuth latest flow, scope and permission guidance');
+{
+  const realNow = Date.now; let now = realNow(); Date.now = () => now;
+  try {
+    const repo = await makeCommittedRepo('oauth-guidance-repo', { origin: 'https://github.com/octo/demo.git' });
+    const deviceBodies = [];
+    const scopeFetch = createFetch((call) => {
+      if (call.path === '/login/device/code') { deviceBodies.push(call.body); return json({ device_code: 'device-custom', user_code: 'CUSTOM-1', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }); }
+      if (call.path === '/login/oauth/access_token') return json({ access_token: 'oauth-custom-token', token_type: 'bearer', scope: 'public_repo,read:user' });
+      if (call.path === '/user') return json(user('custom-user'));
+      if (call.path === '/repos/octo/demo') return json({ message: 'Resource not accessible by integration' }, 403);
+      return json({ message: 'Not Found' }, 404);
+    });
+    const scopeService = makeService(scopeFetch.fetchImpl, { env: {}, oauthClientId: 'Ov23liScopeClient99', oauthScope: 'public_repo read:user' });
+    eq(scopeService.oauthInfo().scope, 'public_repo read:user', 'configured scope is reported to the UI');
+    const flow = await scopeService.startDeviceAuthorization();
+    eq(deviceBodies[0].scope, 'public_repo read:user', 'device code request uses the configured scope');
+    now += 5000;
+    eq((await scopeService.pollDeviceAuthorization(flow.flowId)).status, 'complete', 'custom scope flow completes');
+    const oauthOverview = await scopeService.overview(repo);
+    eq(oauthOverview.error.code, 'GITHUB_FORBIDDEN', 'oauth 403 is reported as forbidden');
+    ok(oauthOverview.error.message.includes('public_repo read:user'), 'oauth permission error names the actually requested scope');
+    ok(oauthOverview.error.message.includes('SAML') && !oauthOverview.error.message.includes('缺少执行此操作所需的权限'), 'oauth permission error does not falsely claim OAuth lacks classic token scopes');
+
+    const sessionFetch = createFetch((call) => {
+      if (call.path === '/user') return json(user('token-user'));
+      if (call.path === '/repos/octo/demo') return json({ message: 'Resource not accessible by integration' }, 403);
+      return json({ message: 'Not Found' }, 404);
+    });
+    const sessionService = makeService(sessionFetch.fetchImpl, { env: {} });
+    await sessionService.connect('github_pat_scope_test_123456789');
+    const sessionOverview = await sessionService.overview(repo);
+    eq(sessionOverview.error.code, 'GITHUB_FORBIDDEN', 'token 403 is reported as forbidden');
+    ok(sessionOverview.error.message.includes('Contents 读取') && sessionOverview.error.message.includes('Pull requests 写入') && sessionOverview.error.message.includes('classic：repo'), 'token guidance explains classic and fine-grained permissions');
+
+    let flowCount = 0; const gates = new Map(); const verifiedTokens = [];
+    const lateFetch = async (url, init = {}) => {
+      const pathname = new URL(String(url)).pathname;
+      if (pathname === '/login/device/code') { flowCount += 1; return json({ device_code: 'late-' + flowCount, user_code: 'LATE-' + flowCount, verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 }); }
+      if (pathname === '/login/oauth/access_token') { const code = JSON.parse(init.body).device_code; let resolve; const promise = new Promise((done) => { resolve = done; }); gates.set(code, resolve); return promise; }
+      if (pathname === '/user') { verifiedTokens.push(String(init.headers.Authorization || '').replace(/^Bearer /, '')); return json(user('late-user')); }
+      return json({ message: 'Not Found' }, 404);
+    };
+    const lateService = makeService(lateFetch, { env: {}, oauthClientId: 'Ov23liLateClientId01' });
+    const oldFlow = await lateService.startDeviceAuthorization();
+    now += 5000;
+    const oldPoll = lateService.pollDeviceAuthorization(oldFlow.flowId);
+    await new Promise((resolve) => setImmediate(resolve));
+    const newFlow = await lateService.startDeviceAuthorization();
+    gates.get('late-1')(json({ access_token: 'oauth-late-old' }));
+    eq((await oldPoll).status, 'cancelled', 'late response from the older flow is cancelled');
+    ok(!verifiedTokens.includes('oauth-late-old'), 'older flow token is never verified after a newer flow starts');
+    now += 5000;
+    const newPoll = lateService.pollDeviceAuthorization(newFlow.flowId);
+    await new Promise((resolve) => setImmediate(resolve));
+    gates.get('late-2')(json({ access_token: 'oauth-late-new' }));
+    eq((await newPoll).status, 'complete', 'newest flow completes');
+    eq((await lateService.overview(repo)).auth.login, 'late-user', 'newest flow identity is installed');
+  } finally { Date.now = realNow; }
+}
+
 console.log('GITHUB CHECKS PASSED: ' + checks);
 console.log('Sandbox preserved at ' + SANDBOX);

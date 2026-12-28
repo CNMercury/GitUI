@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { parseGitHubRemoteUrl } from './github-url.mjs';
-import { sanitizeErrorText } from './security.mjs';
+import { hasEmbeddedUrlCredentials, sanitizeErrorText, sanitizeRemoteUrl } from './security.mjs';
 import { forgetBackup, rememberBackup } from './recovery-store.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -126,6 +126,12 @@ function quoteWindowsArg(value) {
 }
 
 async function runGitViaBridge(cwd, args, options, bridgeDir) {
+  const envOverrides = {};
+  for (const [key, value] of Object.entries(options.env ?? {})) {
+    if (value !== undefined && value !== null) envOverrides[key] = String(value);
+  }
+  assertBridgeEnvSafe(envOverrides);
+  assertBridgeArgsSafe(args);
   const base = path.resolve(bridgeDir);
   const reqDir = path.join(base, 'requests');
   const resDir = path.join(base, 'responses');
@@ -133,11 +139,6 @@ async function runGitViaBridge(cwd, args, options, bridgeDir) {
   await fs.mkdir(resDir, { recursive: true });
   const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   const gitArgs = [...BASE_ARGS, ...args];
-  const envOverrides = {};
-  for (const [key, value] of Object.entries(options.env ?? {})) {
-    if (value !== undefined && value !== null) envOverrides[key] = String(value);
-  }
-  assertBridgeEnvSafe(envOverrides);
   const payload = { id, cwd, args: gitArgs, argLine: gitArgs.map(quoteWindowsArg).join(' '), env: envOverrides, timeoutMs: options.timeout ?? 30000 };
   const reqPath = path.join(reqDir, id + '.json');
   const tempPath = reqPath + '.tmp';
@@ -169,15 +170,31 @@ async function runGitViaBridge(cwd, args, options, bridgeDir) {
 // The file bridge is intentionally credential-free: request files can outlive a
 // crash and are readable by anything watching the bridge directory. Secrets
 // must not be serialized there. Direct mode continues to use temporary env config.
+const BRIDGE_CREDENTIAL_RE = /\b(?:proxy-)?authorization\s*[:=]|\bBearer\s+[A-Za-z0-9]|\bBasic\s+[A-Za-z0-9+/=]{8,}|\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{16,})\b/i;
+
+function containsBridgeCredential(text) {
+  return hasEmbeddedUrlCredentials(text) || BRIDGE_CREDENTIAL_RE.test(text);
+}
+
 function assertBridgeEnvSafe(env) {
   for (const [key, value] of Object.entries(env || {})) {
     if (value === undefined || value === null) continue;
     const text = String(value);
     const credentialKey = /^(?:GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)|GIT_ASKPASS|SSH_ASKPASS|GIT_SSH_COMMAND)$/i.test(key)
       || /(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|AUTHORIZATION)/i.test(key);
-    const credentialValue = /\b(?:proxy-)?authorization\s*[:=]|\bBearer\s+[A-Za-z0-9]|\bBasic\s+[A-Za-z0-9+/=]{8,}|\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{16,})\b/i.test(text);
+    const credentialValue = containsBridgeCredential(text);
     if (credentialKey || credentialValue) {
       throw new GitrailError('Git 文件桥模式不会传递认证凭据；请使用本机 Git 凭据或改用直接运行模式。', { status: 500, code: 'GIT_BRIDGE_CREDENTIALS_BLOCKED' });
+    }
+  }
+}
+
+// Request files are plaintext JSON on disk. A remote URL with embedded
+// credentials (https://user:token@host/...) must never be serialized there.
+function assertBridgeArgsSafe(args) {
+  for (const arg of args || []) {
+    if (typeof arg === 'string' && containsBridgeCredential(arg)) {
+      throw new GitrailError('Git 文件桥模式不会传递 URL 内嵌凭据或其他认证凭据；请使用本机 Git 凭据或改用直接运行模式。', { status: 500, code: 'GIT_BRIDGE_CREDENTIALS_BLOCKED' });
     }
   }
 }
@@ -335,7 +352,7 @@ export async function findRepoRoot(inputPath) {
   try {
     stat = await fs.stat(resolved);
   } catch {
-    throw new GitrailError('路径不存在：' + resolved, { status: 404, code: 'PATH_NOT_FOUND' });
+    throw new GitrailError('路径不存在，请检查路径是否正确。', { status: 404, code: 'PATH_NOT_FOUND' });
   }
   if (!stat.isDirectory()) throw new GitrailError('请选择一个文件夹，而不是文件。', { code: 'NOT_DIRECTORY' });
   const bare = await runGit(resolved, ['rev-parse', '--is-bare-repository']);
@@ -2068,8 +2085,8 @@ export async function listRemotes(repo) {
     const m = line.match(/^(\S+)\s+(.+?)\s+\((fetch|push)\)\s*$/);
     if (!m) continue;
     if (!map.has(m[1])) map.set(m[1], { name: m[1], fetchUrl: '', pushUrl: '', github: null });
-    if (m[3] === 'fetch') map.get(m[1]).fetchUrl = m[2];
-    else map.get(m[1]).pushUrl = m[2];
+    if (m[3] === 'fetch') map.get(m[1]).fetchUrl = sanitizeRemoteUrl(m[2]);
+    else map.get(m[1]).pushUrl = sanitizeRemoteUrl(m[2]);
   }
   for (const remote of map.values()) {
     remote.github = parseGitHubRemoteUrl(remote.fetchUrl) || parseGitHubRemoteUrl(remote.pushUrl);
@@ -2080,6 +2097,7 @@ export async function listRemotes(repo) {
 export async function addRemote(repo, name, url) {
   if (typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) throw new GitrailError('远程名称只能包含字母、数字、点、下划线和连字符。', { code: 'INVALID_REMOTE_NAME' });
   if (typeof url !== 'string' || !url.trim() || url.trim().startsWith('-')) throw new GitrailError('请输入有效的远程地址。', { code: 'INVALID_REMOTE_URL' });
+  if (hasEmbeddedUrlCredentials(url.trim())) throw new GitrailError('远程地址不能包含内嵌的用户名、密码或令牌等凭据；请使用本机 Git 凭据。', { code: 'INVALID_REMOTE_URL' });
   const r = await runGit(repo, ['remote', 'add', name, url.trim()], { allowFail: true });
   if (!r.ok) throw gitErrorFromResult(r);
   return { name, url: url.trim(), output: cleanOutput(r) };

@@ -93,6 +93,8 @@ export interface Bootstrap {
   demoPresent: boolean;
   /** Per-process write-session token; delivered only by the same-origin bootstrap call. */
   sessionToken?: string;
+  /** User-facing notice when a corrupt local state file was backed up and reset. */
+  stateNotice?: string | null;
 }
 
 export interface CommitRef {
@@ -816,4 +818,3 @@ export interface RebaseCompletion {
   oldShort: string;
   previousBranch: string | null;
 }
-
