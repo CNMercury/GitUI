@@ -1161,6 +1161,7 @@ export function GitHubPage() {
                   number={selectedPull}
                   authenticated={data.auth.authenticated}
                   onBack={() => setSelectedPull(null)}
+                  onChanged={reload}
 
                 />
               ) : (
