@@ -14,6 +14,7 @@ import { absoluteTime, cn, formatBytes, relativeTime, timeOnly } from '../lib/fo
 import { Avatar } from '../components/Avatar';
 import { ModalShell } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
+import { PullRequestDetail } from '../components/PullRequestDetail';
 
 function formatCount(value: number): string {
   if (value >= 1000000) return (value / 1000000).toFixed(1).replace(/\.0$/, '') + 'm';
@@ -125,7 +126,7 @@ function BranchPair({ head, base }: { head: string; base: string }) {
   return <span className="github-branch-pair"><code>{head}</code><ArrowRight size={11} aria-hidden="true" /><code>{base}</code></span>;
 }
 
-function PullRequestList({ pullRequests, repository }: { pullRequests: GitHubPullRequest[]; repository: GitHubRepository }) {
+function PullRequestList({ pullRequests, repository, onOpenPull }: { pullRequests: GitHubPullRequest[]; repository: GitHubRepository; onOpenPull?: (pr: GitHubPullRequest) => void }) {
   return (
     <section className="paper-panel github-list-card" aria-labelledby="github-pulls-heading">
       <header className="panel-head github-list-head">
@@ -157,6 +158,7 @@ function PullRequestList({ pullRequests, repository }: { pullRequests: GitHubPul
                 </div>
               </div>
               <time className="github-row__time" dateTime={pr.updatedAt || undefined} title={'更新于 ' + absoluteTime(pr.updatedAt)}>{relativeTime(pr.updatedAt)}</time>
+              {onOpenPull ? <button type="button" className="btn btn--secondary btn--small github-row__open" onClick={() => onOpenPull(pr)}>查看详情</button> : null}
             </article>
           ))}
         </div>
@@ -1050,6 +1052,8 @@ export function GitHubPage() {
   const [pushError, setPushError] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
   const [releaseModal, setReleaseModal] = useState<{ mode: 'new' } | { mode: 'assets'; release: GitHubRelease } | null>(null);
+  const [selectedPull, setSelectedPull] = useState<number | null>(null);
+  useEffect(() => { setSelectedPull(null); }, [repo.path]);
   useEffect(() => {
     let alive = true;
     setLoading(true); setError(null);
@@ -1144,35 +1148,46 @@ export function GitHubPage() {
           ) : (
             <>
               <RepositoryCard repository={data.repository} />
-              {data.remote ? (
-                <BranchPushPanel
-                  repo={repo}
-                  remote={data.remote}
+              {selectedPull !== null ? (
+                <PullRequestDetail
+                  repoPath={repo.path}
+                  number={selectedPull}
                   authenticated={data.auth.authenticated}
-                  pushing={pushing}
-                  error={pushError}
-                  onPush={() => { void handlePush(); }}
-                  onNavigate={navigate}
+                  onBack={() => setSelectedPull(null)}
                 />
-              ) : null}
-              {dataError || error ? <div className="github-inline-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{dataError?.message || error}</span><button type="button" className="text-link" onClick={reload}>重新获取</button></div> : null}
-              <GitHubReleaseList
-                releases={data.releases ?? []}
-                repository={data.repository}
-                authenticated={data.auth.authenticated}
-                onPublish={() => setReleaseModal({ mode: 'new' })}
-                onAddAssets={(release) => setReleaseModal({ mode: 'assets', release })}
-              />
-              <div className="github-grid">
-                <PullRequestList pullRequests={data.pullRequests} repository={data.repository} />
-                <IssueList issues={data.issues} repository={data.repository} />
-              </div>
-              <footer className="github-footnote">
-                <span><ShieldCheck size={14} aria-hidden="true" />数据经 GitHub REST API 实时读取</span>
-                <span>推送由本机 Git 执行 · 不强制推送</span>
-                {data.rateLimit ? <span>API 配额 {data.rateLimit.remaining}/{data.rateLimit.limit || '—'}</span> : null}
-                <span>刷新于 {timeOnly(data.fetchedAt)}</span>
-              </footer>
+              ) : (
+                <>
+                  {data.remote ? (
+                    <BranchPushPanel
+                      repo={repo}
+                      remote={data.remote}
+                      authenticated={data.auth.authenticated}
+                      pushing={pushing}
+                      error={pushError}
+                      onPush={() => { void handlePush(); }}
+                      onNavigate={navigate}
+                    />
+                  ) : null}
+                  {dataError || error ? <div className="github-inline-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{dataError?.message || error}</span><button type="button" className="text-link" onClick={reload}>重新获取</button></div> : null}
+                  <GitHubReleaseList
+                    releases={data.releases ?? []}
+                    repository={data.repository}
+                    authenticated={data.auth.authenticated}
+                    onPublish={() => setReleaseModal({ mode: 'new' })}
+                    onAddAssets={(release) => setReleaseModal({ mode: 'assets', release })}
+                  />
+                  <div className="github-grid">
+                    <PullRequestList pullRequests={data.pullRequests} repository={data.repository} onOpenPull={(pr) => setSelectedPull(pr.number)} />
+                    <IssueList issues={data.issues} repository={data.repository} />
+                  </div>
+                  <footer className="github-footnote">
+                    <span><ShieldCheck size={14} aria-hidden="true" />数据经 GitHub REST API 实时读取</span>
+                    <span>推送由本机 Git 执行 · 不强制推送</span>
+                    {data.rateLimit ? <span>API 配额 {data.rateLimit.remaining}/{data.rateLimit.limit || '—'}</span> : null}
+                    <span>刷新于 {timeOnly(data.fetchedAt)}</span>
+                  </footer>
+                </>
+              )}
             </>
           )}
           {authOpen ? <GitHubAuthModal oauth={data.oauth ?? { enabled: false, scope: '' }} onClose={() => setAuthOpen(false)} onConnected={() => { setAuthOpen(false); reload(); }} /> : null}
