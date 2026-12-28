@@ -16,6 +16,7 @@ import './styles/landing.css';
 import './styles/github.css';
 import './styles/recovery.css';
 import './styles/settings.css';
+import './styles/bisect.css';
 
 import App from './App';
 

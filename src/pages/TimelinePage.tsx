@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDown, CircleAlert, Cloud, FileCode2, GitBranch, GitCommitHorizontal, GitMerge, ListOrdered, LoaderCircle,
+  ArrowDown, Binary, CircleAlert, Cloud, FileCode2, GitBranch, GitCommitHorizontal, GitMerge, ListOrdered, LoaderCircle,
   Plus, RefreshCw, Search, Tag, Users, X,
 
 } from 'lucide-react';
@@ -250,6 +250,7 @@ export function TimelinePage() {
         description={description}
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={() => { setReloadTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
+          <button type="button" className="btn btn--secondary btn--small" onClick={() => openModal({ type: 'bisect' })} disabled={repo.empty && !repo.operation} title={repo.operation?.type === 'bisect' ? '继续二分查找：查看剩余估计并标记 good / bad / skip' : '从好 / 坏提交开始，二分定位首个坏提交'}><Binary size={15} />二分查找</button>
           <button type="button" className="btn btn--secondary btn--small" onClick={() => openModal({ type: 'rebase' })} disabled={repo.empty || Boolean(repo.operation)} title={repo.operation ? '请先完成或中止当前操作' : '编辑提交历史：pick / reword / squash / fixup / drop'}><ListOrdered size={15} />交互式变基</button>
           <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={repo.empty} title={repo.empty ? '完成首次提交后才能创建分支' : '新建分支'}><Plus size={15} />新建分支</button>
         </>}

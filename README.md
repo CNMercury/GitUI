@@ -92,7 +92,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 | 页面 | 能做什么 |
 | --- | --- |
-| **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、跨全部引用的全历史搜索（提交标题 / 说明 / 作者 / 短哈希 / 文件路径 / 分支 / 标签）、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、逐行 diff、文件历史与逐行 Blame（从文件行进入）、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本 |
+| **时间线** | SVG 提交轨道图、全部引用 / 当前分支范围、跨全部引用的全历史搜索（提交标题 / 说明 / 作者 / 短哈希 / 文件路径 / 分支 / 标签）、仅合并视图、加载更早提交；右侧提交详情包含父提交、文件统计、逐行 diff、文件历史与逐行 Blame（从文件行进入）、回退、新建分支、拣选、还原、分离检出、创建标签、复制哈希；支持方向键切换版本；**二分查找向导**从明确的 good / bad 提交开始，逐步标记当前待测版本，显示剩余候选与预计步数，完成后展示首个坏提交、完整日志入口并可恢复原分支 |
 | **工作台** | 当前分支与同步状态、HEAD 摘要、最近航线缩略图；**Git 数据流** 把 工作区 → 暂存区 → 本地版本 → 远程仓库 的状态连成一条可点击的路径；最近提交、活跃分支与快捷动作 |
 | **变更** | 冲突 / 已暂存 / 未暂存分组，单文件与全部暂存/取消暂存，未跟踪文件，暂存前后 diff，按 hunk / 行选择暂存、取消暂存、丢弃，三方冲突工作台（逐块选择 ours / theirs / 两者都保留、残留标记提示），采用 ours / theirs 解决冲突，提交标题 + 详情 + amend，Ctrl+Enter 提交 |
 | **分支** | 本地 / 远程分支卡片，切换、合并到当前、变基当前到目标、重命名、安全或强制删除、从远程跟踪分支创建本地分支；领先 / 落后 / 已合并状态 |
@@ -114,12 +114,13 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - **交互式变基与提交历史编辑**：从时间线“交互式变基”按钮或提交详情菜单进入，选择最早要改写的提交，在待办列表中为每个提交设置 `pick` / `reword` / `squash` / `fixup` / `drop`，用上移 / 下移按钮重排，并可编辑改词与压缩后的提交信息。点击“预览变更”先查看将生成的提交历史与统计（不改动仓库），确认后才执行。运行前会把原 HEAD 备份到 `refs/gitrail/rebase-backups/…`；冲突时顶部横幅显示“第 x/y 步”与当前动作，可继续、跳过或中止（中止恢复原 HEAD）；跳过 squash/fixup 组的组长会被拒绝，避免把后续提交并入更早提交；无冲突直达完成或经冲突继续/跳过完成后，都可从完成面板恢复变基前状态。仅支持线性历史（不含合并提交）且要求工作区没有未提交的改动，一次最多 120 个提交；
 
 - **提交级操作**：拣选（合并提交取第一父主线）、还原（生成反向提交）、分离 HEAD 检出；
+- **二分查找（bisect）向导**：从时间线“二分查找”或顶部操作横幅进入；开始前保存原 HEAD / 分支并要求工作区干净，good / bad 必须从提交列表明确选择且 good 必须是 bad 的祖先；进行中的二分（包括在终端外部启动的）可继续或结束并恢复原分支；每一步只能标记当前 HEAD 对应的明确版本（good / bad / skip），标记前保持工作区干净以避免切换候选时覆盖更改；标记失败、冲突或重置被脏工作区阻塞时完整保留 `BISECT_*` 与 Gitrail 状态文件；完成后显示首个坏提交、可能范围与完整 `git bisect log`，取消、关闭向导或自动刷新不会丢失进度；尚未支持自定义 bisect 术语与按路径二分限制下的剩余估计（仍可继续标记与重置）；
 - **导入演示数据**：Aster Notes 演示仓库包含真实分支、合并、标签、远程、储藏与未提交改动。
 
 ### 尚未支持的 Git 能力（路线图）
 
 当前明确未提供：
-submodule、Git LFS、worktree、Git hooks 管理、bisect UI；强推（force push / force-with-lease）；
+submodule、Git LFS、worktree、Git hooks 管理；强推（force push / force-with-lease）；
 多远程同步策略选择器、Git 凭据管理；未跟踪文件的交互式 `.gitignore` 生成。
 
 ## 一键回退的三种方式
@@ -186,6 +187,7 @@ src/                    React 19 + TypeScript 前端
   styles/               设计令牌与分模块原生 CSS（浅/深两套主题）
 server/                 Express 5 + 原生 ESM
   git.mjs               全部 Git CLI 能力 + 可写性探针 + 错误翻译
+  bisect.mjs            二分查找向导的独立 Git 服务模块：状态读取 / 显式版本校验 / 完成结果持久化 / 安全重置
   github.mjs            GitHub 凭据发现、REST 适配、OAuth 设备码、Releases 与产物上传、PR 创建、推送/发布与错误映射
   github-url.mjs        GitHub 远程 URL 解析（HTTPS / SSH / SCP 形式）
   repos.mjs             初始化 / 克隆仓库
@@ -233,11 +235,12 @@ dist/                   已构建前端（npm start 直接读取）
 ## 验证
 
 ```bash
-npm test                    # 后端总回归：197 Git + 406 GitHub + 90 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置
+npm test                    # 后端总回归：197 Git + 406 GitHub + 90 安全 + 157 恢复 + 7 恢复令牌 + 179 按块操作 + 173 交互式变基 + 118 异步/能力 + 31 设置 + 222 二分查找 + 22 二分 API 令牌
 npm run build               # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs  # CSS 解析
 # 先启动当前源码构建的服务，然后：
-UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 11 条 happy-dom 界面流程，共 530 项
+UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all    # 12 条 happy-dom 界面流程，含二分查找向导（135 项）
+npm run test:ui:bisect        # 二分查找界面流程；未设置 UI_TEST_BASE 时自起随机端口的隔离服务，不触碰 4173
 UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 可访问性 E2E，174 项
 ```
 
@@ -246,7 +249,7 @@ UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y   # 真实 Chrome / axe 
 **尚未完成的质量债：** OAuth scope/授权提示与最新流代次校验、状态文件损坏清空、Git bridge URL 凭据、`pull` 本地快进临界阶段取消、拖拽排序、自动刷新部分边界仍待后续处理。
 **注意：** `release/` 下的 1.4.0 EXE 与 ZIP 仍是此前构建，不包含本分支的安全与工作流修复，尚未重打包。
 
-`test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
+`test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；`ui-dom-bisect.mjs` 例外：未设置 `UI_TEST_BASE` 时会用随机空闲端口自起隔离服务并在结束时关闭。GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 
 ### 在受限宿主中运行（可选）
 

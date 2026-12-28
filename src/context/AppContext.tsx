@@ -22,7 +22,8 @@ export type ModalSpec =
   | { type: 'file-history'; file: string; rev?: string; revLabel?: string; all?: boolean }
   | { type: 'blame'; file: string; rev?: string; revLabel?: string }
   | { type: 'rebase'; base?: string; startHash?: string }
-  | { type: 'rebase-complete'; completion: RebaseCompletion };
+  | { type: 'rebase-complete'; completion: RebaseCompletion }
+  | { type: 'bisect' };
 
 
 export interface AppContextValue {
