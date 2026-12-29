@@ -2,14 +2,14 @@
 
 > 把版本历史，变成一条看得见的航线。
 
-Gitrail 1.5.0 是一套本地运行的 Git 可视化管理工具：用时间线整理提交历史，用可点击的节点回退版本，
+Gitrail 1.5.1 是一套本地运行的 Git 可视化管理工具：用时间线整理提交历史，用可点击的节点回退版本，
 用分支卡片管理分叉，用三栏工作区完成暂存、差异审阅与提交。界面完整中文化，仓库数据与本地历史留在本机，
 由真实 Git CLI 驱动；本地功能不要求账号，GitHub 协作是可选连接。
 
 ## 直接运行（Windows EXE，无需 Node.js）
 
 **[release/Gitrail.exe](release/Gitrail.exe)** 是自包含的 Windows x64 可执行程序，已内嵌 Node 运行时、Express API、
-全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.5.0-win-x64.zip`。
+全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.5.1-win-x64.zip`。
 
 1. 双击 **release/Gitrail.exe**（首次启动约需 1–2 秒）；
 2. 程序只在 `127.0.0.1` 启动本地服务，并自动打开默认浏览器，地址为 `http://127.0.0.1:4173`；
@@ -47,6 +47,14 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 源码开发模式（Vite HMR + API 热重启，仅普通终端）：`npm run dev` → `http://127.0.0.1:5173`。
 `start-gitrail.cmd` 仍可用于源码版一键启动；如果它之前用普通权限启动过旧版服务，请先关闭旧窗口再体验新 EXE。
 
+## 1.5.1 修复与起始页优化
+
+- **仓库切换下拉框不再溢出屏幕**：菜单按视口实时计算位置与最大高度，上下左右都留在可视区域内；最近仓库较多时在菜单内部滚动，窄屏与低高度窗口同样可用。
+- **可在已有项目文件的文件夹中新建仓库**：对非空目录也能就地执行 `git init`，不会移动、修改或覆盖已有文件，也不会额外写入 `README.md`；新建或原本为空的目录仍会创建 `README.md` 作为起点。目录已经是 Git 仓库时会明确提示直接打开，不会重复初始化。
+- **起始页时间线图重绘**：统一 520×200 坐标系与等比缩放，修正标签压住分支线与节点的问题，`main` / `feature/export` / `v0.2.0` / 当前 HEAD 标签清晰分离；加入轻量的路径绘制与 HEAD 呼吸动画（遵循“减少动态效果”偏好）；801–1120px 宽度改为文案与图示并排，1366×768 与 1440×900 的桌面窗口无需滚动即可看到完整时间线图。
+
+完整功能见“产品地图”和“更多能力”，安全边界与已知限制见后文。`release/` 中 1.5.0 及更早的压缩包保留为历史版本。
+
 ## 1.5.0 GitHub 协作写操作与高级 Git
 
 第二波在 1.4.0 基础上补齐了 GitHub 协作写操作与高级 Git 工作流：
@@ -58,7 +66,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - **高级 Git**：工作树、子模块、Git LFS 状态 / 获取 / 安全检出、交互式 bisect 向导、`--force-with-lease` 安全强推、提交签名与验证状态；
 - **安全与交互收口**：URL 凭据校验、Git 属性与 hooks 执行边界、任务取消和并发保护、可访问性基线。
 
-完整功能见“产品地图”和“更多能力”，安全边界与已知限制见后文。`release/` 中 1.4.0 及更早的压缩包保留为历史版本。
+完整功能见“产品地图”和“更多能力”，安全边界与已知限制见后文。
 
 ## 1.4.0 GitHub Releases 产物与账号授权
 
@@ -149,7 +157,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 ### 更多能力
 
 - **Git LFS 状态与获取**：新增独立的 Git LFS 页面与 `server/lfs.mjs` 服务。检测 `git-lfs` 是否可用（未安装时返回明确提示，不崩溃、不自动下载或安装）；只读展示 `.gitattributes` 等属性源中的跟踪规则、当前检出的已跟踪文件与缺失对象，大仓库会限制返回数量并标注截断。`获取缺失对象` 仅执行 `git lfs fetch` 下载到本地缓存；`拉取并检出` 在下载后只替换工作区中仍为 LFS 指针的干净文件，本地修改过的文件会被跳过。获取任务复用共享任务注册表，支持进度、取消、超时与仓库级串行；不会上传对象、托管凭据、自动 `migrate` 或修改跟踪规则。**已知限制：** 变更页的暂存仍受 Git 属性安全边界保护（`GIT_ATTR_SOURCE` 为空树），不会运行仓库属性声明的 LFS clean 过滤器；需要编辑并提交 LFS 文件内容时，请先在终端执行 `git add` 再回到 Gitrail 提交。LFS 页面当前只负责状态、获取与安全检出，不在此修复范围内。
-- **仓库接入**：输入路径自动识别仓库根目录、可从子目录打开；仓库切换器与最近仓库；初始化新仓库；克隆远程仓库；
+- **仓库接入**：输入路径自动识别仓库根目录、可从子目录打开；仓库切换器与最近仓库；初始化新仓库（可在已有项目文件的目录中就地初始化，保留已有文件）；克隆远程仓库；
 - **一键回退**：时间线选中任意提交 → “回退到此版本” → 选择模式 → 确认；成功后顶部出现“撤销回退”；
 - **安全恢复**：回退前创建内部引用 `refs/gitrail/backups/<timestamp>-<random>` 并保存原暂存区树；
   撤销会校验原分支、当前 HEAD 与工作区：彻底回退的撤销会恢复原始暂存区与回退前自动储藏的未提交更改；若回退后又有了新的历史变动或未提交改动，会自动拒绝覆盖并说明原因；回退回执按仓库保存在浏览器中，刷新后仍可撤销；
@@ -223,9 +231,9 @@ X.509 提交签名、SSH `gpg.ssh.defaultKeyCommand` 签名方式、GPG/SSH 私�
 
 Gitrail.exe 使用 Node.js 24 的 **Single Executable Application（SEA）** 机制构建：
 
-- 约 88.9 MB 的单文件，内含 Node 24 运行时、Rollup 打包后的 Express 服务（约 1.14 MB）以及 16 个前端资源（JS/CSS/字体/favicon/index.html）；
-- 生产前端约 426 KB JS（压缩后）+ 152 KB CSS，字体全部本地内嵌；只有使用 GitHub 功能时才请求 GitHub API；
-- 应用图标与版本资源：`assets/gitrail.ico`、ProductName `Gitrail`、FileVersion `1.4.0.0`；
+- 约 89.9 MB 的单文件，内含 Node 24 运行时、Rollup 打包后的 Express 服务（约 1.61 MB）以及 16 个前端资源（JS/CSS/字体/favicon/index.html）；
+- 生产前端约 748 KB JS（压缩后）+ 288 KB CSS，字体全部本地内嵌；只有使用 GitHub 功能时才请求 GitHub API；
+- 应用图标与版本资源：`assets/gitrail.ico`、ProductName `Gitrail`、FileVersion `1.5.1.0`；
 - 源码模式数据目录：`<仓库目录>/.gitrail/`；EXE 模式：`%APPDATA%\Gitrail\`；也可用 `GITRAIL_DATA_DIR` 覆盖；
 - 演示仓库：源码模式在项目根目录；EXE 模式在 `%APPDATA%\Gitrail\demo\`。
 
@@ -311,7 +319,7 @@ dist/                   已构建前端（npm start 直接读取）
 
 ```bash
 npm run demo                 # 干净 checkout 先补齐 gitignored 的 demo-repo / demo-origin.git
-npm test                     # 后端总回归：22 个套件，4855 项检查
+npm test                     # 后端总回归：22 个套件，4865 项检查
 npm run build                # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs   # CSS 解析
 # 先启动当前源码构建的服务，然后：
@@ -321,8 +329,10 @@ UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y    # 真实 Chrome / axe
 
 2026-12-28 在 Windows 源码环境验证 1.5.0 发布候选：`npm test` 的 22 个后端/后段专项套件（4855 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 177 项通过；`npm run build`、`npm run build:exe` 与 `node scripts/check-css.mjs` 通过。生成后的 1.5.0 EXE 通过 `--version`、文件版本元数据、隔离端口启动（`/api/health` 返回 `version=1.5.0`、`bundled=true`）与 ZIP 解压哈希校验。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。
 
+2026-12-29 在 Windows 源码环境验证 1.5.1 发布候选：`npm test` 的 22 个后端/后段专项套件（4865 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 177 项通过；`npm run build`、`npm run build:exe` 与 `node scripts/check-css.mjs` 通过。真实 Chrome 验证：1440×900、1366×768、1280×720、1024×768、390×844 与 390×360 等视口下仓库切换菜单始终留在视口内、内容较多时在菜单内滚动；在包含 `package.json`、`src/index.js` 与既有 `README.md` 的目录中经起始页“新建仓库”成功就地初始化，已有文件内容原样保留且未额外写入 README，再次初始化同一目录会提示已存在 Git 仓库；起始页时间线图在 1920×1080 至 900×800 的桌面/平板布局中标签无重叠，1366×768 与 1440×900 完整可见。生成后的 1.5.1 EXE 通过 `--version`（1.5.1）、文件版本元数据（1.5.1.0）、隔离端口启动（`/api/health` 返回 `version=1.5.1`、`bundled=true`）、内置界面三项修复的 Chrome 复测与 ZIP 解压哈希校验。
+
 **已知范围外：** Git hooks 管理、多远程同步策略、Git 凭据管理、X.509 签名与私钥托管、LFS 上传/migrate 与编辑后的属性感知暂存、PR auto-merge/管理员绕过/检查重跑等；各条工作流的详细限制见 `docs/` 下的相关契约与集成文档。
-**发布物：** 本次发布为 1.5.0，`release/` 下的 `Gitrail.exe`、`Gitrail-v1.5.0-win-x64.zip`、`README.txt` 与 `SHA256SUMS.txt` 已按本版本重建；1.1.0–1.4.0 的 ZIP 保留为历史版本。`release/` 不参与 Git 跟踪，GitHub Release 附件需另行上传。
+**发布物：** 本次发布为 1.5.1，`release/` 下的 `Gitrail.exe`、`Gitrail-v1.5.1-win-x64.zip`、`README.txt` 与 `SHA256SUMS.txt` 已按本版本重建；1.1.0–1.5.0 的 ZIP 保留为历史版本。`release/` 不参与 Git 跟踪，GitHub Release 附件需另行上传。
 
 `test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；部分 `ui-dom-*` 测试在未设置 `UI_TEST_BASE` 时会自起随机端口的隔离服务。GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 
