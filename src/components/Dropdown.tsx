@@ -28,19 +28,45 @@ export function Dropdown({
   triggerAriaLabel?: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const [position, setPosition] = useState({ top: 0, right: 0 });
+  const [position, setPosition] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!open) return;
     const button = buttonRef.current;
-    if (!button) return;
+    const menu = menuRef.current;
+    if (!button || !menu) return;
     const rect = button.getBoundingClientRect();
-    const estimated = Math.min(420, items.length * 46 + 20);
-    let top = rect.bottom + 8;
-    if (top + estimated > window.innerHeight - 8) top = Math.max(8, rect.top - 8 - estimated);
-    setPosition({ top, right: Math.max(8, window.innerWidth - rect.right) });
-  }, [open, items.length]);
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const margin = 8;
+    const gap = 8;
+    const maxMenuHeight = 440;
+    // 宽度与 CSS 保持一致：菜单始终留在视口内，窄屏时随视口收缩。
+    const width = Math.min(264, Math.max(0, viewportWidth - margin * 2));
+    const naturalHeight = menu.scrollHeight + 2;
+    const viewportMaxHeight = Math.max(0, viewportHeight - margin * 2);
+    const desiredHeight = Math.min(naturalHeight, maxMenuHeight, viewportMaxHeight);
+    const spaceBelow = viewportHeight - rect.bottom - gap - margin;
+    const spaceAbove = rect.top - gap - margin;
+    const placeAbove = desiredHeight > spaceBelow && spaceAbove > spaceBelow;
+    let maxHeight = Math.min(desiredHeight, Math.max(0, placeAbove ? spaceAbove : spaceBelow));
+    let top: number;
+    if (maxHeight < Math.min(desiredHeight, 120)) {
+      // 上下都放不下（例如触发器位于极窄视口的中间）：限高后贴住视口，保证菜单仍可见可滚动。
+      maxHeight = desiredHeight;
+      top = margin;
+    } else {
+      top = placeAbove ? rect.top - gap - maxHeight : rect.bottom + gap;
+      top = Math.min(Math.max(top, margin), Math.max(margin, viewportHeight - margin - maxHeight));
+    }
+    // 优先与触发器左缘对齐；右侧放不下时改为右对齐，最后再钳制回视口。
+    let left = rect.left;
+    if (left + width > viewportWidth - margin) left = rect.right - width;
+    left = Math.min(Math.max(left, margin), Math.max(margin, viewportWidth - margin - width));
+    const next = { top: Math.round(top), left: Math.round(left), maxHeight: Math.round(maxHeight) };
+    setPosition((previous) => (previous && previous.top === next.top && previous.left === next.left && previous.maxHeight === next.maxHeight ? previous : next));
+  }, [open, items]);
   useEffect(() => {
     if (!open) return;
     function handlePointer(event: PointerEvent) {
@@ -100,7 +126,7 @@ export function Dropdown({
         {trigger}
       </button>
       {open ? createPortal(
-        <div ref={menuRef} className="dropdown-menu" role="menu" aria-label={label} style={{ top: position.top, right: position.right }} onKeyDown={onMenuKeyDown}>
+        <div ref={menuRef} className="dropdown-menu" role="menu" aria-label={label} style={{ top: position?.top ?? 0, left: position?.left ?? 0, maxHeight: position?.maxHeight, visibility: position ? undefined : 'hidden' }} onKeyDown={onMenuKeyDown}>
           {items.map((item, index) => {
             const Icon = item.icon;
             return (

@@ -21,18 +21,37 @@ export async function initRepository(inputPath, options = {}) {
   const branch = typeof options.initialBranch === 'string' && options.initialBranch.trim() ? options.initialBranch.trim() : 'main';
   if (!isValidInitialBranchName(branch)) throw new GitrailError('初始分支名称不合法。', { code: 'INVALID_BRANCH_NAME' });
   let exists = false;
-  try { const stat = await fs.stat(target); exists = true; if (!stat.isDirectory()) throw new GitrailError('目标路径已经被文件占用。', { code: 'PATH_IS_FILE' }); } catch (error) { if (error instanceof GitrailError) throw error; }
+  let empty = true;
+  try {
+    const stat = await fs.stat(target);
+    exists = true;
+    if (!stat.isDirectory()) throw new GitrailError('目标路径已经被文件占用。', { code: 'PATH_IS_FILE' });
+  } catch (error) {
+    if (error instanceof GitrailError) throw error;
+    if (!error || error.code !== 'ENOENT') throw error;
+  }
   if (exists) {
+    // 目标已经是 Git 仓库时直接打开即可，不要重复初始化。
+    try {
+      await fs.stat(path.join(target, '.git'));
+      throw new GitrailError('这个目录已经是一个 Git 仓库，请直接打开它，无需重新初始化。', { code: 'ALREADY_GIT_REPOSITORY' });
+    } catch (error) {
+      if (error instanceof GitrailError) throw error;
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
     const entries = await fs.readdir(target);
-    if (entries.length > 0) throw new GitrailError('目标目录不为空。为避免覆盖，请选择一个新路径或空目录。', { code: 'DIRECTORY_NOT_EMPTY' });
+    empty = entries.length === 0;
   } else {
     await fs.mkdir(target, { recursive: true });
   }
   const r = await runGit(APP_ROOT, ['init', '-b', branch, target], { allowFail: true });
   if (!r.ok) throw gitErrorFromResult(r);
   const root = await findRepoRoot(target);
-  const readme = path.join(root, 'README.md');
-  try { await fs.writeFile(readme, '# ' + path.basename(root) + '\n\n由 Gitrail 创建的新仓库。\n', { encoding: 'utf8', flag: 'wx' }); } catch {}
+  // 新建或原本为空的目录才附带 README 起点；已有项目文件时保持原样，绝不覆盖。
+  if (empty) {
+    const readme = path.join(root, 'README.md');
+    try { await fs.writeFile(readme, '# ' + path.basename(root) + '\n\n由 Gitrail 创建的新仓库。\n', { encoding: 'utf8', flag: 'wx' }); } catch {}
+  }
   return { root };
 }
 

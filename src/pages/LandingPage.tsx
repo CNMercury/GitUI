@@ -20,22 +20,22 @@ function LandingArt() {
     <div className="landing-graphic" aria-hidden="true">
       <div className="landing-graphic__top"><span className="landing-graphic__lights"><i /><i /><i /></span><span className="landing-graphic__repo"><FolderGit2 size={14} />aster-notes</span><span className="landing-graphic__branch"><GitBranch size={12} />main</span></div>
       <div className="landing-graphic__canvas">
-        <svg viewBox="0 0 520 300" preserveAspectRatio="none">
-          <path d="M70 270 C70 190 100 145 150 145 L465 145" stroke="rgba(244,240,230,.28)" strokeWidth="2" fill="none" />
-          <path d="M150 145 C170 205 190 225 220 225 L310 225 C360 225 380 180 400 145" stroke="#f28a62" strokeWidth="2.4" fill="none" />
-          <path d="M310 225 C345 205 375 90 425 90 L468 90" stroke="#66c7af" strokeWidth="2" fill="none" strokeDasharray="1 0" />
-          <circle cx="70" cy="270" r="8" fill="#0f251d" stroke="#f4f0e6" strokeWidth="2.3" />
-          <circle cx="70" cy="222" r="7" fill="#0f251d" stroke="#f4f0e6" strokeWidth="2.2" />
-          <circle cx="150" cy="145" r="8" fill="#0f251d" stroke="#f4f0e6" strokeWidth="2.4" />
-          <circle cx="220" cy="225" r="5.4" fill="#f28a62" />
-          <circle cx="310" cy="225" r="7.2" fill="#0f251d" stroke="#f28a62" strokeWidth="2.3" />
-          <circle cx="425" cy="145" r="7" fill="#0f251d" stroke="#f4f0e6" strokeWidth="2.2" />
-          <circle cx="425" cy="90" r="6" fill="#0f251d" stroke="#66c7af" strokeWidth="2.2" />
-          <circle cx="310" cy="225" r="2.4" fill="#f28a62" />
-          <circle cx="425" cy="145" r="2.2" fill="#f4f0e6" />
+        {/* 固定 520×200 坐标系，节点与 HTML 标签共用同一比例，避免缩放后错位。 */}
+        <svg className="landing-graph" viewBox="0 0 520 200" preserveAspectRatio="xMidYMid meet" focusable="false" aria-hidden="true">
+          <path className="landing-graph__line landing-graph__line--main" pathLength={1} d="M48 106 H458" />
+          <path className="landing-graph__line landing-graph__line--feature" pathLength={1} d="M134 106 C148 134 166 156 198 156 H314 C338 156 350 134 352 106" />
+          <circle className="landing-graph__pulse" cx="458" cy="106" r="8" />
+          <circle className="landing-graph__node" cx="48" cy="106" r="5.5" />
+          <circle className="landing-graph__node" cx="134" cy="106" r="6" />
+          <circle className="landing-graph__node" cx="238" cy="106" r="5.5" />
+          <circle className="landing-graph__node" cx="352" cy="106" r="6" />
+          <circle className="landing-graph__node landing-graph__node--head" cx="458" cy="106" r="8" />
+          <circle className="landing-graph__head-dot" cx="458" cy="106" r="3" />
+          <circle className="landing-graph__node landing-graph__node--feature" cx="228" cy="156" r="5" />
+          <circle className="landing-graph__node landing-graph__node--feature" cx="284" cy="156" r="5.5" />
         </svg>
-        <span className="landing-graphic__label landing-graphic__label--now"><i />当前 HEAD · 46f0016</span>
         <span className="landing-graphic__label landing-graphic__label--main"><GitBranch size={11} />main</span>
+        <span className="landing-graphic__label landing-graphic__label--now"><i />当前 HEAD · 46f0016</span>
         <span className="landing-graphic__label landing-graphic__label--tag"><Tag size={11} />v0.2.0</span>
         <span className="landing-graphic__label landing-graphic__label--feature"><GitBranch size={11} />feature/export</span>
       </div>
@@ -229,12 +229,14 @@ export function LandingPage({
     <div className="landing">
       <section className="landing-art">
         <header className="landing-brand"><LogoMark size={34} /><span className="landing-brand__copy"><Wordmark /><small>LOCAL GIT STUDIO</small></span></header>
-        <div className="landing-art__copy">
-          <span className="landing-art__eyebrow"><i />YOUR HISTORY, IN VIEW</span>
-          <h1>把版本历史，<br />变成一条<br /><em>看得见的航线。</em></h1>
-          <p>Gitrail 把提交、分支与撤销，变成清晰可点击的视觉操作。<br className="landing-br" />代码始终留在你的机器上，每一步都有迹可循。</p>
+        <div className="landing-art__body">
+          <div className="landing-art__copy">
+            <span className="landing-art__eyebrow"><i />YOUR HISTORY, IN VIEW</span>
+            <h1>把版本历史，<br />变成一条<br /><em>看得见的航线。</em></h1>
+            <p>Gitrail 把提交、分支与撤销，变成清晰可点击的视觉操作。<br className="landing-br" />代码始终留在你的机器上，每一步都有迹可循。</p>
+          </div>
+          <LandingArt />
         </div>
-        <LandingArt />
         <footer className="landing-art__foot"><span><Check size={14} />Git CLI 驱动</span><span><Check size={14} />本地优先</span><span><Check size={14} />GitHub 可选</span></footer>
       </section>
       <main className="landing-access">
@@ -264,11 +266,11 @@ export function LandingPage({
             {tab === 'new' ? (
               <form className="landing-form" onSubmit={(event) => { void submitNew(event); }} aria-busy={busy === 'new'}>
                 <div className={cn('field landing-path-field', dragOver === 'new' && 'is-drag-over')} data-drop-zone="new" {...dropHandlers('new')}>
-                  <label htmlFor="landing-new-path">新仓库的目录路径</label>
+                  <label htmlFor="landing-new-path">仓库目录路径</label>
                   <div className="path-picker"><div className="input-with-icon"><FolderGit2 size={17} aria-hidden="true" /><input id="landing-new-path" autoFocus value={newPath} onChange={(event) => setPathFor('new', event.target.value)} placeholder="例如 C:\Projects\new-idea" autoComplete="off" disabled={busyAny} /></div><button type="button" className="path-picker__browse" onClick={() => { void chooseDirectory('new'); }} disabled={locked}>{picking === 'new' ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />}{picking === 'new' ? '选择中…' : '选择目录'}</button></div>
-                  <small>目录需要不存在或为空。我们不会覆盖已有文件。也可以把空文件夹拖到此区域。</small>
+                  <small>可以新建一个空目录，也可以选择已有项目文件的文件夹就地初始化；不会覆盖任何已有文件。目录为空时会创建 README.md 作为起点。</small>
                 </div>
-                <div className="field"><label htmlFor="landing-new-branch">初始分支名称</label><input id="landing-new-branch" value={newBranch} onChange={(event) => { setNewBranch(event.target.value); setNotice(null); }} placeholder="main" autoComplete="off" disabled={busyAny} /><small>默认值来自“设置 → 初始分支”，可在这里临时修改。Gitrail 会创建一个 README.md 作为起点。</small></div>
+                <div className="field"><label htmlFor="landing-new-branch">初始分支名称</label><input id="landing-new-branch" value={newBranch} onChange={(event) => { setNewBranch(event.target.value); setNotice(null); }} placeholder="main" autoComplete="off" disabled={busyAny} /><small>默认值来自“设置 → 初始分支”，可在这里临时修改。</small></div>
                 <button type="submit" className="btn btn--primary landing-submit" disabled={locked}>{busy === 'new' ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />}{busy === 'new' ? '正在初始化…' : '初始化仓库'} <ArrowRight size={15} /></button>
               </form>
             ) : null}

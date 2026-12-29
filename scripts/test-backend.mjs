@@ -365,6 +365,24 @@ console.log('6 · sync, init, clone');
   const clonePath = path.join(SANDBOX, 'cloned-demo');
   const cloned = await cloneRepository(ORIGIN.split(path.sep).join('/'), clonePath);
   ok((await g.getRepoInfo(cloned.root)).name === 'cloned-demo', 'clone opens as repository');
+  // 已有项目文件的目录也可以就地初始化，保留所有文件且不额外写入 README。
+  const projectPath = path.join(SANDBOX, 'existing-project');
+  await write(projectPath, 'package.json', '{ "name": "existing-project" }\n');
+  await write(projectPath, 'src/index.js', 'console.log(1);\n');
+  const projectInit = await initRepository(projectPath, { initialBranch: 'trunk' });
+  eq(path.resolve(projectInit.root), path.resolve(projectPath), 'init inside existing folder keeps its root');
+  eq(fs.readFileSync(path.join(projectPath, 'package.json'), 'utf8'), '{ "name": "existing-project" }\n', 'existing files are preserved');
+  ok(fs.existsSync(path.join(projectPath, 'src/index.js')), 'existing nested files are preserved');
+  ok(!fs.existsSync(path.join(projectPath, 'README.md')), 'existing project folder gets no surprise README');
+  const projectInfo = await g.getRepoInfo(projectPath);
+  eq(projectInfo.branch, 'trunk', 'initial branch applies to existing folder');
+  ok((await g.getStatus(projectPath)).files.every((file) => file.path === 'package.json' || file.path === 'src/index.js'), 'existing files show up as untracked');
+  const again = await expectReject(initRepository(projectPath, { initialBranch: 'main' }), 'ALREADY_GIT_REPOSITORY');
+  ok(again instanceof Error && again.message.includes('已经是一个 Git 仓库'), 'already initialized folders are reported clearly');
+  const emptyPath = path.join(SANDBOX, 'empty-folder-repo');
+  fs.mkdirSync(emptyPath, { recursive: true });
+  await initRepository(emptyPath, { initialBranch: 'main' });
+  ok(fs.existsSync(path.join(emptyPath, 'README.md')), 'empty folder still gets the README starting point');
 }
 }
 
