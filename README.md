@@ -2,14 +2,14 @@
 
 > 把版本历史，变成一条看得见的航线。
 
-Gitrail 1.5.1 是一套本地运行的 Git 可视化管理工具：用时间线整理提交历史，用可点击的节点回退版本，
+Gitrail 1.5.2 是一套本地运行的 Git 可视化管理工具：用时间线整理提交历史，用可点击的节点回退版本，
 用分支卡片管理分叉，用三栏工作区完成暂存、差异审阅与提交。界面完整中文化，仓库数据与本地历史留在本机，
 由真实 Git CLI 驱动；本地功能不要求账号，GitHub 协作是可选连接。
 
 ## 直接运行（Windows EXE，无需 Node.js）
 
 **[release/Gitrail.exe](release/Gitrail.exe)** 是自包含的 Windows x64 可执行程序，已内嵌 Node 运行时、Express API、
-全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.5.1-win-x64.zip`。
+全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.5.2-win-x64.zip`。
 
 1. 双击 **release/Gitrail.exe**（首次启动约需 1–2 秒）；
 2. 程序只在 `127.0.0.1` 启动本地服务，并自动打开默认浏览器，地址为 `http://127.0.0.1:4173`；
@@ -47,13 +47,21 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 源码开发模式（Vite HMR + API 热重启，仅普通终端）：`npm run dev` → `http://127.0.0.1:5173`。
 `start-gitrail.cmd` 仍可用于源码版一键启动；如果它之前用普通权限启动过旧版服务，请先关闭旧窗口再体验新 EXE。
 
+## 1.5.2 GitHub 连接持久化
+
+- **账号授权与个人访问令牌都会持久化**：OAuth 设备码授权与个人访问令牌（PAT）验证通过后，写入本机数据目录的 `github-credentials.json`（源码模式为 `<仓库目录>/.gitrail/github-credentials.json`，EXE 模式为 `%APPDATA%\Gitrail\github-credentials.json`；POSIX 下权限 0600，Windows 继承用户目录 ACL，经临时文件原子替换；本地 JSON 文件未额外加密，依赖用户目录权限保护，请勿共享该数据目录）。重启 Gitrail 后自动恢复连接，无需再次授权或粘贴令牌。
+- **断开连接清除本机凭据**：GitHub 账号卡片的“断开连接”会删除保存的令牌，不会在 GitHub 上撤销应用授权（账号授权需到 GitHub 设置 → Applications 自行撤销）。凭据失效时仍显示“已失效”并可通过“清除凭据”移除，不会静默当作已连接。
+- **启动校验与安全边界**：只恢复形状合法的 `oauth` / `session` 凭据；每次读取仍会通过 GitHub `/user` 验证，失效令牌会被标记为无效。令牌不会进入 `state.json`、`/api/bootstrap`、`/api/health`、响应体、日志或 Git 配置；保存或清除失败会返回明确的错误并保持原有连接状态不变。
+
+完整功能见“产品地图”和“更多能力”，安全边界与已知限制见后文。`release/` 中 1.5.1 及更早的压缩包保留为历史版本。
+
 ## 1.5.1 修复与起始页优化
 
 - **仓库切换下拉框不再溢出屏幕**：菜单按视口实时计算位置与最大高度，上下左右都留在可视区域内；最近仓库较多时在菜单内部滚动，窄屏与低高度窗口同样可用。
 - **可在已有项目文件的文件夹中新建仓库**：对非空目录也能就地执行 `git init`，不会移动、修改或覆盖已有文件，也不会额外写入 `README.md`；新建或原本为空的目录仍会创建 `README.md` 作为起点。目录已经是 Git 仓库时会明确提示直接打开，不会重复初始化。
 - **起始页时间线图重绘**：统一 520×200 坐标系与等比缩放，修正标签压住分支线与节点的问题，`main` / `feature/export` / `v0.2.0` / 当前 HEAD 标签清晰分离；加入轻量的路径绘制与 HEAD 呼吸动画（遵循“减少动态效果”偏好）；801–1120px 宽度改为文案与图示并排，1366×768 与 1440×900 的桌面窗口无需滚动即可看到完整时间线图。
 
-完整功能见“产品地图”和“更多能力”，安全边界与已知限制见后文。`release/` 中 1.5.0 及更早的压缩包保留为历史版本。
+完整功能见“产品地图”和“更多能力”，安全边界与已知限制见后文。
 
 ## 1.5.0 GitHub 协作写操作与高级 Git
 
@@ -72,7 +80,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 
 - **发布 Release 及产物**：在 GitHub 页的“版本发布”卡片点击“发布版本”，填写版本标签、标题、发布说明（支持 Markdown），可选择目标分支、预发布与草稿，并一次选择多个本地文件（单个最大 512 MB）作为 Release 附件上传。创建成功后逐个上传产物并显示进度与已上传结果；上传失败时会保留已创建的 Release，可直接重试剩余产物。
 - **向已有 Release 追加产物**：连接账号后可点击任意 Release 的“添加产物”，只上传附件，不会重复创建版本。Release 列表直接展示每个产物的名称、大小与下载链接。
-- **账号授权连接（OAuth Device Flow）**：在“连接 GitHub”弹窗切换到“账号授权”，获取一次性用户码并在 GitHub 授权页面确认，即可完成连接，无需粘贴个人访问令牌。访问令牌只保存在当前 Gitrail 服务进程的内存中，断开连接或重启即清除。
+- **账号授权连接（OAuth Device Flow）**：在“连接 GitHub”弹窗切换到“账号授权”，获取一次性用户码并在 GitHub 授权页面确认，即可完成连接，无需粘贴个人访问令牌。访问令牌保存在本机数据目录，重启 Gitrail 后仍保持连接；断开连接会清除本机保存的令牌，但不会在 GitHub 上撤销应用授权。
 - **OAuth App 配置**：GitHub 的 Device Flow 需要一个 OAuth App 的 Client ID（不是密钥，可以公开）。可在弹窗里直接填写（保存在本机 Gitrail 状态的 `githubOAuthClientId`），或设置环境变量 `GITHUB_OAUTH_CLIENT_ID`；OAuth App 设置里需勾选 **Enable Device Flow**。默认申请 `repo read:user` 范围，可用 `GITHUB_OAUTH_SCOPE` 覆盖。
 - **权限**：发布 Release 与上传产物需要目标仓库的 `Contents: Read and write`（fine-grained）或 `repo` 范围（classic）；OAuth App 的 `repo` 范围同样适用。个人访问令牌连接方式继续保留。
 
@@ -97,7 +105,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - **安全强推（force-with-lease）**：仅对当前分支已配置的同名上游提供。确认窗口会展示将被覆盖的远端提交、远程跟踪引用与显式 lease（`--force-with-lease=<ref>:<expected-oid>`），勾选确认后才可执行；无上游或本地已包含全部远端提交时禁用。推送复用现有异步同步任务（可取消），GitHub HTTPS 远程继续只通过子进程临时环境传递令牌；若远端在确认后又有新提交，Git 会拒绝推送且不会自动重试。Gitrail 绝不使用裸 `--force`。
 - **发布当前项目**：没有 GitHub 远程的仓库，连接账号后可在空状态打开“发布到 GitHub”弹窗，填写仓库名、简介与可见性（默认私有），一次性创建 GitHub 仓库、添加远程并推送当前分支。首次发布只推送当前分支；若创建成功但推送失败，会保留新远程并说明如何重试。
 - **查看版本发布**：GitHub 页展示最近 10 个 GitHub Release 的版本名称、标签、作者、发布时间、附件数与草稿 / 预发布标记；无发布时提供创建入口，所有条目均可直达 GitHub。
-- **推送凭据**：HTTPS 推送优先使用当前连接的 GitHub 账号令牌（令牌只通过子进程环境临时传递，不写入 Git 配置或磁盘）；若令牌无写入权限会回退到本机 Git 凭据。未连接账号时直接使用 `gh auth login` / 本机 Git 凭据完成推送；SSH 远程继续使用 SSH 密钥。
+- **推送凭据**：HTTPS 推送优先使用当前连接的 GitHub 账号令牌（令牌只通过子进程环境临时传递给 git 子进程，不写入 Git 配置）；若令牌无写入权限会回退到本机 Git 凭据。未连接账号时直接使用 `gh auth login` / 本机 Git 凭据完成推送；SSH 远程继续使用 SSH 密钥。
 - **权限提醒**：推送需要对目标仓库的 `Contents: Read and write`；创建新仓库需要经典令牌的 `repo` 范围，或细粒度令牌的 `Administration` / `Repository creation` 写入权限（推送还要 `Contents` 写入）。
 
 ## 1.2.0 GitHub 协作
@@ -108,7 +116,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
 - **三种连接方式**：
   1. 推荐在终端执行 `gh auth login`，Gitrail 会自动复用 GitHub CLI 的登录状态；
   2. 设置环境变量 `GITHUB_TOKEN` 或 `GH_TOKEN`；
-  3. 在“连接 GitHub”弹窗粘贴个人访问令牌。会话令牌只保存在当前 Gitrail 服务进程的内存中，关闭服务即清除，不写入 `.gitrail`、仓库、最近项目或浏览器存储。
+  3. 在“连接 GitHub”弹窗粘贴个人访问令牌。令牌验证通过后保存在本机 Gitrail 数据目录的 `github-credentials.json`，重启后自动恢复连接；不会写入仓库、最近项目或浏览器存储，断开连接即清除。
 - **凭据与权限**：公开仓库可匿名浏览；私有仓库、更高 API 配额与创建 Pull Request 需要 GitHub 凭据。Fine-grained token 需要目标仓库访问权、`Pull requests: Read and write` 与 `Contents: Read`；Classic token 使用 `repo` 范围（仅公开仓库时可用 `public_repo`）。
 - **可理解的错误**：未连接/凭据失效、限流、无权限、仓库不存在、PR 已存在、没有新提交、源分支未推送等情况会在界面中说明；GitHub API 错误不会显示本地堆栈。
 - **1.2.0 的范围**：仓库概览 + 创建 Pull Request；PR 详情、文件/提交/审查/评论/讨论读取与审查写操作已由后续 W2 G1 补充（见“Pull Request 详情、审阅与讨论”），PR 合并/关闭/草稿与合并后清理分支已由 W2 G2 补充（见“Pull Request 合并、关闭与草稿”），Issue 写入与详情已由 W2 G3 补充；标签/指派编辑、GitHub Actions、通知与 GitHub Enterprise Server 仍可继续在 GitHub 网站完成。 W2 G4 进一步补充了只读的 Checks / commit status 视图与合并就绪阻断原因（不重跑检查、不绕过分支保护）。
@@ -194,8 +202,8 @@ X.509 提交签名、SSH `gpg.ssh.defaultKeyCommand` 签名方式、GPG/SSH 私�
 - 服务只监听 `127.0.0.1`，并校验 Host、Origin 与 Sec-Fetch-Site，拒绝跨站和伪装域名的请求；没有 Gitrail 账号系统、联网遥测或 Gitrail 云端存储；最近仓库写在 `.gitrail/state.json`（EXE 为 `%APPDATA%\Gitrail\state.json`），主题偏好、回退回执写在浏览器 `localStorage`；
 - 写接口使用每次启动随机生成的本地会话令牌：`GET /api/bootstrap` 同源返回 `sessionToken`，所有非 GET/HEAD/OPTIONS 的 `/api` 请求必须携带 `X-Gitrail-Token`（或 `Authorization: Bearer`）；校验发生在任何 JSON/原子上传解析之前，缺少或错误令牌返回 403 `SESSION_TOKEN_INVALID`，令牌只驻留进程内存；
 - GitHub 协作是可选功能：只有打开 GitHub 页、连接账号、创建或查看 Pull Request / 版本发布，或确认推送、发布时，服务端才会请求 `api.github.com` 或 `github.com`；公开仓库可以匿名读取，要写入 GitHub 必须由用户提供凭据；
-- 普通 Node / SEA 模式下，Gitrail 不会把 GitHub 令牌写入磁盘或日志：`GITHUB_TOKEN` / `GH_TOKEN` 来自环境，`gh` 凭据由 GitHub CLI 管理，弹窗中的令牌与 OAuth 设备码换取的访问令牌只驻留当前 Node 进程内存；仅 OAuth App 的 Client ID（公开信息）保存在本机状态。调用 REST API 时通过 `Authorization` 头发送，推送到 github.com 的 HTTPS 仓库时仅通过子进程环境临时传递 Basic 认证头，不写入 Git 配置、URL 或命令参数；可选的 Git 文件桥（`GITRAIL_GIT_BRIDGE_DIR`）不接受认证凭据：桥接模式不生成令牌 Git 配置、拒绝凭据类环境变量，推送回退到本机 Git 凭据，请求文件中不会出现明文令牌；
-- OAuth 授权按 GitHub Device Flow 进行：在 GitHub 的授权页面确认用户码后，访问令牌只保存在当前服务进程内存中；断开连接不会在 GitHub 端撤销授权，可到 GitHub 设置 → Applications 中撤销；
+- 普通 Node / SEA 模式下，Gitrail 不会把 GitHub 令牌写入日志、`state.json`、仓库或 Git 配置：`GITHUB_TOKEN` / `GH_TOKEN` 来自环境，`gh` 凭据由 GitHub CLI 管理；弹窗中的个人访问令牌与 OAuth 设备码换取的访问令牌保存为本机数据目录的 `github-credentials.json`（POSIX 下权限 0600，Windows 继承用户目录 ACL，经唯一临时文件原子替换，仅当前用户可读；本地 JSON 未额外加密，请勿共享该数据目录），重启 Gitrail 后自动恢复，断开连接即删除该文件；`/api/bootstrap`、`/api/health`、错误响应与 GET 响应都不会返回令牌。调用 REST API 时通过 `Authorization` 头发送，推送到 github.com 的 HTTPS 仓库时仅通过子进程环境临时传递 Basic 认证头，不写入 Git 配置、URL 或命令参数；可选的 Git 文件桥（`GITRAIL_GIT_BRIDGE_DIR`）不接受认证凭据：桥接模式不生成令牌 Git 配置、拒绝凭据类环境变量，推送回退到本机 Git 凭据，请求文件中不会出现明文令牌；
+- OAuth 授权按 GitHub Device Flow 进行：在 GitHub 的授权页面确认用户码后，访问令牌保存在本机数据目录并在启动时自动恢复；断开连接不会在 GitHub 端撤销授权，可到 GitHub 设置 → Applications 中撤销；
 - OAuth 设备流按 `flowId` 独立跟踪：同一流的并发轮询会合并为一次令牌交换，取消、断开连接或另一条流先完成时，迟到的令牌响应不会再安装或覆盖当前会话；`state.json` 的读改写在进程内串行并用独占锁跨进程串行，经唯一临时文件原子替换；
 - Release 产物以原始二进制请求体上传到 GitHub 的 `uploads.github.com`，不经过第三方服务，单个文件上限 512 MB；
 - Release 产物上传在读 body 前完成令牌与大小校验，`req` 作为有界的字节流直接交给 `fetch` 转发（不再用 `express.raw` 整段缓冲）；已知超限的 `Content-Length` 在未读取 body 时即返回 413；
@@ -231,10 +239,11 @@ X.509 提交签名、SSH `gpg.ssh.defaultKeyCommand` 签名方式、GPG/SSH 私�
 
 Gitrail.exe 使用 Node.js 24 的 **Single Executable Application（SEA）** 机制构建：
 
-- 约 89.9 MB 的单文件，内含 Node 24 运行时、Rollup 打包后的 Express 服务（约 1.61 MB）以及 16 个前端资源（JS/CSS/字体/favicon/index.html）；
+- 约 89.9 MB 的单文件，内含 Node 24 运行时、Rollup 打包后的 Express 服务（约 1.62 MB）以及 16 个前端资源（JS/CSS/字体/favicon/index.html）；
 - 生产前端约 748 KB JS（压缩后）+ 288 KB CSS，字体全部本地内嵌；只有使用 GitHub 功能时才请求 GitHub API；
-- 应用图标与版本资源：`assets/gitrail.ico`、ProductName `Gitrail`、FileVersion `1.5.1.0`；
+- 应用图标与版本资源：`assets/gitrail.ico`、ProductName `Gitrail`、FileVersion `1.5.2.0`；
 - 源码模式数据目录：`<仓库目录>/.gitrail/`；EXE 模式：`%APPDATA%\Gitrail\`；也可用 `GITRAIL_DATA_DIR` 覆盖；
+- GitHub 登录凭据：数据目录下的 `github-credentials.json`（个人访问令牌或 OAuth 访问令牌，仅由 Gitrail 服务端读取；断开连接会删除）；`state.json` 只保存最近仓库与 OAuth Client ID 等非令牌状态；
 - 演示仓库：源码模式在项目根目录；EXE 模式在 `%APPDATA%\Gitrail\demo\`。
 
 ## 架构
@@ -304,7 +313,7 @@ dist/                   已构建前端（npm start 直接读取）
 - 全历史搜索与文件追溯：`GET /api/search`（`q`、`scope=all|current`、`limit`、`skip`，返回提交、分支、标签、作者、路径命中与分页信息）、`GET /api/file-history`（`file`、`rev` 或 `all=1`、`follow`、`limit`、`skip`；默认跟随重命名）、`GET /api/blame`（`file`、`rev`，逐行返回提交、作者、时间与内容）；
 - 写入：`POST /api/stage|unstage|discard|commit|rollback|rollback/undo`、`/api/branches/*`、`/api/conflicts/resolve`、`/api/sequence/continue|skip|abort`、`/api/commits/cherry-pick|revert`、`/api/tags/*`、`/api/remotes/*`、`/api/sync`、`/api/stashes/*`；
 - 交互式变基：`GET /api/rebase/range?base=…`（候选范围与阻碍）、`GET /api/rebase/backups`（持久列出变基备份、恢复保护提示与可恢复状态）、`POST /api/rebase/preview`（校验 Todo 并预测结果，不改仓库）、`POST /api/rebase/start`（执行，冲突返回 409 `CONFLICT`）、`POST /api/rebase/recover`（按备份引用恢复变基前状态）。
-- GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证并仅保存在内存的会话凭据）、`/api/github/disconnect`、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消；只允许最新启动的流生效，旧流迟到的轮询结果会被丢弃，界面展示的权限范围与 `oauth.scope` 一致）。
+- GitHub：`GET /api/github/overview`（返回 `remote`、`auth`、`oauth`、仓库、Pull Request、Issue、`releases`（含每个产物的 `assets` 名称、大小与下载链接）、配额与可展示的 `error`）；`POST /api/github/session`（验证个人访问令牌并保存到本机 `github-credentials.json`）、`/api/github/disconnect`（清除当前会话与本机凭据）、`/api/github/pulls`（创建 Pull Request）、`/api/github/push`（推送当前分支并设置上游）、`/api/github/publish`（创建新仓库并推送当前分支）、`/api/github/releases`（创建 Release）、`/api/github/releases/assets?path=…&releaseId=…&name=…`（以原始二进制请求体上传产物，最大 512 MB）、`/api/github/oauth/start|poll|cancel`（OAuth Device Flow：获取设备码、轮询令牌、取消；只允许最新启动的流生效，旧流迟到的轮询结果会被丢弃，界面展示的权限范围与 `oauth.scope` 一致）；OAuth 轮询完成与 `/api/github/session` 成功后都会把令牌写入本机 `github-credentials.json`，启动时读取恢复；`/api/github/disconnect` 同时清除内存与本机凭据。
 - GitHub PR 审阅（W2 G1）：`GET /api/github/pulls/:number`（详情聚合）、`GET /api/github/pulls/:number/files|commits|reviews|comments|threads`（分页/游标）、`POST /api/github/pulls/:number/reviews|comments|review-comments`、`POST /api/github/pulls/:number/review-comments/:commentId/replies`、`POST /api/github/pulls/:number/threads/:threadId/resolve`；完整字段、错误码与匿名/登录差异见 `docs/w2-github-pr-contract.md`。
 - GitHub Checks 与合并就绪（W2 G4）：`GET /api/github/pulls/:number/checks?path=…&page=…&perPage=…`（只读汇总当前 PR 最新提交的 Checks 检查与 commit status；Checks 每个名称、提交状态每个 context 取最新一项；成功/失败/进行中/跳过/中性/未知统一计数；列表分页读取并始终汇总所有页；匿名/权限不足/超时/解析失败降级为“未检查”而非通过）；完整字段、降级矩阵、合并就绪阻断 contract 与给 I1/G2 的集成点见 `docs/w2-g4-checks-contract.md`。
 
@@ -319,7 +328,7 @@ dist/                   已构建前端（npm start 直接读取）
 
 ```bash
 npm run demo                 # 干净 checkout 先补齐 gitignored 的 demo-repo / demo-origin.git
-npm test                     # 后端总回归：22 个套件，4865 项检查
+npm test                     # 后端总回归：22 个套件，4915 项检查
 npm run build                # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs   # CSS 解析
 # 先启动当前源码构建的服务，然后：
@@ -331,8 +340,10 @@ UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y    # 真实 Chrome / axe
 
 2026-12-29 在 Windows 源码环境验证 1.5.1 发布候选：`npm test` 的 22 个后端/后段专项套件（4865 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 177 项通过；`npm run build`、`npm run build:exe` 与 `node scripts/check-css.mjs` 通过。真实 Chrome 验证：1440×900、1366×768、1280×720、1024×768、390×844 与 390×360 等视口下仓库切换菜单始终留在视口内、内容较多时在菜单内滚动；在包含 `package.json`、`src/index.js` 与既有 `README.md` 的目录中经起始页“新建仓库”成功就地初始化，已有文件内容原样保留且未额外写入 README，再次初始化同一目录会提示已存在 Git 仓库；起始页时间线图在 1920×1080 至 900×800 的桌面/平板布局中标签无重叠，1366×768 与 1440×900 完整可见。生成后的 1.5.1 EXE 通过 `--version`（1.5.1）、文件版本元数据（1.5.1.0）、隔离端口启动（`/api/health` 返回 `version=1.5.1`、`bundled=true`）、内置界面三项修复的 Chrome 复测与 ZIP 解压哈希校验。
 
+2026-12-29 在 Windows 源码环境验证 1.5.2 发布候选：`npm test` 的 22 个后端/后段专项套件（4915 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 177 项通过；`npm run build`、`npm run build:exe` 与 `node scripts/check-css.mjs` 通过。新增的 GitHub 凭据持久化测试覆盖个人访问令牌与 OAuth 设备码授权落盘、重启恢复、断开清除、损坏/不可读文件回退、保存/清除失败保护与 POSIX 文件权限；隔离服务测试确认保存的令牌不会出现在 `/api/bootstrap`、`/api/health` 与 `state.json`。生成后的 1.5.2 EXE 通过 `--version`（1.5.2）、文件版本元数据（1.5.2.0）、隔离端口启动（`/api/health` 返回 `version=1.5.2`、`bundled=true`）与 ZIP 解压哈希校验；在隔离数据目录预置 `github-credentials.json` 后启动，可观察到持久化凭据被恢复并用于 GitHub 校验（`auth.source=session`），`/api/bootstrap` 与 `/api/health` 不泄露令牌。
+
 **已知范围外：** Git hooks 管理、多远程同步策略、Git 凭据管理、X.509 签名与私钥托管、LFS 上传/migrate 与编辑后的属性感知暂存、PR auto-merge/管理员绕过/检查重跑等；各条工作流的详细限制见 `docs/` 下的相关契约与集成文档。
-**发布物：** 本次发布为 1.5.1，`release/` 下的 `Gitrail.exe`、`Gitrail-v1.5.1-win-x64.zip`、`README.txt` 与 `SHA256SUMS.txt` 已按本版本重建；1.1.0–1.5.0 的 ZIP 保留为历史版本。`release/` 不参与 Git 跟踪，GitHub Release 附件需另行上传。
+**发布物：** 本次发布为 1.5.2，`release/` 下的 `Gitrail.exe`、`Gitrail-v1.5.2-win-x64.zip`、`README.txt` 与 `SHA256SUMS.txt` 已按本版本重建；1.1.0–1.5.1 的 ZIP 保留为历史版本。`release/` 不参与 Git 跟踪，GitHub Release 附件需另行上传。
 
 `test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；部分 `ui-dom-*` 测试在未设置 `UI_TEST_BASE` 时会自起随机端口的隔离服务。GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 
