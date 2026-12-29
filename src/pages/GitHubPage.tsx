@@ -26,7 +26,7 @@ function formatCount(value: number): string {
 }
 
 function sourceLabel(source: GitHubAuthState['source']): string | null {
-  if (source === 'session') return '本次会话';
+  if (source === 'session') return '个人访问令牌';
   if (source === 'oauth') return '账号授权';
   if (source === 'environment') return '环境变量';
   if (source === 'gh') return 'GitHub CLI';
@@ -35,8 +35,8 @@ function sourceLabel(source: GitHubAuthState['source']): string | null {
 
 function authDescription(auth: GitHubAuthState): string {
   if (auth.authenticated) {
-    if (auth.source === 'session') return '使用本次会话中的个人访问令牌。令牌只保存在内存里，关闭 Gitrail 后会自动清除；断开连接只会清除本次会话令牌。';
-    if (auth.source === 'oauth') return '已通过 GitHub 账号授权（OAuth 设备码）登录。访问令牌只保存在本次 Gitrail 进程的内存中，关闭服务后自动清除；断开连接只会清除 Gitrail 的会话令牌，不会在 GitHub 上撤销应用授权。';
+    if (auth.source === 'session') return '使用保存在本机的个人访问令牌。重启 Gitrail 后仍保持连接；断开连接会删除本机保存的令牌。';
+    if (auth.source === 'oauth') return '已通过 GitHub 账号授权（OAuth 设备码）登录。访问令牌保存在本机数据目录，重启 Gitrail 后仍保持连接；断开连接只清除 Gitrail 保存的令牌，不会在 GitHub 上撤销应用授权。';
     if (auth.source === 'environment') return '凭据来自环境变量 GITHUB_TOKEN 或 GH_TOKEN，不保存在 Gitrail 的配置中。';
     return '已复用 GitHub CLI 的登录状态，无需在 Gitrail 中重复填写令牌。';
   }
@@ -92,7 +92,7 @@ function GitHubAccountCard({
       </div>
       <div className="github-account__actions">
         {sessionSource ? (
-          <button type="button" className="btn btn--ghost btn--small" onClick={onDisconnect} disabled={disconnecting} title={auth.source === 'oauth' ? '仅清除 Gitrail 内存中的会话令牌，不会在 GitHub 上撤销应用授权' : '仅清除 Gitrail 本次会话中的令牌'}>
+          <button type="button" className="btn btn--ghost btn--small" onClick={onDisconnect} disabled={disconnecting} title={auth.source === 'oauth' ? '清除 Gitrail 本机保存的令牌，不会在 GitHub 上撤销应用授权' : '清除 Gitrail 本机保存的个人访问令牌'}>
             {disconnecting ? <LoaderCircle size={14} className="spin" /> : <LogOut size={14} />}{disconnecting ? '正在清除…' : (auth.invalid ? '清除凭据' : '断开连接')}
           </button>
         ) : null}
@@ -538,7 +538,7 @@ function GitHubAuthModal({ oauth, onClose, onConnected }: { oauth: GitHubOAuthIn
               {oauthEnabled ? (
                 <div className="github-auth-cli">
                   <span className="github-auth-cli__icon"><ShieldCheck size={19} aria-hidden="true" /></span>
-                  <div><strong>使用 GitHub 账号授权（OAuth 设备码）</strong><span>点击“获取授权码”，在 GitHub 的授权页面输入一次性用户码并确认。Gitrail 只保存本次会话的访问令牌，不需要粘贴个人访问令牌。</span></div>
+                  <div><strong>使用 GitHub 账号授权（OAuth 设备码）</strong><span>点击“获取授权码”，在 GitHub 的授权页面输入一次性用户码并确认。授权完成后访问令牌会保存在本机 Gitrail 数据目录，重启后自动恢复连接，不需要粘贴个人访问令牌。</span></div>
                 </div>
               ) : (
                 <>
@@ -601,9 +601,9 @@ function GitHubAuthModal({ oauth, onClose, onConnected }: { oauth: GitHubOAuthIn
           </div>
           <div className="github-auth-divider"><span>使用个人访问令牌</span></div>
           <div className="field">
-            <label htmlFor="github-token">个人访问令牌 <span>不会写入磁盘</span></label>
+            <label htmlFor="github-token">个人访问令牌 <span>保存在本机</span></label>
             <input id="github-token" type="password" autoFocus value={token} onChange={(event) => { setToken(event.target.value); setError(null); }} placeholder="github_pat_… 或 ghp_…" autoComplete="off" spellCheck={false} disabled={busy} />
-            <small>令牌只保存在本次 Gitrail 进程的内存中；关闭服务后自动清除，也不会写入仓库或最近项目。</small>
+            <small>令牌会保存在本机 Gitrail 数据目录，下次启动自动连接；不会写入仓库或最近项目。可在“断开连接”时清除。</small>
           </div>
           <details className="github-auth-permissions">
             <summary>需要给令牌哪些权限？</summary>
@@ -1089,8 +1089,8 @@ export function GitHubPage() {
     try {
       const result = await gitApi.disconnectGitHub();
       toast(result.auth.authenticated
-        ? (result.clearedSession ? '已清除 Gitrail 会话令牌，仍检测到其他 GitHub 登录方式' : '没有可清除的 Gitrail 会话令牌，当前仍使用其他 GitHub 登录方式')
-        : (result.clearedSession ? '已清除 Gitrail 会话令牌（不会撤销 GitHub 上的应用授权）' : '没有可清除的 Gitrail 会话令牌'), 'success');
+        ? (result.clearedSession ? '已清除 Gitrail 保存的令牌，仍检测到其他 GitHub 登录方式' : '没有可清除的 Gitrail 令牌，当前仍使用其他 GitHub 登录方式')
+        : (result.clearedSession ? '已清除 Gitrail 保存的令牌（不会撤销 GitHub 上的应用授权）' : '没有可清除的 Gitrail 令牌'), 'success');
       reload();
     } catch (caught) { toast(caught instanceof Error ? caught.message : '断开 GitHub 连接失败', 'error'); }
     finally { setDisconnecting(false); }

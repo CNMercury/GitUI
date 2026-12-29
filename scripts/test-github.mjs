@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseGitHubRemoteUrl } from '../server/github-url.mjs';
 import { createGitHubService, detectGitHubRemote } from '../server/github.mjs';
+import { createGitHubCredentialStore, normalizeGitHubCredential } from '../server/github-credentials.mjs';
 import { GitrailError, gitOrThrow, listRemotes, getRepoInfo, runGit, pushBranchToRemote, buildGitHubAuthEnv } from '../server/git.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -822,6 +823,110 @@ console.log('11 · OAuth latest flow, scope and permission guidance');
     eq((await newPoll).status, 'complete', 'newest flow completes');
     eq((await lateService.overview(repo)).auth.login, 'late-user', 'newest flow identity is installed');
   } finally { Date.now = realNow; }
+}
+
+console.log('12 · persistent GitHub credentials (OAuth and personal access token)');
+{
+  const storeDir = path.join(SANDBOX, 'credential-store');
+  const file = path.join(storeDir, 'github-credentials.json');
+  const store = createGitHubCredentialStore({ file });
+  const repo = await makeRepo('auth-persist', { origin: 'git@github.com:octo/demo.git' });
+  const patToken = 'github_pat_persist_1234567890';
+  const oauthToken = 'oauth_persist_token_123456';
+  const userTokens = [];
+  const persistFetch = createFetch((call) => {
+    const auth = authHeader(call);
+    if (call.path === '/user') {
+      userTokens.push(auth);
+      if (auth === 'Bearer ' + patToken) return json(user('persisted-pat-user'));
+      if (auth === 'Bearer ' + oauthToken) return json(user('persisted-oauth-user'));
+      return json({ message: 'Bad credentials' }, 401);
+    }
+    if (call.path === '/repos/octo/demo') return json(repoData());
+    if (call.path.endsWith('/pulls') || call.path.endsWith('/issues') || call.path.endsWith('/releases')) return json([]);
+    if (call.path === '/login/device/code') return json({ device_code: 'persist-device', user_code: 'PERSIST-1', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 });
+    if (call.path === '/login/oauth/access_token') return json({ access_token: oauthToken, token_type: 'bearer' });
+    return json({ message: 'Not Found' }, 404);
+  });
+
+  // 个人访问令牌：验证成功后落盘，重启后无需再次输入。
+  const patService = makeService(persistFetch.fetchImpl, { credentialStore: store });
+  const connected = await patService.connect('  ' + patToken + '  ');
+  eq(connected.auth.source, 'session'); eq(connected.auth.login, 'persisted-pat-user');
+  ok(fs.existsSync(file), 'PAT is persisted to the credential file');
+  let saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  eq(saved.token, patToken, 'stored PAT token');
+  eq(saved.source, 'session', 'stored PAT source');
+  eq(saved.login, 'persisted-pat-user', 'stored login');
+  ok(typeof saved.savedAt === 'string' && Number.isFinite(Date.parse(saved.savedAt)), 'savedAt is recorded');
+  ok(!JSON.stringify(connected).includes(patToken), 'connect result does not echo the token');
+  if (process.platform !== 'win32') eq(fs.statSync(file).mode & 0o777, 0o600, 'credential file is owner-only on POSIX');
+  const restartedPat = makeService(persistFetch.fetchImpl, { credentialStore: store });
+  const patOverview = await restartedPat.overview(repo);
+  eq(patOverview.auth.authenticated, true, 'PAT restored after restart');
+  eq(patOverview.auth.source, 'session', 'restored PAT keeps its source');
+  eq(patOverview.auth.login, 'persisted-pat-user', 'restored PAT identity is verified');
+  eq(userTokens.at(-1), 'Bearer ' + patToken, 'restored PAT authenticates GitHub requests');
+  const patDisconnected = await restartedPat.disconnect();
+  eq(patDisconnected.clearedSession, true, 'disconnect clears restored PAT');
+  eq(patDisconnected.auth.authenticated, false, 'disconnect leaves anonymous auth');
+  ok(!fs.existsSync(file), 'disconnect deletes the credential file');
+  eq((await makeService(persistFetch.fetchImpl, { credentialStore: store }).overview(repo)).auth.authenticated, false, 'restart after disconnect is anonymous');
+
+  // OAuth 设备码：授权完成即落盘，重启后恢复。
+  const realNow = Date.now; let now = realNow(); Date.now = () => now;
+  try {
+    const oauthService = makeService(persistFetch.fetchImpl, { credentialStore: store, env: {}, oauthClientId: 'Ov23liPersistClient01' });
+    const flow = await oauthService.startDeviceAuthorization();
+    eq(flow.userCode, 'PERSIST-1');
+    now += 5000;
+    const poll = await oauthService.pollDeviceAuthorization(flow.flowId);
+    eq(poll.status, 'complete', 'OAuth flow completes with persistence');
+    eq(poll.auth.source, 'oauth', 'OAuth flow reports its source');
+    ok(!JSON.stringify(poll).includes(oauthToken), 'poll snapshot never contains the token');
+    saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    eq(saved.token, oauthToken, 'OAuth token is persisted');
+    eq(saved.source, 'oauth', 'stored OAuth source');
+    eq(saved.login, 'persisted-oauth-user', 'stored OAuth login');
+    const restartedOAuth = makeService(persistFetch.fetchImpl, { credentialStore: store, env: {} });
+    const oauthOverview = await restartedOAuth.overview(repo);
+    eq(oauthOverview.auth.authenticated, true, 'OAuth login restored after restart');
+    eq(oauthOverview.auth.source, 'oauth', 'restored OAuth source');
+    eq(oauthOverview.auth.login, 'persisted-oauth-user', 'restored OAuth identity is verified');
+    const oauthDisconnected = await restartedOAuth.disconnect();
+    eq(oauthDisconnected.clearedSession, true, 'disconnect clears restored OAuth credential');
+    ok(!fs.existsSync(file), 'disconnect deletes the OAuth credential file');
+  } finally { Date.now = realNow; }
+
+  // 不传 credentialStore 时保持原有纯内存行为。
+  const memoryOnly = makeService(persistFetch.fetchImpl, {});
+  await memoryOnly.connect(patToken);
+  ok(!fs.existsSync(file), 'service without a credential store never writes credentials');
+  await memoryOnly.disconnect();
+
+  // 损坏或形状不合法的文件被忽略，不影响匿名或其他凭据回退。
+  fs.mkdirSync(storeDir, { recursive: true });
+  fs.writeFileSync(file, '{broken', 'utf8');
+  eq(store.load(), null, 'corrupt credential JSON is ignored');
+  eq((await makeService(persistFetch.fetchImpl, { credentialStore: store }).overview(repo)).auth.authenticated, false, 'corrupt store falls back to anonymous');
+  for (const bad of [null, { token: 'short', source: 'session' }, { token: 'github_pat_valid_123456', source: 'env' }, { token: 'github pat with spaces', source: 'oauth' }, []]) {
+    eq(normalizeGitHubCredential(bad), null, 'malformed credential is rejected');
+  }
+  ok(!normalizeGitHubCredential({ token: patToken, source: 'session' }).savedAt, 'savedAt is optional');
+
+  // 保存失败时不报告成功会话；清除失败时保留原会话便于重试。
+  const saveFailingStore = { load: () => null, save: () => { throw new Error('disk full'); }, clear: () => {} };
+  const saveFailService = makeService(persistFetch.fetchImpl, { credentialStore: saveFailingStore });
+  const saveError = await expectReject(saveFailService.connect(patToken), 'GITHUB_CREDENTIAL_SAVE_FAILED');
+  ok(saveError.message.includes('保存'), 'save failure explains the persistence problem');
+  eq((await saveFailService.overview(repo)).auth.authenticated, false, 'failed save does not install a session');
+  const clearFailingStore = { load: () => ({ token: patToken, source: 'session' }), save: () => {}, clear: () => { throw new Error('locked'); } };
+  const clearFailService = makeService(persistFetch.fetchImpl, { credentialStore: clearFailingStore });
+  const clearError = await expectReject(clearFailService.disconnect(), 'GITHUB_CREDENTIAL_CLEAR_FAILED');
+  ok(clearError.message.includes('清除'), 'clear failure explains the credential problem');
+  eq((await clearFailService.overview(repo)).auth.authenticated, true, 'failed clear keeps the stored session connected');
+  const unreadableStore = { load: () => { throw new Error('denied'); }, save: () => {}, clear: () => {} };
+  eq((await makeService(persistFetch.fetchImpl, { credentialStore: unreadableStore }).overview(repo)).auth.authenticated, false, 'unreadable store falls back to other credential sources');
 }
 
 console.log('GITHUB CHECKS PASSED: ' + checks);

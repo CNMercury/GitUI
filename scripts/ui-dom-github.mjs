@@ -268,7 +268,7 @@ try {
   await waitFor(() => Boolean(document.querySelector('dialog[open] #github-token')), 4000, 'auth modal opens');
   const authDialog = document.querySelector('dialog[open]');
   ok(authDialog.textContent.includes('gh auth login'), 'GitHub CLI hint shown');
-  ok(authDialog.textContent.includes('不会写入磁盘'), 'token memory-only copy shown');
+  ok(authDialog.textContent.includes('保存在本机'), 'token persistence copy shown');
   setInputValue(document.querySelector('#github-token'), 'github_pat_invalid_token');
   authDialog.querySelector('button[type="submit"]').click();
   await waitFor(() => Boolean(document.querySelector('dialog[open] .form-error')), 5000, 'invalid token error');
@@ -278,7 +278,7 @@ try {
   document.querySelector('dialog[open] button[type="submit"]').click();
   await waitFor(() => !document.querySelector('dialog[open]'), 5000, 'auth modal closes after connection');
   await waitFor(() => document.querySelector('.github-account__name')?.textContent.includes('@octo-user'), 10000, 'connected account shown');
-  ok(document.querySelector('.github-account').textContent.includes('本次会话'), 'session credential source shown');
+  ok(document.querySelector('.github-account').textContent.includes('个人访问令牌'), 'personal token credential source shown');
   ok(byText('.page-header__actions button', '新建 Pull Request'), 'authenticated user can create a PR');
   console.log('GitHub account connection flow passed');
 

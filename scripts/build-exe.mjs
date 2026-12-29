@@ -72,7 +72,7 @@ async function main() {
     '  推送当前分支或创建 Pull Request；没有 GitHub 远程时，可在连接账号后把当前项目发布为新仓库。',
     '  账号连接支持 GitHub 账号授权（OAuth 设备码，需在弹窗填写 OAuth App 的 Client ID 或设置 GITHUB_OAUTH_CLIENT_ID），',
     '  也支持复用 GitHub CLI（gh auth login）、环境变量 GITHUB_TOKEN / GH_TOKEN，或粘贴个人访问令牌。',
-    '  弹窗中的令牌与 OAuth 访问令牌只保存在本次 Gitrail 进程的内存中，不会写入文档或配置；公开仓库可匿名浏览，私有仓库、创建 PR、发布 Release 产物与发布新仓库需要权限。',
+    '  账号授权与个人访问令牌保存在本机 Gitrail 数据目录的 github-credentials.json 中，重启后自动恢复连接；断开连接会删除本机保存的令牌，但不会在 GitHub 上撤销应用授权。公开仓库可匿名浏览，私有仓库、创建 PR、发布 Release 产物与发布新仓库需要权限。',
     '  推送优先使用已连接的 GitHub 账号凭据；未连接时使用本机 Git 凭据。Gitrail 不会强制推送。',
     '',
     '系统要求：',

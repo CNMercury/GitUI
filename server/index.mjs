@@ -14,6 +14,7 @@ import { pickDirectory } from './directory-picker.mjs';
 import { getSigningConfig, verifyCommitSignature, inspectCommitSignature } from './signing.mjs';
 
 import { createGitHubService, RELEASE_ASSET_MAX_BYTES } from './github.mjs';
+import { createGitHubCredentialStore } from './github-credentials.mjs';
 import { registerGitHubIssueRoutes } from './github-issues.mjs';
 import { registerGitHubChecksRoutes } from './github-checks.mjs';
 import { createSessionToken, sessionTokenMatches, sanitizeErrorText } from './security.mjs';
@@ -39,7 +40,7 @@ import { registerSubmoduleRoutes } from './submodules.mjs';
 import { registerLfsRoutes } from './lfs.mjs';
 
 
-const github = createGitHubService();
+const github = createGitHubService({ credentialStore: createGitHubCredentialStore() });
 const oauthStateReady = (async () => {
   try {
     const state = await loadState();

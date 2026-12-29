@@ -1025,9 +1025,23 @@ export function createGitHubService(options = {}) {
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : REQUEST_TIMEOUT_MS;
   const pushBranchImpl = typeof options.pushBranchImpl === 'function' ? options.pushBranchImpl : pushBranchToRemote;
   let oauthClientId = normalizeOAuthClientId(options.oauthClientId ?? env.GITHUB_OAUTH_CLIENT_ID);
+  const credentialStore = options.credentialStore || null;
   const deviceFlows = new Map();
   let sessionToken = null;
   let sessionTokenSource = null;
+  // Restore the credential saved by a previous process. It is still verified
+  // against GitHub on each overview, so a revoked token can never be reported
+  // as authenticated.
+  if (credentialStore && typeof credentialStore.load === 'function') {
+    try {
+      const stored = credentialStore.load();
+      const storedToken = typeof stored?.token === 'string' ? stored.token.trim() : '';
+      if ((stored?.source === 'oauth' || stored?.source === 'session') && /^\S{8,512}$/.test(storedToken)) {
+        sessionToken = storedToken;
+        sessionTokenSource = stored.source;
+      }
+    } catch { /* 本机凭据不可读时退回环境变量或 GitHub CLI */ }
+  }
   // Monotonic generation for the latest OAuth flow. Starting a flow, a token
   // login or a disconnect advances it so older in-flight polls can never
   // install a stale session.
@@ -1200,20 +1214,39 @@ export function createGitHubService(options = {}) {
     return result;
   }
 
+  function saveCredential(credential) {
+    if (!credentialStore || typeof credentialStore.save !== 'function') return;
+    try { credentialStore.save(credential); }
+    catch { throw new GitrailError('无法将 GitHub 登录状态保存到本机，请检查 Gitrail 数据目录的写入权限后重试。', { status: 500, code: 'GITHUB_CREDENTIAL_SAVE_FAILED' }); }
+  }
+
+  function clearPersistedCredential() {
+    if (!credentialStore || typeof credentialStore.clear !== 'function') return;
+    try { credentialStore.clear(); }
+    catch { throw new GitrailError('无法清除本机保存的 GitHub 凭据，请检查 Gitrail 数据目录的写入权限后重试。', { status: 500, code: 'GITHUB_CREDENTIAL_CLEAR_FAILED' }); }
+  }
+
   async function connect(tokenInput) {
     const token = typeof tokenInput === 'string' ? tokenInput.trim() : '';
     if (!token || token.length < 8 || token.length > 512 || /\s/.test(token)) {
       throw new GitrailError('请输入有效的 GitHub 个人访问令牌。', { status: 400, code: 'INVALID_GITHUB_TOKEN' });
     }
     const result = await apiRequest(token, '/user', { authSource: 'session' });
+    const identity = sourceIdentity('session', result.data);
+    // Persist before installing the in-memory session: reporting success means
+    // a restart will still be connected.
+    saveCredential({ token, source: 'session', login: identity.login });
     oauthGeneration += 1;
     cancelPendingDeviceFlows();
     sessionToken = token;
     sessionTokenSource = 'session';
-    return { auth: sourceIdentity('session', result.data), rateLimit: result.rateLimit };
+    return { auth: identity, rateLimit: result.rateLimit };
   }
 
   async function disconnect() {
+    // Clear the stored credential first; if that fails the in-memory session
+    // stays usable so the user can retry instead of silently reconnecting later.
+    clearPersistedCredential();
     const hadSession = sessionToken !== null;
     oauthGeneration += 1;
     sessionToken = null;
@@ -1382,10 +1415,12 @@ export function createGitHubService(options = {}) {
       try {
         const result = await apiRequest(accessToken, '/user', { authSource: 'oauth' });
         if (!flowIsCurrent(flow)) return deviceFlowSnapshot(flow);
+        const identity = sourceIdentity('oauth', result.data);
+        saveCredential({ token: accessToken, source: 'oauth', login: identity.login });
         sessionToken = accessToken;
         sessionTokenSource = 'oauth';
         flow.status = 'complete';
-        flow.auth = sourceIdentity('oauth', result.data);
+        flow.auth = identity;
         flow.rateLimit = result.rateLimit || null;
         flow.error = null;
         flow.code = null;

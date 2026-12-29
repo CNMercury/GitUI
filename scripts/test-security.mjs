@@ -92,6 +92,8 @@ console.log('1 · write-session token, body-before-auth, error redaction and Vit
   const dataDir = path.join(SANDBOX, 'http-data');
   fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(path.join(dataDir, 'state.json'), JSON.stringify({ recents: [{ path: 'C:/w1-seed/repo', name: 'seed-repo', lastOpened: null }], githubOAuthClientId: null }, null, 2));
+  const seededGitHubToken = 'github_pat_security_seed_1234567890';
+  fs.writeFileSync(path.join(dataDir, 'github-credentials.json'), JSON.stringify({ version: 1, token: seededGitHubToken, source: 'session', login: 'seed-user', savedAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
   const server = await startTempServer(dataDir);
   const base = 'http://127.0.0.1:' + server.port;
   let vite = null;
@@ -106,6 +108,10 @@ console.log('1 · write-session token, body-before-auth, error redaction and Vit
     eq(bootstrapAgain.sessionToken, bootstrap.sessionToken, 'token is stable for the server lifetime');
     const healthText = await (await fetch(base + '/api/health')).text();
     ok(!healthText.includes(bootstrap.sessionToken), 'health endpoint does not leak the token');
+    ok(!JSON.stringify(bootstrap).includes(seededGitHubToken), 'bootstrap does not expose the stored GitHub token');
+    ok(!healthText.includes(seededGitHubToken), 'health endpoint does not expose the stored GitHub token');
+    ok(!fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8').includes(seededGitHubToken), 'GitHub token is kept out of state.json');
+    ok(fs.existsSync(path.join(dataDir, 'github-credentials.json')), 'persisted GitHub credential stays in the data dir');
 
     const denied = await fetch(base + '/api/repos/forget', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: 'C:/w1-seed/repo' }) });
     eq(denied.status, 403, 'write without a session token is rejected');
