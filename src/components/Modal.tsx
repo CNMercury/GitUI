@@ -15,20 +15,32 @@ export interface ModalShellProps {
 
 export function ModalShell({ title, description, icon, onClose, children, footer, size = 'md', tone = 'default' }: ModalShellProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const descId = useId();
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
+    previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (!dialog.open) dialog.showModal();
+    const frame = requestAnimationFrame(() => {
+      if (dialog.open && !dialog.contains(document.activeElement)) dialog.querySelector<HTMLElement>('.modal__close')?.focus();
+    });
     document.body.classList.add('has-modal');
     return () => {
+      cancelAnimationFrame(frame);
       if (dialog.open) dialog.close();
       document.body.classList.remove('has-modal');
+      const previous = previousFocusRef.current;
+      const fallback = document.querySelector<HTMLElement>('.detail-panel.is-open .detail-panel__close')
+        ?? document.querySelector<HTMLElement>('.commit-row.is-selected');
+      const target = previous?.isConnected && previous !== document.body && !previous.matches(':disabled') ? previous : fallback;
+      target?.focus({ preventScroll: true });
     };
   }, []);
   function handleClick(event: MouseEvent<HTMLDialogElement>) {
     const target = event.currentTarget;
+    if (event.target !== target) return;
     const rect = target.getBoundingClientRect();
     if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) onClose();
   }

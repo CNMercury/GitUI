@@ -31,7 +31,11 @@ export interface HeadInfo {
   parents: string[];
 }
 
+export interface WatchCheckpoint { watchId: number; sequence: number; }
+
 export interface RepoInfo {
+  /** Optional status from the same read that populated counts and capabilities. */
+  status?: StatusResponse;
   path: string;
   name: string;
   branch: string | null;
@@ -120,6 +124,7 @@ export interface Commit {
 }
 
 export interface HistoryResponse {
+  focusIndex?: number;
   commits: Commit[];
   refs: Record<string, CommitRef[]>;
   total: number;

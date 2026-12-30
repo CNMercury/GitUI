@@ -1,13 +1,6 @@
 {
   "version": 1,
   "axeCore": "4.14.1",
-  "note": "仅记录其他工作流负责的既有规则；新出现的 axe 违规必须失败",
-  "scenarios": {
-    "timeline-1280": {
-      "label-content-name-mismatch": 5
-    },
-    "timeline-640-200pct": {
-      "label-content-name-mismatch": 4
-    }
-  }
+  "note": "时间线、提交详情和命令入口均须通过可访问名称检查。",
+  "scenarios": {}
 }

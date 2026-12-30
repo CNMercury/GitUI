@@ -17,8 +17,9 @@ export function isRelevantWatchPath(relPath) {
 }
 
 /**
- * Per-repository file watcher. One fs.watch per subscribed repo feeds all SSE
- * listeners. Events are coalesced with both a trailing debounce and a hard
+ * Per-repository watcher shared by all SSE listeners. Linked worktrees
+ * also watch the external Git directory on the same sequence and timers.
+ * Events are coalesced with both a trailing debounce and a hard
  * maxWait so a continuous writer (build output, logs) cannot starve refresh.
  * Runtime watch errors are reported and retried with capped backoff; after a
  * recovery a synthetic repo-changed event catches clients up on missed edits.
@@ -30,6 +31,7 @@ export function createRepoWatcher(options = {}) {
   const restartMaxMs = Math.max(restartBaseMs, Number(options.restartMaxMs) || 5000);
   const watchImpl = typeof options.watch === 'function' ? options.watch : (root, watchOptions, listener) => fs.watch(root, watchOptions, listener);
   const states = new Map();
+  let nextWatchId = 0;
 
   function unref(timer) { if (timer && typeof timer.unref === 'function') timer.unref(); }
 
@@ -50,7 +52,11 @@ export function createRepoWatcher(options = {}) {
     if (state.subscribers.size === 0) { state.paths.clear(); return; }
     state.revision += 1;
     state.at = Date.now();
-    const payload = { revision: state.revision, at: state.at, paths: [...state.paths].slice(0, 20), ...extra };
+    const payload = {
+      revision: state.revision, at: state.at, paths: [...state.paths].slice(0, 20),
+      incomplete: state.incomplete || state.paths.size > 20, ...checkpoint(state.root), ...extra,
+    };
+    state.incomplete = false;
     state.paths.clear();
     for (const listener of [...state.subscribers]) {
       try { listener(payload); } catch { /* a disconnected listener must not stop others */ }
@@ -62,17 +68,26 @@ export function createRepoWatcher(options = {}) {
     emitChange(state);
   }
 
-  function handle(state, eventType, filename) {
+  function handle(state, root, filename) {
+    const external = root !== state.root;
     const rel = filename === null || filename === undefined ? '' : String(filename).replace(/\\/g, '/');
-    if (!isRelevantWatchPath(rel)) return;
+    if (external && rel && state.admin.prefix && !rel.startsWith(state.admin.prefix)
+        && !/^(?:refs\/|reftable\/|packed-refs$|config$|shallow$|HEAD$)/.test(rel)) return;
+    if (!isRelevantWatchPath(external ? '.git/' + rel : rel)) return;
     if (rel) {
       // Windows recursive fs.watch also reports directory-mtime changes for the
       // parent folders (.git, .git/refs/...). The actual child file event is
       // delivered too, so ignoring directory-only events removes noise from
       // ignored subtrees without losing real HEAD/ref/worktree changes.
-      try { if (fs.statSync(path.join(state.root, rel)).isDirectory()) return; } catch { /* deleted path: keep it relevant */ }
-      if (state.paths.size < 30) state.paths.add(rel);
+      try { if (fs.statSync(path.join(root, rel)).isDirectory()) return; } catch { /* deleted path: keep it relevant */ }
+      // Never send external filenames to clients. Only our own index can
+      // safely use the worktree-only refresh path. All refs require a full read.
+      if (external && rel !== state.admin.prefix + 'index') state.incomplete = true;
+      else if (state.paths.size < 30) state.paths.add(external ? '.git/index' : rel);
     }
+    // Sequence is assigned before debounce. A read may already cover a queued event.
+    state.sequence += 1;
+    if (!rel) state.incomplete = true;
     if (state.timer) clearTimeout(state.timer);
     state.timer = setTimeout(() => { state.timer = null; flush(state); }, debounceMs);
     unref(state.timer);
@@ -95,15 +110,24 @@ export function createRepoWatcher(options = {}) {
   }
 
   function attach(state, recursive) {
-    let watcher;
     const watchOptions = recursive ? { recursive: true, persistent: false } : { persistent: false };
-    watcher = watchImpl(state.root, watchOptions, (eventType, filename) => {
-      if (state.watcher === watcher) handle(state, eventType, filename);
-    });
-    state.watcher = watcher;
-    watcher.on('error', (error) => handleWatcherError(state, watcher, error));
-    if (typeof watcher.unref === 'function') watcher.unref();
-    return watcher;
+    const handles = [];
+    const group = { close() { for (const handle of handles) handle.close(); } };
+    try {
+      const roots = state.admin ? [state.root, state.admin.dir] : [state.root];
+      for (const root of roots) {
+        const watcher = watchImpl(root, watchOptions, (_eventType, filename) => {
+          if (state.watcher === group) handle(state, root, filename);
+        });
+        handles.push(watcher);
+        watcher.on('error', (error) => handleWatcherError(state, group, error));
+        watcher.unref?.();
+      }
+      state.watcher = group;
+    } catch (error) {
+      group.close();
+      throw error;
+    }
   }
 
   function handleWatcherError(state, watcher, error) {
@@ -149,11 +173,11 @@ export function createRepoWatcher(options = {}) {
     }
   }
 
-  function ensure(root) {
+  function ensure(root, admin) {
     let state = states.get(root);
     if (state) return state;
     state = {
-      root, revision: 0, at: null, subscribers: new Set(), errorListeners: new Set(),
+      root, admin, watchId: ++nextWatchId, sequence: 0, incomplete: false, revision: 0, at: null, subscribers: new Set(), errorListeners: new Set(),
       paths: new Set(), timer: null, maxTimer: null, watcher: null, error: null,
       restartTimer: null, restartAttempts: 0, recursive: false, needsCatchUp: false,
     };
@@ -174,8 +198,8 @@ export function createRepoWatcher(options = {}) {
     if (states.get(state.root) === state) states.delete(state.root);
   }
 
-  function subscribe(root, listener, onError) {
-    const state = ensure(root);
+  function subscribe(root, listener, onError, admin = null) {
+    const state = ensure(root, admin);
     state.subscribers.add(listener);
     if (typeof onError === 'function') state.errorListeners.add(onError);
     // An initial start attempt happens before the first subscriber exists, so
@@ -189,6 +213,11 @@ export function createRepoWatcher(options = {}) {
       if (typeof onError === 'function') state.errorListeners.delete(onError);
       if (state.subscribers.size === 0) stop(state);
     };
+  }
+
+  function checkpoint(root) {
+    const state = states.get(root);
+    return state && state.watcher ? { watchId: state.watchId, sequence: state.sequence } : null;
   }
 
   function revision(root) {
@@ -205,5 +234,5 @@ export function createRepoWatcher(options = {}) {
     for (const state of [...states.values()]) stop(state);
   }
 
-  return { subscribe, revision, status, closeAll };
+  return { subscribe, revision, checkpoint, status, closeAll };
 }

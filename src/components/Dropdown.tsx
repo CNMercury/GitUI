@@ -75,7 +75,11 @@ export function Dropdown({
       setOpen(false);
     }
     function handleKey(event: KeyboardEvent) {
-      if (event.key === 'Escape') { setOpen(false); buttonRef.current?.focus(); }
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        event.preventDefault();
+        setOpen(false);
+        buttonRef.current?.focus({ preventScroll: true });
+      }
     }
     function handleScroll(event: Event) {
       if (menuRef.current?.contains(event.target as Node)) return;
@@ -139,6 +143,7 @@ export function Dropdown({
                   disabled={item.disabled}
                   onClick={() => {
                     setOpen(false);
+                    buttonRef.current?.focus({ preventScroll: true });
                     item.onClick();
                   }}
                 >

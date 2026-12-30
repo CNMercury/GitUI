@@ -419,8 +419,8 @@ export async function getGitCommonDir(repo) {
   return path.resolve(repo, r.stdout.trim());
 }
 
-export async function getOperationState(repo) {
-  const dir = await getGitDir(repo);
+export async function getOperationState(repo, gitDir) {
+  const dir = gitDir || await getGitDir(repo);
   async function exists(name) {
     try { await fs.access(path.join(dir, name)); return true; } catch { return false; }
   }
@@ -588,11 +588,11 @@ function summarizeCounts(files) {
   };
 }
 
-async function probeRepoWritable(repo) {
+async function probeRepoWritable(repo, gitDir) {
   let probe = null;
   let created = false;
   try {
-    const dir = await getGitDir(repo);
+    const dir = gitDir || await getGitDir(repo);
     probe = path.join(dir, '.gitrail-write-probe-' + process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
     const handle = await fs.open(probe, 'wx');
     created = true;
@@ -696,15 +696,26 @@ export function computeRepoCapabilities(input) {
   };
 }
 
-export async function getRepoInfo(repo) {
-  const status = await getStatus(repo);
+export async function currentBranchName(repo) {
+  const sym = await runGit(repo, ['symbolic-ref', '--quiet', 'HEAD']);
+  if (!sym.ok && sym.code !== 1) throw gitErrorFromResult(sym);
+  return sym.ok ? sym.stdout.trim().replace(/^refs\/heads\//, '') || null : null;
+}
+
+export async function getRepoInfo(repo, { includeStatus = false } = {}) {
+  // Limit fan-out to small groups. Never cache write probes or operation state.
+  const [status, branch, headPresent, gitDir] = await Promise.all([
+    getStatus(repo), currentBranchName(repo), hasHead(repo), getGitDir(repo),
+  ]);
   const counts = summarizeCounts(status.files);
-  const headPresent = await hasHead(repo);
-  const sym = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  const branch = sym.ok && sym.stdout.trim() ? sym.stdout.trim() : null;
+  const [log, upstreamRes, names, remoteRes] = await Promise.all([
+    headPresent ? gitOrThrow(repo, ['log', '-1', '--no-show-signature', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%cI%x1f%P', 'HEAD']) : null,
+    branch ? runGit(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']) : null,
+    runGit(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/tags']),
+    runGit(repo, ['remote']),
+  ]);
   let head = null;
-  if (headPresent) {
-    const log = await gitOrThrow(repo, ['log', '-1', '--no-show-signature', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%cI%x1f%P', 'HEAD']);
+  if (log) {
     const parts = log.stdout.replace(/\n$/, '').split('\x1f');
     head = { hash: parts[0], short: parts[1], subject: parts[2], author: parts[3], email: parts[4], date: parts[5], parents: parts[6] ? parts[6].split(' ').filter(Boolean) : [] };
   }
@@ -713,7 +724,6 @@ export async function getRepoInfo(repo) {
   let ahead = 0;
   let behind = 0;
   if (branch) {
-    const upstreamRes = await runGit(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
     if (upstreamRes.ok && upstreamRes.stdout.trim()) {
       upstream = upstreamRes.stdout.trim();
       if (headPresent) {
@@ -725,8 +735,10 @@ export async function getRepoInfo(repo) {
         }
       }
     } else {
-      const remoteRes = await runGit(repo, ['config', '--get', 'branch.' + branch + '.remote']);
-      const mergeRes = await runGit(repo, ['config', '--get', 'branch.' + branch + '.merge']);
+      const [remoteRes, mergeRes] = await Promise.all([
+        runGit(repo, ['config', '--get', 'branch.' + branch + '.remote']),
+        runGit(repo, ['config', '--get', 'branch.' + branch + '.merge']),
+      ]);
       if (remoteRes.ok && mergeRes.ok && remoteRes.stdout.trim() && mergeRes.stdout.trim()) {
         const mergeName = mergeRes.stdout.trim().replace(/^refs\/heads\//, '');
         upstream = remoteRes.stdout.trim() === '.' ? mergeName : remoteRes.stdout.trim() + '/' + mergeName;
@@ -734,16 +746,16 @@ export async function getRepoInfo(repo) {
       }
     }
   }
-  const names = await runGit(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/tags']);
   const refLines = names.ok ? names.stdout.split(/\r?\n/).filter(Boolean) : [];
   const branchCount = refLines.filter((x) => x.startsWith('refs/heads/')).length;
   const tagCount = refLines.filter((x) => x.startsWith('refs/tags/')).length;
-  const remoteRes = await runGit(repo, ['remote']);
   const remoteCount = remoteRes.ok ? remoteRes.stdout.split(/\r?\n/).filter(Boolean).length : 0;
-  const nameRes = await runGit(repo, ['config', '--get', 'user.name']);
-  const emailRes = await runGit(repo, ['config', '--get', 'user.email']);
-  const operation = await getOperationState(repo);
-  const writable = await probeRepoWritable(repo);
+  const [nameRes, emailRes, operation, writable] = await Promise.all([
+    runGit(repo, ['config', '--get', 'user.name']),
+    runGit(repo, ['config', '--get', 'user.email']),
+    getOperationState(repo, gitDir),
+    probeRepoWritable(repo, gitDir),
+  ]);
   const user = { name: nameRes.ok ? nameRes.stdout.trim() : '', email: emailRes.ok ? emailRes.stdout.trim() : '' };
   const remoteNames = remoteRes.ok ? remoteRes.stdout.split(/\r?\n/).filter(Boolean) : [];
   const upstreamTarget = branch && upstream && !upstreamGone ? await currentUpstreamTarget(repo, branch) : null;
@@ -765,6 +777,7 @@ export async function getRepoInfo(repo) {
     ahead,
     behind,
     counts,
+    ...(includeStatus && { status: { files: status.files, counts } }),
     writable,
     branchCount,
     tagCount,
@@ -806,29 +819,56 @@ function pageInteger(value, fallback, min, max = Number.MAX_SAFE_INTEGER) {
   return Math.min(Math.max(Math.trunc(n), min), max);
 }
 
+function onlyMerges(value) {
+  return value === true || value === 1 || value === '1' || value === 'true';
+}
+
 export async function getHistory(repo, options = {}) {
   const limit = pageInteger(options.limit, 80, 1, 300);
-  const skip = pageInteger(options.skip, 0, 0);
-  const scope = options.scope === 'current' ? 'current' : 'all';
-  const refs = await readAllRefs(repo, scope === 'current' ? { mergedInto: 'HEAD' } : {});
+  let skip = pageInteger(options.skip, 0, 0);
+  const current = options.scope === 'current';
+  const focus = typeof options.focus === 'string' ? options.focus.trim().toLowerCase() : '';
+  if (focus && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(focus)) {
+    throw new GitrailError('定位历史需要完整的提交哈希。', { code: 'INVALID_REVISION' });
+  }
   const headPresent = await hasHead(repo);
-  if (scope === 'current' && !headPresent) return { commits: [], refs, total: 0, hasMore: false, limit, skip };
-  if (scope === 'all' && !headPresent && Object.keys(refs).length === 0) return { commits: [], refs, total: 0, hasMore: false, limit, skip };
-  let revArgs;
-  if (scope === 'current') revArgs = ['HEAD'];
-  else {
-    revArgs = ['--exclude=refs/gitrail/*', '--all'];
-    if (headPresent) revArgs.push('HEAD');
+  const refs = current && !headPresent ? {} : await readAllRefs(repo, current ? { mergedInto: 'HEAD' } : {});
+  if (!headPresent && (current || !Object.keys(refs).length)) {
+    return { commits: [], refs, total: 0, hasMore: false, limit, skip, ...(focus && { focusIndex: -1 }) };
   }
-  const countRes = await runGit(repo, ['rev-list', '--count', ...revArgs]);
-  const total = countRes.ok ? Number(countRes.stdout.trim()) || 0 : 0;
-  const logRes = await runGit(repo, ['log', '--date-order', '--max-count=' + limit, '--skip=' + skip, '--encoding=UTF-8', '--format=' + HISTORY_FORMAT, ...revArgs]);
-  if (!logRes.ok) {
-    if (!headPresent && scope === 'current') return { commits: [], refs, total: 0, hasMore: false, limit, skip };
-    throw gitErrorFromResult(logRes);
+  const revs = current ? ['HEAD'] : ['--exclude=refs/gitrail/*', '--all', ...(headPresent ? ['HEAD'] : [])];
+  if (onlyMerges(options.mergesOnly)) revs.unshift('--merges');
+  const log = ['log', '--no-show-signature', '--date-order', '--encoding=UTF-8'];
+  const readPage = () => gitOrThrow(repo, [...log, '--max-count=' + limit, '--skip=' + skip, '--format=' + HISTORY_FORMAT, ...revs]);
+  let total;
+  let focusIndex;
+  let page;
+  if (focus) {
+    // A parent walk from the target would lose parallel branches. Use the same
+    // order and refs as the page, and count in this pass without an array of IDs.
+    const { stdout } = await gitOrThrow(repo, ['rev-list', '--date-order', ...revs], { timeout: 60000 });
+    total = 0;
+    focusIndex = -1;
+    for (let offset = 0; offset < stdout.length;) {
+      const end = stdout.indexOf('\n', offset);
+      if (stdout.slice(offset, end < 0 ? stdout.length : end).trim() === focus) focusIndex = total;
+      total += 1;
+      if (end < 0) break;
+      offset = end + 1;
+    }
+    // An explicit window is a refresh hint, never a reason to omit the target.
+    if (focusIndex >= 0 && (options.skip == null || focusIndex < skip || focusIndex >= skip + limit)) {
+      skip = Math.max(0, Math.min(focusIndex - Math.floor(limit / 2), total - limit));
+    }
+    if (focusIndex < 0 && skip >= total) skip = 0;
+    page = await readPage();
+  } else {
+    const [count, result] = await Promise.all([gitOrThrow(repo, ['rev-list', '--count', ...revs]), readPage()]);
+    total = Number(count.stdout.trim()) || 0;
+    page = result;
   }
-  const commits = parseHistoryCommits(logRes.stdout);
-  return { commits, refs, total, hasMore: skip + commits.length < total, limit, skip };
+  const commits = parseHistoryCommits(page.stdout);
+  return { commits, refs, total, hasMore: skip + commits.length < total, limit, skip, ...(focus && { focusIndex }) };
 }
 
 function parseHistoryCommits(stdout) {
@@ -890,6 +930,7 @@ export async function searchRepository(repo, options = {}) {
   const query = String(options.q ?? options.query ?? '').trim();
   const tokens = searchTokens(query);
   const scope = options.scope === 'current' ? 'current' : 'all';
+  const mergesOnly = onlyMerges(options.mergesOnly);
   const limit = pageInteger(options.limit, 100, 1, 500);
   const skip = pageInteger(options.skip, 0, 0);
   const result = {
@@ -899,8 +940,8 @@ export async function searchRepository(repo, options = {}) {
   };
   if (tokens.length === 0) return result;
   const headPresent = await hasHead(repo);
-  const refs = await readAllRefs(repo, scope === 'current' ? { mergedInto: 'HEAD' } : {});
   if (scope === 'current' && !headPresent) return result;
+  const refs = await readAllRefs(repo, scope === 'current' ? { mergedInto: 'HEAD' } : {});
   if (scope === 'all' && !headPresent && Object.keys(refs).length === 0) return result;
   let revArgs;
   if (scope === 'current') revArgs = ['HEAD'];
@@ -908,10 +949,12 @@ export async function searchRepository(repo, options = {}) {
     revArgs = ['--exclude=refs/gitrail/*', '--all'];
     if (headPresent) revArgs.push('HEAD');
   }
-  const logRes = await runGit(repo, ['log', '--date-order', '--encoding=UTF-8', '--format=' + SEARCH_LOG_FORMAT, '--name-only', '-z', ...revArgs], { maxBuffer: 256 * 1024 * 1024, timeout: 60000 });
+  const logRes = await runGit(repo, ['log', '--no-show-signature', '--date-order', '--encoding=UTF-8', '--format=' + SEARCH_LOG_FORMAT, '--name-only', '-z', ...revArgs], { maxBuffer: 256 * 1024 * 1024, timeout: 60000 });
   if (!logRes.ok) throw gitErrorFromResult(logRes);
-  const rows = parseSearchHistory(logRes.stdout);
-  const reachable = new Set(rows.map((row) => row.hash));
+  const allRows = parseSearchHistory(logRes.stdout);
+  // Branches and tags remain navigable independently of the commit filter.
+  const reachable = new Set(allRows.map((row) => row.hash));
+  const rows = mergesOnly ? allRows.filter((row) => row.parents.length > 1) : allRows;
   const refNames = new Map();
   for (const [hash, list] of Object.entries(refs)) refNames.set(hash, list.map((entry) => entry.name).join('\n'));
   const authorMap = new Map();
@@ -1165,14 +1208,16 @@ export async function getDiff(repo, file, staged = false) {
 export async function getCommitDetail(repo, rev) {
   const hash = await resolveCommit(repo, rev);
   const fmt = '%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%s%x1f%b';
-  const info = await gitOrThrow(repo, ['show', '-s', '--no-show-signature', '--format=' + fmt, hash]);
+  const [info, patchRes, numstat] = await Promise.all([
+    gitOrThrow(repo, ['show', '-s', '--no-show-signature', '--format=' + fmt, hash]),
+    gitOrThrow(repo, ['show', '--format=', '--patch', '--find-renames', '--first-parent', '--root', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=3', hash], { maxBuffer: 96 * 1024 * 1024 }),
+    runGit(repo, ['show', '--format=', '--numstat', '--find-renames', '--first-parent', '--root', hash]),
+  ]);
   const f = info.stdout.replace(/\n$/, '').split('\x1f');
   const parents = f[1] ? f[1].split(' ').filter(Boolean) : [];
-  const patchRes = await gitOrThrow(repo, ['show', '--format=', '--patch', '--find-renames', '--first-parent', '--root', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=3', hash], { maxBuffer: 96 * 1024 * 1024 });
   let patch = patchRes.stdout;
   const truncated = patch.length > 500000;
   if (truncated) patch = patch.slice(0, 500000);
-  const numstat = await runGit(repo, ['show', '--format=', '--numstat', '--find-renames', '--first-parent', '--root', hash]);
   const files = [];
   if (numstat.ok) {
     for (const line of numstat.stdout.split(/\r?\n/)) {
@@ -2095,6 +2140,19 @@ export async function commitChanges(repo, options = {}) {
   if (sign === true && !signingConfig.available) {
     throw new GitrailError('尚未配置可用的提交签名密钥，无法创建签名提交。请先配置 user.signingkey 与 gpg.format（Gitrail 不会修改你的 Git 配置），或取消签名后普通提交。', { status: 400, code: 'SIGNING_NOT_CONFIGURED' });
   }
+  // Validate the visible destination again inside the repository mutation lock.
+  // null is an explicit unborn HEAD or detached branch. Absent fields are for older clients.
+  if (options.expectedHead !== undefined || options.expectedBranch !== undefined) {
+    const [oid, branch] = await Promise.all([
+      runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']), currentBranchName(repo),
+    ]);
+    if (!oid.ok && oid.code !== 1) throw gitErrorFromResult(oid);
+    const head = oid.ok ? oid.stdout.trim() : null;
+    if ((options.expectedHead !== undefined && options.expectedHead !== head)
+        || (options.expectedBranch !== undefined && options.expectedBranch !== branch)) {
+      throw new GitrailError('分支或 HEAD 已变化，未执行提交。请核对新的目标后重试。', { status: 409, code: 'COMMIT_TARGET_CHANGED' });
+    }
+  }
   const args = [...guardArgs, 'commit'];
   if (amend) args.push('--amend');
   if (sign === true) args.push('-S');
@@ -2121,15 +2179,21 @@ function randomBackupName() {
   return 'refs/gitrail/backups/' + stamp + '-' + suffix;
 }
 
-export async function rollbackTo(repo, targetRev, mode = 'mixed') {
+export async function rollbackTo(repo, targetRev, mode = 'mixed', expected = {}) {
   if (!['soft', 'mixed', 'hard'].includes(mode)) throw new GitrailError('无效的回退模式。', { code: 'INVALID_MODE' });
   await assertNoOperation(repo);
   const target = await resolveCommit(repo, targetRev);
-  const oldHeadRes = await gitOrThrow(repo, ['rev-parse', '--verify', 'HEAD']);
+  const [oldHeadRes, previousBranch] = await Promise.all([
+    gitOrThrow(repo, ['rev-parse', '--verify', 'HEAD']), currentBranchName(repo),
+  ]);
   const oldHead = oldHeadRes.stdout.trim();
+  // Check the destination shown in the confirmation before creating a
+  // backup, stashing changes or moving a ref, even if SSE has not caught up.
+  if ((expected.expectedHead !== undefined && expected.expectedHead !== oldHead)
+      || (expected.expectedBranch !== undefined && expected.expectedBranch !== previousBranch)) {
+    throw new GitrailError('分支或 HEAD 已变化，未执行回退。请刷新后重新确认。', { status: 409, code: 'ROLLBACK_TARGET_CHANGED' });
+  }
   if (oldHead === target) throw new GitrailError('目标版本已经是当前版本，无需回退。', { code: 'ALREADY_AT_TARGET' });
-  const branchRes = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  const previousBranch = branchRes.ok ? branchRes.stdout.trim() : null;
   const indexTreeRes = await runGit(repo, ['write-tree'], { allowFail: true });
   const oldIndexTree = indexTreeRes.ok ? indexTreeRes.stdout.trim() : null;
   const backupRef = randomBackupName();
@@ -2193,8 +2257,7 @@ export async function undoRollback(repo, payload = {}) {
   if (String(payload.expectedHead) !== current) throw new GitrailError('回退后又有了新的历史变动，不能再自动撤销。', { status: 409, code: 'HEAD_CHANGED' });
   const undoMode = payload.mode === 'hard' ? 'hard' : 'mixed';
   if (payload.previousBranch !== undefined) {
-    const branchRes = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-    const currentBranch = branchRes.ok ? branchRes.stdout.trim() : null;
+    const currentBranch = await currentBranchName(repo);
     const expectedBranch = payload.previousBranch === null || payload.previousBranch === '' ? null : String(payload.previousBranch);
     if (expectedBranch !== currentBranch) {
       throw new GitrailError('当前所在分支已经改变，不能自动撤销到原来的分支。请切回原分支后再试，或手动使用备份恢复。', { status: 409, code: 'BRANCH_CHANGED' });

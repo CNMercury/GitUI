@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gitApi } from './api';
+import { useRepoUpdates } from './lib/useRepoUpdates';
+import { SettingsDialog } from './pages/SettingsPage';
 import { AppContext, type ConfirmOptions, type ModalSpec } from './context/AppContext';
 import type { Bootstrap, PageId, RepoInfo, RollbackReceipt, TaskSnapshot, ToastItem, ToastTone } from './types';
 import { pollTask, taskFailureMessage } from './lib/tasks';
@@ -29,14 +31,11 @@ import { RecoveryPage } from './pages/RecoveryPage';
 import { WorktreesPage } from './pages/WorktreesPage';
 import { LfsPage } from './pages/LfsPage';
 
-
 const LAST_REPO_KEY = 'gitrail.lastRepo';
 const THEME_KEY = 'gitrail.theme';
 const ROLLBACK_RECEIPT_KEY = 'gitrail.rollbackReceipt';
 const PAGE_IDS: PageId[] = ['timeline', 'overview', 'changes', 'branches', 'tags', 'stashes', 'recovery', 'worktrees', 'submodules', 'remotes', 'github', 'reflog', 'lfs'];
-const PAGE_TITLES: Record<PageId, string> = { timeline: '时间线', overview: '工作台', changes: '变更', branches: '分支', tags: '标签', stashes: '储藏', recovery: '恢复中心', worktrees: '工作树', submodules: '子模块', remotes: '远程', github: 'GitHub 协作', reflog: '引用日志', lfs: 'Git LFS' };
-
-
+const PAGE_TITLES: Record<PageId, string> = { timeline: '时间线', overview: '总览', changes: '变更', branches: '分支', tags: '标签', stashes: '储藏', recovery: '恢复中心', worktrees: '工作树', submodules: '子模块', remotes: '远程', github: 'GitHub 协作', reflog: '引用日志', lfs: 'Git LFS' };
 
 function pageFromHash(): PageId | null {
   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
@@ -64,6 +63,8 @@ export default function App() {
   const [route, setRoute] = useState<PageId>(() => pageFromHash() || 'timeline');
   const [version, setVersion] = useState(0);
   const [themeState, setThemeState] = useState<'light' | 'dark'>(getInitialTheme);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modal, setModal] = useState<ModalSpec | null>(null);
@@ -75,6 +76,7 @@ export default function App() {
   const syncBusyRef = useRef(false);
   const repoPathRef = useRef<string | null>(null);
   const refreshSeqRef = useRef(0);
+  const switchSeqRef = useRef(0);
   const [rollbackReceipt, setRollbackReceipt] = useState<RollbackReceipt | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastSeq = useRef(0);
@@ -84,6 +86,15 @@ export default function App() {
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), tone === 'error' ? 6500 : 4500);
   }, []);
   repoPathRef.current = repo?.path ?? null;
+  const onRead = useCallback((next: RepoInfo) => { setRepo(next); setVersion((value) => value + 1); }, []);
+  const updates = useRepoUpdates(repo, repoPathRef, refreshSeqRef, onRead, toast);
+  const { refresh } = updates;
+  const retryConnection = useCallback(async () => {
+    const boot = await gitApi.bootstrap();
+    setBootstrapInfo(boot);
+    setServiceOnline(true);
+    setLandingNotice(null);
+  }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = themeState;
     document.documentElement.style.colorScheme = themeState;
@@ -108,35 +119,87 @@ export default function App() {
         if (boot.stateNotice) toast(boot.stateNotice, 'error');
         let preferred: string | null = null;
         if (window.location.hash !== '#/welcome') {
-          try { preferred = window.localStorage.getItem(LAST_REPO_KEY); } catch {}
+          preferred = window.history.state?.gitrailRepo || null;
+          if (!preferred) { try { preferred = window.localStorage.getItem(LAST_REPO_KEY); } catch {} }
           if (!preferred) preferred = boot.defaultRepo || boot.recents[0]?.path || null;
         }
+        if (!preferred && window.location.hash !== '#/welcome') window.history.replaceState(null, '', '#/welcome');
         if (preferred) {
+          const request = switchSeqRef.current;
           try {
             const result = await gitApi.openRepo(preferred);
-            if (!alive) return;
+            if (!alive || request !== switchSeqRef.current) return;
             setRollbackReceipt(readRollbackReceipt(result.repo.path));
             setRepo(result.repo);
+            if (pageFromHash() === 'timeline' && window.history.state?.commit) setFocusCommit(window.history.state.commit);
             try { window.localStorage.setItem(LAST_REPO_KEY, result.repo.path); } catch {}
-            if (window.location.hash === '#/welcome' || !window.location.hash) window.history.replaceState(null, '', '#/timeline');
+            if (!pageFromHash()) window.history.replaceState(null, '', '#/timeline');
             setVersion((value) => value + 1);
           } catch (caught) {
-            if (!alive) return;
+            if (!alive || request !== switchSeqRef.current) return;
             try { window.localStorage.removeItem(LAST_REPO_KEY); } catch {}
             setLandingNotice('无法重新打开上次的仓库：' + (caught instanceof Error ? caught.message : '路径可能已移动。'));
+            if (window.location.hash !== '#/welcome') window.history.replaceState(null, '', '#/welcome');
           }
         }
-      } catch (caught) {
+      } catch {
         if (!alive) return;
+        window.history.replaceState(null, '', '#/welcome');
         setServiceOnline(false);
-        setBootstrapInfo({ version: '1.4.0', recents: [], defaultRepo: null, demoPresent: false });
-        setLandingNotice('无法连接本地 Gitrail 服务：' + (caught instanceof Error ? caught.message : '请确认服务已启动。'));
+        setBootstrapInfo({ version: '版本暂不可用', recents: [], defaultRepo: null, demoPresent: false });
+        setLandingNotice('无法连接本地 Gitrail 服务。请确认 Gitrail 已启动后重试。');
       } finally { if (alive) setBooting(false); }
     })();
     return () => { alive = false; };
   }, []);
   useEffect(() => {
-    function syncRoute() { const page = pageFromHash(); if (page) setRoute(page); }
+    // Keep the return path on the corresponding browser entry, never infer a
+    // repository from the recents list when navigating back from Welcome.
+    if (!repo || pageFromHash() !== route) return;
+    const state = window.history.state;
+    if (state?.gitrailRepo !== repo.path) window.history.replaceState({ gitrailRepo: repo.path }, '');
+  }, [repo?.path, route]);
+  useEffect(() => {
+    async function syncRoute() {
+      const page = pageFromHash();
+      const request = ++switchSeqRef.current;
+      if (window.location.hash === '#/welcome') {
+        refreshSeqRef.current += 1;
+        repoPathRef.current = null;
+        setRepo(null); setModal(null); setPaletteOpen(false); setSidebarOpen(false); setSettingsOpen(false);
+        setRollbackReceipt(null); setFocusCommit(null);
+        return;
+      }
+      if (!page) return;
+      const entry = window.history.state;
+      const path = entry?.gitrailRepo;
+      if (path && path !== repoPathRef.current) {
+        try {
+          const { repo: restored } = await gitApi.openRepo(path);
+          if (request !== switchSeqRef.current) return;
+          refreshSeqRef.current += 1;
+          repoPathRef.current = restored.path;
+          setRollbackReceipt(readRollbackReceipt(restored.path));
+          setModal(null); setPaletteOpen(false); setSidebarOpen(false); setSettingsOpen(false);
+          setRepo(restored); setLandingNotice(null); setServiceOnline(true);
+          setVersion((value) => value + 1);
+          try { window.localStorage.setItem(LAST_REPO_KEY, restored.path); } catch {}
+        } catch (caught) {
+          if (request !== switchSeqRef.current) return;
+          refreshSeqRef.current += 1;
+          repoPathRef.current = null;
+          setRepo(null); setModal(null); setPaletteOpen(false); setSidebarOpen(false); setSettingsOpen(false);
+          setLandingNotice('无法返回原仓库：' + (caught instanceof Error ? caught.message : '路径可能已移动。'));
+          window.history.replaceState(null, '', '#/welcome');
+          return;
+        }
+      } else if (!repoPathRef.current) {
+        window.history.replaceState(null, '', '#/welcome');
+        return;
+      }
+      if (page === 'timeline' && entry?.commit) setFocusCommit(entry.commit);
+      setRoute(page);
+    }
     window.addEventListener('hashchange', syncRoute);
     return () => window.removeEventListener('hashchange', syncRoute);
   }, []);
@@ -168,6 +231,8 @@ export default function App() {
   const openPalette = useCallback(() => setPaletteOpen(true), []);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
   const handleOpened = useCallback((opened: RepoInfo) => {
+    switchSeqRef.current += 1;
+    setServiceOnline(true);
     refreshSeqRef.current += 1;
     repoPathRef.current = opened.path;
     setRepo(opened);
@@ -180,33 +245,24 @@ export default function App() {
     void gitApi.bootstrap().then((info) => setBootstrapInfo((previous) => previous ? { ...previous, recents: info.recents, demoPresent: info.demoPresent } : info)).catch(() => {});
   }, []);
   const openLanding = useCallback(() => {
+    switchSeqRef.current += 1;
+    if (repoPathRef.current) {
+      const commit = document.querySelector<HTMLElement>('.commit-row.is-selected')?.dataset.commit;
+      window.history.replaceState({ gitrailRepo: repoPathRef.current, commit }, '');
+    }
     try { window.localStorage.removeItem(LAST_REPO_KEY); } catch {}
     refreshSeqRef.current += 1;
     repoPathRef.current = null;
-    setRepo(null); setModal(null); setPaletteOpen(false); setSidebarOpen(false); setRollbackReceipt(null); setLandingNotice(null);
+    setRepo(null); setModal(null); setPaletteOpen(false); setSidebarOpen(false); setSettingsOpen(false); setRollbackReceipt(null); setLandingNotice(null);
     if (window.location.hash !== '#/welcome') window.location.hash = '#/welcome';
     void gitApi.bootstrap().then((info) => setBootstrapInfo(info)).catch(() => {});
   }, []);
-  const refresh = useCallback(async (): Promise<RepoInfo | null> => {
-    const currentPath = repo?.path;
-    if (!currentPath) return null;
-    const seq = ++refreshSeqRef.current;
-    try {
-      const result = await gitApi.repo(currentPath);
-      // A repository switch or newer refresh happened while this was in flight.
-      if (repoPathRef.current !== currentPath || seq !== refreshSeqRef.current) return null;
-      setRepo(result.repo);
-      setVersion((value) => value + 1);
-      return result.repo;
-    } catch (caught) {
-      if (repoPathRef.current !== currentPath || seq !== refreshSeqRef.current) return null;
-      toast('刷新仓库状态失败：' + (caught instanceof Error ? caught.message : '未知错误'), 'error');
-      return null;
-    }
-  }, [repo?.path, toast]);
   const switchRepo = useCallback(async (path: string) => {
+    const request = ++switchSeqRef.current;
     try {
       const result = await gitApi.openRepo(path);
+      if (request !== switchSeqRef.current) return;
+      setModal(null); setSettingsOpen(false); setPaletteOpen(false); setSidebarOpen(false);
       refreshSeqRef.current += 1;
       repoPathRef.current = result.repo.path;
       setRepo(result.repo);
@@ -215,7 +271,7 @@ export default function App() {
       setFocusCommit(null); setVersion((value) => value + 1);
       toast('已切换到仓库 ' + result.repo.name, 'success');
       void gitApi.bootstrap().then((info) => setBootstrapInfo((previous) => previous ? { ...previous, recents: info.recents, demoPresent: info.demoPresent } : info)).catch(() => {});
-    } catch (caught) { toast(caught instanceof Error ? caught.message : '切换仓库失败', 'error'); }
+    } catch (caught) { if (request === switchSeqRef.current) toast(caught instanceof Error ? caught.message : '切换仓库失败', 'error'); }
   }, [toast]);
   const runSync = useCallback(async (action: 'fetch' | 'pull' | 'push' | 'force-push', remoteName?: string, options?: { expectedOid?: string; confirm?: boolean }) => {
     const currentPath = repo?.path;
@@ -253,53 +309,16 @@ export default function App() {
       }
     } catch (caught) { toast(caught instanceof Error ? caught.message : '取消任务失败', 'error'); }
   }, [syncTask, toast]);
-  // Auto-refresh: in browsers, EventSource receives debounced repository-change
-  // events from the server watcher. The timer here coalesces bursts (for
-  // example an editor atomic save or a git checkout writing many files) into
-  // a single refresh call. The guard keeps happy-dom / older browsers working.
-  useEffect(() => {
-    if (!repo?.path) return;
-    const Ctor = (globalThis as { EventSource?: typeof EventSource }).EventSource
-      ?? (window as unknown as { EventSource?: typeof EventSource }).EventSource;
-    if (typeof Ctor !== 'function') return;
-    let timer: number | null = null;
-    let seenReady = false;
-    let disposed = false;
-    let source: EventSource | null = null;
-    const scheduleRefresh = () => {
-      if (disposed) return;
-      if (timer !== null) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
-        if (!disposed) void refresh();
-      }, 300);
-    };
-    const onReady = () => {
-      // Reconnecting after an error may have missed changes: refresh once then.
-      if (seenReady) scheduleRefresh();
-      else seenReady = true;
-    };
-    try {
-      source = new Ctor('/api/events?path=' + encodeURIComponent(repo.path));
-      source.addEventListener('repo-changed', scheduleRefresh);
-      source.addEventListener('ready', onReady);
-    } catch { source = null; }
-    return () => {
-      disposed = true;
-      if (timer !== null) window.clearTimeout(timer);
-      if (source) { try { source.close(); } catch {} }
-    };
-  }, [repo?.path, refresh]);
   const handleToastDismiss = useCallback((id: number) => setToasts((current) => current.filter((item) => item.id !== id)), []);
   if (booting) {
     return <div className="splash" role="status" aria-label="正在启动 Gitrail"><div className="splash__mark"><LogoMark size={48} /></div><span className="splash__word"><Wordmark /></span><p>正在展开版本航线…</p><span className="splash__bar"><i /></span></div>;
   }
   if (!repo) {
-    const boot = bootstrapInfo ?? { version: '1.4.0', recents: [], defaultRepo: null, demoPresent: false };
-    return <><LandingPage bootstrap={boot} theme={themeState} setTheme={changeTheme} onOpened={handleOpened} initialNotice={landingNotice || boot.stateNotice || null} serviceOnline={serviceOnline} /><ToastStack toasts={toasts} onDismiss={handleToastDismiss} /></>;
+    const boot = bootstrapInfo ?? { version: '版本暂不可用', recents: [], defaultRepo: null, demoPresent: false };
+    return <><LandingPage bootstrap={boot} theme={themeState} setTheme={changeTheme} onOpened={handleOpened} initialNotice={landingNotice || boot.stateNotice || null} serviceOnline={serviceOnline} onRetry={retryConnection} /><ToastStack toasts={toasts} onDismiss={handleToastDismiss} /></>;
   }
   const value = {
-    repo, version, refresh, navigate, viewCommit, focusCommit, clearFocusCommit, toast, openModal, closeModal, confirm,
+    repo, version, ...updates, openSettings, navigate, viewCommit, focusCommit, clearFocusCommit, toast, openModal, closeModal, confirm,
     theme: themeState, setTheme: changeTheme, sidebarOpen, setSidebarOpen, openPalette, runSync, syncing, syncTask, cancelSync,
     recents: bootstrapInfo?.recents ?? [], switchRepo, openLanding, rollbackReceipt, setRollbackReceipt,
   };
@@ -319,13 +338,22 @@ export default function App() {
   else page = <TimelinePage />;
   return (
     <AppContext.Provider value={value}>
-      <a className="skip-link" href="#main-content">跳到主要内容</a>
+      <a className="skip-link" href="#main-content" onClick={(event) => {
+        event.preventDefault();
+        document.getElementById('main-content')?.focus();
+      }}>跳到主要内容</a>
       <div className="app-shell">
         <Sidebar route={route} />
         {sidebarOpen ? <button type="button" className="sidebar-scrim" tabIndex={-1} aria-label="关闭导航" onClick={() => setSidebarOpen(false)} /> : null}
         <main id="main-content" className="app-main" tabIndex={-1} inert={sidebarOpen ? true : undefined}>
           <Topbar />
           <div className="app-content">
+            {updates.watchPaused || updates.stale ? (
+              <div className="inline-warning watch-notice" role="status">
+                <span>{updates.stale ? '未能核实最新仓库状态，请刷新后再操作。' : '自动刷新暂停，可手动刷新。'}</span>
+                <button type="button" className="text-link" onClick={() => void refresh()} disabled={updates.refreshingRepo}>手动刷新</button>
+              </div>
+            ) : null}
             <TaskBanner />
             <ReadOnlyBanner />
             <OperationBanner />
@@ -335,6 +363,7 @@ export default function App() {
         </main>
         <CommandPalette open={paletteOpen} onClose={closePalette} />
         <ModalRoot modal={modal} onClose={closeModal} />
+        <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
         <ToastStack toasts={toasts} onDismiss={handleToastDismiss} />
       </div>
     </AppContext.Provider>

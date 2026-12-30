@@ -106,7 +106,7 @@ try {
   equal(info.counts.staged, 1); equal(info.counts.unstaged, 1); equal(info.counts.untracked, 1);
   console.log('rollback + undo passed');
 
-  byText('.page-header__actions button', '新建分支').click();
+  byText('.page-header__actions button', '从 HEAD 建分支').click();
   await waitFor(() => Boolean(document.querySelector('dialog[open] #new-branch-name')), 3000, 'new branch dialog');
   setInputValue(document.querySelector('#new-branch-name'), 'feature/ui-flow-test');
   const checkoutBox = document.querySelector('dialog[open] .checkbox-row input[type=checkbox]');
@@ -136,6 +136,20 @@ try {
   setInputValue(document.querySelector('#commit-title'), 'test: validate commit from UI');
   setInputValue(document.querySelector('#commit-description'), 'Created by the Gitrail UI integration test.');
   await waitFor(() => !document.querySelector('.commit-submit').disabled, 3000, 'commit submit enabled');
+  document.querySelector('.commit-amend input').click();
+  await waitFor(() => document.querySelector('.amend-original'), 12000, 'amend original loaded');
+  ok(!document.querySelector('#commit-title, #commit-description'), 'no free-form fields when reusing the original message');
+  ok(document.querySelector('.amend-original').textContent.includes(info.head.subject), 'original subject shown before amend');
+  ok(document.querySelector('.commit-submit').textContent.includes(info.head.short), 'amend shows the commit that will change');
+  document.querySelector('.amend-source input').click();
+  await waitFor(() => document.querySelector('#commit-title')?.value === info.head.subject, 3000, 'amend copy prefilled');
+  setInputValue(document.querySelector('#commit-title'), '   ');
+  setInputValue(document.querySelector('#commit-description'), 'a body alone must not replace the subject');
+  await waitFor(() => document.querySelector('.commit-submit').disabled, 3000, 'amend requires a nonempty title when editing');
+  document.querySelector('.commit-amend input').click();
+  await waitFor(() => document.querySelector('#commit-title')?.value === 'test: validate commit from UI', 3000, 'return to original draft');
+  equal(document.querySelector('#commit-description').value, 'Created by the Gitrail UI integration test.', 'amend edits cannot overwrite ordinary draft');
+  await waitFor(() => !document.querySelector('.commit-submit').disabled, 3000, 'plain submit enabled');
   document.querySelector('.commit-submit').click();
   await waitFor(async () => (await repoInfo()).head?.subject === 'test: validate commit from UI', 45000, 'commit created via UI');
   await waitFor(() => Boolean(document.querySelector('.timeline-page')), 10000, 'navigated to timeline after commit');
@@ -143,6 +157,10 @@ try {
   info = await repoInfo();
   equal(info.counts.staged, 0); equal(info.counts.unstaged, 1); equal(info.counts.untracked, 1);
   console.log('commit passed', info.head.short);
+  clickNav('变更');
+  await waitFor(() => Boolean(document.querySelector('#commit-title')), 10000, 'changes after successful commit');
+  equal(document.querySelector('#commit-title').value, '', 'successful commit clears submitted draft');
+  equal(document.querySelector('#commit-description').value, '', 'successful commit clears submitted body');
 
   equal(errors.length, 0, 'no captured page errors: ' + errors.join(' | '));
   console.log('MUTATION_FLOW_OK checks=' + checks);

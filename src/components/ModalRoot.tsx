@@ -85,17 +85,22 @@ function RollbackModal({ target, onClose }: { target: CommitTarget; onClose: () 
   const [error, setError] = useState<Error | null>(null);
   const atHead = repo.head?.hash === target.hash;
   const rollbackCap = capabilityOf(repo, 'rollback');
-  const blocked = !rollbackCap.enabled || atHead;
+  const [openedAt] = useState(() => ({ path: repo.path, head: repo.head?.hash, branch: repo.branch }));
+  const changed = openedAt.path !== repo.path || openedAt.head !== repo.head?.hash || openedAt.branch !== repo.branch;
+  const blocked = app.stale || changed || !rollbackCap.enabled || atHead;
   const modes: Array<{ value: 'soft' | 'mixed' | 'hard'; title: string; description: string; tag?: string }> = [
     { value: 'mixed', title: '保留更改到工作区', description: '移动当前分支指针，把目标之后的变化留作未暂存文件，推荐先检查再重新提交。', tag: '推荐' },
     { value: 'soft', title: '仅移动分支指针', description: '目标版本之后的更改会完整保留在暂存区，适合想重新整理提交的情况。' },
     { value: 'hard', title: '彻底回退到该版本', description: '工作区与暂存区都会回到目标版本；当前未提交的更改会先自动存入储藏，避免丢失。' },
   ];
   async function handleRollback() {
+    if (busy || blocked) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await gitApi.rollback(repo.path, target.hash, mode);
+      const result = await gitApi.rollback(repo.path, target.hash, mode, {
+        expectedHead: openedAt.head ?? null, expectedBranch: openedAt.branch,
+      });
       const { ok: _ok, ...receipt } = result;
       setRollbackReceipt(receipt);
       if (receipt.metadataPersisted === false) toast(receipt.metadataWarning || '回退已成功，但恢复元数据未能保存；请保留提示条并用“撤销回退”处理。', 'error');
@@ -156,7 +161,7 @@ function RollbackModal({ target, onClose }: { target: CommitTarget; onClose: () 
         {blocked ? (
           <div className="inline-warning">
             <AlertTriangle size={16} aria-hidden="true" />
-            <span>{atHead ? '这里已经是当前版本，无需回退。' : rollbackCap.reason || '当前状态下不能回退。'}</span>
+            <span>{changed || app.stale ? '仓库状态已变化或无法核实。请关闭后刷新并重新选择回退目标。' : atHead ? '这里已经是当前版本，无需回退。' : rollbackCap.reason || '当前状态下不能回退。'}</span>
           </div>
         ) : (
           <div className="modal-info"><ShieldCheck size={16} aria-hidden="true" /><span>当前 HEAD 会先保存为内部安全引用。回退成功后，页面顶部会出现一键“撤销回退”。</span></div>

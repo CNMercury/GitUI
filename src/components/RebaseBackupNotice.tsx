@@ -7,7 +7,7 @@ import { relativeTime } from '../lib/format';
 
 /** Persistent entry shown on the timeline while a rebase backup ref exists. */
 export function RebaseBackupNotice() {
-  const { repo, version, navigate, refresh, confirm, toast } = useApp();
+  const { repo, historyVersion: version, navigate, refresh, confirm, toast } = useApp();
   const [backups, setBackups] = useState<RebaseBackup[]>([]);
   const [busyRef, setBusyRef] = useState<string | null>(null);
 

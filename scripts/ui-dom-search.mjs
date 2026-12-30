@@ -276,8 +276,10 @@ try {
   setInputValue(timelineInput(), 'no-such-w4-xyzzy');
   await waitFor(() => Boolean(document.querySelector('.timeline-search-empty')), 15000, 'timeline empty state');
   ok(document.querySelector('.timeline-search-empty').textContent.includes('没有找到匹配项'), 'timeline has a distinct empty state');
+  ok(!document.querySelector('.detail-actions__main'), 'empty search cannot roll back to a previous result');
   byText('.timeline-search-empty button', '清除搜索').click();
-  await waitFor(() => document.querySelectorAll('.commit-row').length > 100, 10000, 'clearing search restores timeline');
+  await waitFor(() => document.querySelector('.commit-row.is-selected')?.getAttribute('data-commit') === refHash, 10000, 'clearing search restores the pre-search anchor');
+  ok(document.querySelectorAll('.commit-row').length <= 100, 'locating a distant branch does not load intervening history');
 
   failSearch = true;
   setInputValue(timelineInput(), 'w4branch');

@@ -28,7 +28,8 @@ function setInputValue(element, value) {
 
 const previousEnv = {};
 for (const key of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_COUNT']) previousEnv[key] = process.env[key];
-for (const key of Object.keys(process.env)) { if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key)) delete process.env[key]; }
+// Ignore all inherited command-line Git settings in this isolated test process.
+process.env.GIT_CONFIG_COUNT = '0';
 const globalConfig = path.join(sandbox, 'global.gitconfig');
 process.env.GIT_CONFIG_GLOBAL = globalConfig;
 process.env.GIT_CONFIG_NOSYSTEM = '1';

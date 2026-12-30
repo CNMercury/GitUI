@@ -206,8 +206,21 @@ console.log('2 · repo watcher debounce and filtering');
     eq(recoveredNotices, 1, 'recovered watcher notifies subscribers');
     ok(events.length >= 1, 'recovered watcher emits one catch-up repo-changed');
     const before = events.length;
+    const initial = watcher.checkpoint(dir);
     created[1].fake.listener('change', 'note.txt');
+    const inQueue = watcher.checkpoint(dir);
+    eq(inQueue.sequence, initial.sequence + 1, 'the raw event is counted before the debounce timer fires');
     await waitUntil(() => events.length > before, 2500, 'events flow after recovery');
+    eq(events.at(-1).watchId, inQueue.watchId, 'read and change identify the same watcher');
+    eq(events.at(-1).sequence, inQueue.sequence, 'the event carries the latest covered sequence');
+    eq(events.at(-1).incomplete, false, 'ordinary change identifies its file');
+    created[1].fake.listener('change', undefined);
+    await waitUntil(() => events.length > before + 1, 2500, 'missing filename');
+    eq(events.at(-1).incomplete, true, 'unknown paths require full refresh');
+    for (let i = 0; i < 21; i++) created[1].fake.listener('change', 'file-' + i);
+    await waitUntil(() => events.length > before + 2, 2500, 'truncated batch');
+    eq(events.at(-1).paths.length, 20, 'batch path count stays bounded');
+    eq(events.at(-1).incomplete, true, 'truncated paths require full refresh');
   } finally { unsubscribe(); eq(watcher.status(dir).watching, false, 'unsubscribe closes recovered watcher'); }
 }
 
@@ -538,6 +551,34 @@ try {
   controller.abort(); try { await reader.cancel(); } catch {} await pump;
   await sleep(500);
   eq(sseEvents.filter((event) => event.includes('event: repo-changed')).length, 1, 'a single external write is reported once (no refresh loop)');
+
+  // Linked worktrees keep refs in the common Git directory. Their watcher
+  // must see both the private HEAD and shared ref changes.
+  const linkedRoot = path.join(SANDBOX, 'linked-watch-root');
+  const linkedWorktree = path.join(SANDBOX, 'linked-watch-worktree');
+  fs.cpSync(DEMO, linkedRoot, { recursive: true });
+  await execFileAsync('git', ['-C', linkedRoot, 'worktree', 'add', '--detach', linkedWorktree, 'HEAD']);
+  const linkedGitDir = await getGitDir(linkedWorktree);
+  const linkedCommonDir = await getGitCommonDir(linkedWorktree);
+  const linkedPrefix = path.relative(linkedCommonDir, linkedGitDir).split(path.sep).join('/') + '/';
+  const linkedWatcher = createRepoWatcher({ debounceMs: 120 });
+  const linkedEvents = [];
+  const stopLinkedWatch = linkedWatcher.subscribe(linkedWorktree, (payload) => linkedEvents.push(payload), null, {
+    dir: linkedCommonDir, prefix: linkedPrefix,
+  });
+  try {
+    await execFileAsync('git', ['-C', linkedWorktree, 'switch', '-c', 'qa/linked-watch']);
+    await waitUntil(() => linkedEvents.length > 0, 5000, 'linked worktree branch event');
+    ok(linkedEvents.some((event) => event.incomplete), 'linked worktree branch switch forces a complete refresh');
+    const beforeLinkedFile = linkedEvents.length;
+    fs.writeFileSync(path.join(linkedWorktree, 'linked-watch.txt'), 'external worktree file\n');
+    await waitUntil(() => linkedEvents.length > beforeLinkedFile, 5000, 'linked worktree file event');
+    ok(linkedEvents.at(-1).paths.includes('linked-watch.txt'), 'linked worktree file event keeps its worktree path');
+  } finally {
+    stopLinkedWatch();
+    linkedWatcher.closeAll();
+    await execFileAsync('git', ['-C', linkedRoot, 'worktree', 'remove', '--force', linkedWorktree]).catch(() => {});
+  }
 } finally {
   try { hangServer?.closeAllConnections?.(); hangServer?.close(); } catch {}
   try { serverProcess?.kill(); } catch {}

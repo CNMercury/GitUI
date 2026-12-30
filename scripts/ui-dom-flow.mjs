@@ -62,7 +62,7 @@ try {
   await import(pathToFileURL(path.join(ROOT, 'dist', 'assets', jsName)).href + '?t=' + Date.now());
   await waitFor(() => document.querySelectorAll('.commit-row').length === 22, 60000, 'all timeline rows');
   await waitFor(() => Boolean(document.querySelector('.detail-title h2')), 30000, 'head detail');
-  equal(document.querySelector('.page-header h1').textContent, '版本时间线');
+  equal(document.querySelector('.page-header h1').textContent, '时间线');
   equal(document.querySelector('.detail-title h2').textContent, '发布 v0.3.0：打磨写作与键盘体验');
   ok(document.querySelector('.commit-row.is-selected'), 'HEAD row is selected');
   ok(document.querySelector('.detail-actions__main'), 'rollback CTA visible in detail');
@@ -122,16 +122,27 @@ try {
   await waitFor(() => document.querySelectorAll('.file-row-wrap').length === 3, 30000, 'status files');
   ok(document.querySelector('.commit-staged-summary').textContent.includes('1 个文件已暂存'), 'staged summary');
   await waitFor(() => Boolean(document.querySelector('.diff-file')), 30000, 'diff rendered');
-  equal(document.querySelector('.diff-panel__path strong').textContent, 'roadmap.md');
+  equal(document.querySelector('.diff-panel__path strong').textContent, 'docs/roadmap.md');
   equal(document.querySelector('.diff-group-badge').textContent, '未跟踪');
   const stagedSection = Array.from(document.querySelectorAll('.file-section')).find((section) => section.querySelector('.file-section__title')?.textContent.includes('已暂存'));
   ok(stagedSection, 'staged section found'); stagedSection.querySelector('.file-row').click();
   await waitFor(() => document.querySelector('.diff-group-badge')?.textContent === '已暂存', 5000, 'staged selection');
-  await waitFor(() => document.querySelector('.diff-file__path')?.textContent.includes('README.md'), 20000, 'staged diff');
+  await waitFor(() => document.querySelector('.diff-panel__body .diff-file')?.getAttribute('aria-label')?.includes('README.md'), 20000, 'staged diff');
   ok(document.querySelector('.commit-submit').disabled, 'commit disabled without message');
   setInputValue(document.querySelector('#commit-title'), 'test draft title');
   await waitFor(() => !document.querySelector('.commit-submit').disabled, 3000, 'commit enabled with title');
+  setInputValue(document.querySelector('#commit-description'), 'keep line one\nline two');
+  clickNav('时间线');
+  await waitFor(() => Boolean(document.querySelector('.timeline-page')), 3000, 'leave form immediately');
+  clickNav('变更');
+  await waitFor(() => document.querySelector('#commit-title')?.value === 'test draft title', 5000, 'draft title restored');
+  equal(document.querySelector('#commit-description')?.value, 'keep line one\nline two', 'draft body restored on return');
+  byText('.commit-field-head button', '清空草稿').click();
+  await waitFor(() => document.querySelector('#commit-title').value === '', 1000, 'draft cleared');
+  byText('.commit-field-head button', '撤销清空').click();
+  await waitFor(() => document.querySelector('#commit-title').value === 'test draft title', 1000, 'undo restores draft');
   setInputValue(document.querySelector('#commit-title'), '');
+  setInputValue(document.querySelector('#commit-description'), '');
   console.log('changes stage/diff/commit panel loaded');
 
   clickNav('分支');

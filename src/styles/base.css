@@ -1,7 +1,7 @@
 :root {
-  --font-sans: 'Manrope Variable', 'Manrope', 'Segoe UI Variable Text', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', sans-serif;
-  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
-  --sidebar-width: 244px;
+  --font-sans: 'Manrope Variable', 'Manrope', 'Segoe UI Variable Text', 'Microsoft YaHei', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Code', Consolas, 'Microsoft YaHei', monospace;
+  --sidebar-width: 208px;
   --bg: #f1eee5;
   --bg-grain: rgba(35, 44, 36, 0.055);
   --surface: #fbfaf6;

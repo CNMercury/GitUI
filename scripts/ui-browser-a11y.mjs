@@ -264,7 +264,11 @@ async function screenshot(name) {
 
 async function waitTimeline(min = 4) {
   await cdpRef.waitFor('document.querySelectorAll(".timeline-page .commit-row").length >= ' + min, 30000, '时间线夹具就绪');
-  await cdpRef.waitFor('Boolean(document.querySelector(".timeline-page .detail-title h2"))', 30000, '提交详情就绪');
+  if (await cdpRef.eval("matchMedia('(max-width: 1180px)').matches")) {
+    check(await cdpRef.eval('!document.querySelector(".timeline-page .detail-panel")'), '窄屏未打开抽屉时不挂载提交详情');
+  } else {
+    await cdpRef.waitFor('Boolean(document.querySelector(".timeline-page .detail-title h2"))', 30000, '提交详情就绪');
+  }
   await sleep(250);
 }
 

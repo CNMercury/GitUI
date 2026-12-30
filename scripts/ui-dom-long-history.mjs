@@ -27,6 +27,8 @@ for (let index = 1; index <= 110; index += 1) {
   parent = execFileSync('git', ['-C', repoPath, '-c', 'user.name=Gitrail Review', '-c', 'user.email=review@example.invalid', 'commit-tree', tree, '-p', parent, '-m', '长历史回归提交 ' + index], { encoding: 'utf8' }).trim();
 }
 git(['reset', '--hard', parent]);
+const otherTip = git(['-c', 'user.name=Gitrail Review', '-c', 'user.email=review@example.invalid', 'commit-tree', tree, '-p', targetHash, '-m', '其他分支独有的提交']);
+git(['branch', 'qa/other-history', otherTip]);
 const totalCommits = Number(git(['rev-list', '--count', '--all']));
 ok(totalCommits > 100, 'fixture has more than one history page');
 
@@ -42,7 +44,12 @@ if (window.HTMLDialogElement) { window.HTMLDialogElement.prototype.showModal = f
 window.localStorage.setItem('gitrail.lastRepo', repoPath);
 window.localStorage.setItem('gitrail.theme', 'light');
 const realFetch = globalThis.fetch.bind(globalThis);
-const fetchWrapper = (input, init) => realFetch(typeof input === 'string' ? new URL(input, BASE).toString() : input.url, init);
+const historyRequests = [];
+const fetchWrapper = (input, init) => {
+  const url = new URL(typeof input === 'string' ? input : input.url, BASE);
+  if (url.pathname === '/api/history') historyRequests.push(url.searchParams);
+  return realFetch(url, init);
+};
 const globals = {
   window, document: window.document, navigator: window.navigator, location: window.location, history: window.history,
   localStorage: window.localStorage, sessionStorage: window.sessionStorage, HTMLElement: window.HTMLElement, Element: window.Element,
@@ -69,9 +76,38 @@ try {
   await waitFor(() => Boolean(document.querySelector('.timeline-page')), 15000, 'timeline after tag target clicked');
   await waitFor(() => document.querySelector('.detail-title h2')?.textContent === targetSubject, 60000, 'requested old commit loaded and shown');
   equal(document.querySelector('.commit-row.is-selected')?.getAttribute('data-commit'), targetHash, 'requested old commit is selected');
-  await waitFor(() => document.querySelectorAll('.commit-row').length === totalCommits, 15000, 'all auto-loaded commit rows rendered');
-  equal(document.querySelectorAll('.commit-row').length, totalCommits, 'focus lookup loaded all history pages');
-  ok(document.querySelector('.timeline-footer')?.textContent.includes(String(totalCommits)), 'footer reflects loaded history');
+  const hashes = () => Array.from(document.querySelectorAll('.commit-row'), (node) => node.getAttribute('data-commit'));
+  const all = git(['log', '--date-order', '--format=%H', '--exclude=refs/gitrail/*', '--all', 'HEAD']).split(/\r?\n/);
+  equal(historyRequests.length, 1, 'a single targeted history request');
+  equal(historyRequests[0].get('focus'), targetHash, 'full hash sent to history');
+  equal(hashes().length, 100, 'only one page is mounted on a jump');
+  assert.deepEqual(hashes(), all.slice(-100), 'target window includes the expected newer and older commits');
+  ok(document.querySelector('.timeline-footer')?.textContent.includes(String(totalCommits)), 'footer reflects total history');
+  document.querySelector('.load-newer button').click();
+  await waitFor(() => hashes().length === totalCommits, 15000, 'newer page loaded on demand');
+  assert.deepEqual(hashes(), all, 'newer pagination is in Git order without duplicates or gaps');
+  equal(document.querySelector('.commit-row.is-selected')?.getAttribute('data-commit'), targetHash, 'selection remains after prepending');
+  document.querySelector('.workspace-refresh').click();
+  await waitFor(() => historyRequests.length === 3 && hashes().length === 100, 15000, 'single targeted refresh');
+  equal(document.querySelector('.commit-row.is-selected')?.getAttribute('data-commit'), targetHash, 'refresh keeps the selected hash');
+  document.querySelector('.load-newer button:last-child').click();
+  await waitFor(() => hashes()[0] === all[0], 15000, 'return to latest');
+  document.querySelector('.load-more button').click();
+  await waitFor(() => hashes().length === totalCommits, 15000, 'older page loaded on demand');
+  assert.deepEqual(hashes(), all, 'older pagination has no duplicates or gaps');
+  document.querySelector('[data-commit="' + otherTip + '"]').click();
+  await waitFor(() => document.querySelector('.detail-title h2')?.textContent === '其他分支独有的提交', 15000, 'select side commit');
+  document.querySelector('.segmented__btn:last-child').click();
+  await waitFor(() => document.querySelector('.filter-summary[role="status"] button'), 15000, 'out-of-scope action');
+  equal(document.querySelector('.commit-row.is-selected'), null, 'no substituted selection for a missing commit');
+  equal(document.querySelector('.detail-actions__main'), null, 'missing commit cannot trigger a rollback');
+  document.querySelector('.filter-summary[role="status"] button').click();
+  await waitFor(() => document.querySelector('.commit-row.is-selected')?.dataset.commit === otherTip, 15000, 'locate across references');
+  document.querySelector('[data-commit="' + parent + '"]').click();
+  await waitFor(() => document.querySelector('.commit-row.is-selected')?.dataset.commit === parent, 15000, 'select current tip');
+  document.querySelector('.segmented__btn:last-child').click();
+  await waitFor(() => document.querySelector('.segmented__btn:last-child.is-active') && document.querySelector('.commit-row.is-selected')?.dataset.commit === parent, 15000, 'in-scope selection persists');
+  equal(historyRequests.at(-1).get('focus'), parent, 'switching scope verifies the requested hash');
   equal(errors.length, 0, 'no captured page errors: ' + errors.join(' | '));
   console.log('LONG_HISTORY_FLOW_OK checks=' + checks + ' commits=' + totalCommits);
 } catch (error) {

@@ -67,7 +67,7 @@ function DiffLineRow({ line, hunkIndex, lineIndex, selection }: { line: DiffLine
 }
 
 function HunkBlock({ hunk, hunkIndex, selection }: { hunk: DiffHunk; hunkIndex: number; selection?: DiffViewSelection }) {
-  const changeIndexes = hunk.lines.map((line, index) => (line.kind === 'add' || line.kind === 'del' ? index : -1)).filter((index) => index >= 0);
+  const changeIndexes = useMemo(() => hunk.lines.flatMap((line, index) => line.kind === 'add' || line.kind === 'del' ? [index] : []), [hunk]);
   const selectedCount = selection ? changeIndexes.filter((index) => selection.selected.has(diffLineKey(hunkIndex, index))).length : 0;
   const allSelected = changeIndexes.length > 0 && selectedCount === changeIndexes.length;
   const someSelected = selectedCount > 0 && !allSelected;
@@ -85,7 +85,7 @@ function HunkBlock({ hunk, hunkIndex, selection }: { hunk: DiffHunk; hunkIndex: 
                 disabled={selection.disabled}
                 ref={(node) => { if (node) node.indeterminate = someSelected; }}
                 onChange={() => selection.onToggleHunk(hunkIndex)}
-                aria-label={'选择第 ' + hunkNumber + ' 块的全部 ' + changeIndexes.length + ' 处改动'}
+                aria-label={'整块，选择第 ' + hunkNumber + ' 块的全部 ' + changeIndexes.length + ' 处改动'}
               />
               <span>整块</span>
             </label>
@@ -101,14 +101,16 @@ function HunkBlock({ hunk, hunkIndex, selection }: { hunk: DiffHunk; hunkIndex: 
   );
 }
 
-export function DiffView({ patch, truncated = false, emptyMessage = '没有可显示的差异。', compact = false, selection }: {
+export function DiffView({ patch, parsedPatch, hideFileHeader, truncated = false, emptyMessage = '没有可显示的差异。', compact = false, selection }: {
   patch: string;
+  parsedPatch?: ReturnType<typeof parsePatch>;
+  hideFileHeader?: boolean;
   truncated?: boolean;
   emptyMessage?: string;
   compact?: boolean;
   selection?: DiffViewSelection;
 }) {
-  const parsed = useMemo(() => parsePatch(patch), [patch]);
+  const parsed = useMemo(() => parsedPatch ?? parsePatch(patch), [patch, parsedPatch]);
   if (!patch || parsed.files.length === 0) {
     return <div className="diff-empty">{emptyMessage}</div>;
   }
@@ -118,7 +120,7 @@ export function DiffView({ patch, truncated = false, emptyMessage = '没有可�
         const label = fileLabel(file);
         return (
           <section className="diff-file" key={file.displayPath + '-' + fileIndex} aria-label={'差异：' + file.displayPath}>
-            <header className="diff-file__header">
+            {(!hideFileHeader || parsed.files.length > 1) && <header className="diff-file__header">
               <span className="diff-file__icon"><FileIcon file={file} /></span>
               <span className="diff-file__path" title={file.displayPath}>{file.displayPath}</span>
               {label ? <span className="diff-file__tag">{label}</span> : null}
@@ -126,7 +128,7 @@ export function DiffView({ patch, truncated = false, emptyMessage = '没有可�
                 <span className="diff-stat-add">+{file.additions}</span>
                 <span className="diff-stat-del">−{file.deletions}</span>
               </span>
-            </header>
+            </header>}
             {file.hunks.length > 0 ? (
               <div className="diff-scroll">
                 <div className="diff-code">

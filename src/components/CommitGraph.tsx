@@ -1,6 +1,6 @@
 import type { GraphLayout } from '../lib/graph';
 
-export const GRAPH_ROW_HEIGHT = 76;
+export const GRAPH_ROW_HEIGHT = 68;
 
 export function graphMetrics(maxLane: number) {
   const spacing = maxLane > 8 ? Math.max(11, 150 / maxLane) : 22;
@@ -44,7 +44,8 @@ export function CommitGraph({
       viewBox={'0 0 ' + metrics.width + ' ' + height}
       aria-hidden="true"
       focusable="false"
-      style={{ height, width: metrics.width }}
+      preserveAspectRatio="none"
+      style={{ height: '100%', width: metrics.width }}
     >
       <g>
         {layout.edges.map((edge, index) => (

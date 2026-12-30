@@ -84,7 +84,14 @@ function boot() {
 }
 function byText(selector, text) { return Array.from(document.querySelectorAll(selector)).find((element) => (element.textContent || '').includes(text)); }
 function clickNav(label) { const button = byText('.nav-item', label); ok(button, 'nav item ' + label); button.click(); }
-function refreshChanges() { const button = byText('.page-header__actions button', '刷新'); ok(button, 'changes refresh button'); button.click(); }
+async function refreshChanges() {
+  const button = byText('.page-header__actions button', '刷新');
+  ok(button, 'changes refresh button');
+  await waitFor(() => !button.disabled, 15000, 'previous refresh finished');
+  button.click();
+  await waitFor(() => button.getAttribute('aria-busy') === 'true', 5000, 'refresh started');
+  await waitFor(() => !button.disabled && button.getAttribute('aria-busy') === 'false', 15000, 'changes refresh completed');
+}
 function setInputValue(element, value) {
   const proto = element.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, value);
@@ -196,9 +203,8 @@ try {
   const indexAfterUnstage = await git('show', ':story.txt');
   ok(!indexAfterUnstage.stdout.includes('line 6 enhanced'), 'hunk unstage removed selected staged change');
   await gitOk('reset', '--hard', 'HEAD');
-  const refreshButton = byText('.page-header__actions button', '刷新');
-  ok(refreshButton, 'changes refresh button');
-  refreshButton.click();
+  await refreshChanges();
+  await waitFor(() => document.querySelector('.file-panel__clean'), 10000, 'clean list rendered before a new external edit');
   await waitFor(async () => (await statusInfo()).counts.changed === 0, 30000, 'workspace reset after line-level scenario');
   console.log('line-level stage/discard/unstage passed');
 
@@ -206,7 +212,7 @@ try {
   // ── Scenario C · discard a whole hunk, leaving the other untouched ──────
   const v4 = v2.replace('line two changed\n', 'line two AGAIN\n').replace('line twenty-two changed\n', 'line twenty-two AGAIN\n') + 'tail one\ntail two\n';
   writeFile('story.txt', v4);
-  refreshChanges();
+  await refreshChanges();
   await waitFor(() => document.querySelectorAll('.diff-hunk').length === 2, 30000, 'two hunks for discard');
   await waitFor(() => document.querySelector('.diff-hunk').textContent.includes('line two AGAIN'), 10000, 'discard hunk content refreshed');
   const discardFirstHunk = Array.from(document.querySelectorAll('.diff-hunk')[0].querySelectorAll('.diff-hunk__action')).find((button) => button.textContent.includes('丢弃此块'));
@@ -221,7 +227,7 @@ try {
   ok(readFile('story.txt').includes('line two changed') && !readFile('story.txt').includes('line two AGAIN'), 'discard restored only the selected hunk');
   await waitFor(() => Boolean(document.querySelector('.diff-hunk')) && document.querySelector('.diff-hunk').textContent.includes('line twenty-two AGAIN') && !document.querySelector('.diff-hunk').textContent.includes('line two AGAIN'), 10000, 'diff refreshed after hunk discard');
   await gitOk('reset', '--hard', 'HEAD');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(async () => (await statusInfo()).counts.changed === 0, 30000, 'clean before conflict scenario');
   console.log('hunk discard passed');
 
@@ -237,7 +243,7 @@ try {
   let merge = await git('merge', '--no-edit', 'feature-uu');
   ok(!merge.ok, 'uu merge should conflict');
   equal((await statusInfo()).files.find((file) => file.path === 'story.txt')?.code, 'UU', 'UU conflict code');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(() => document.querySelector('.changes-page') && document.querySelector('.diff-group-badge')?.textContent.includes('冲突中'), 30000, 'UU conflict selected');
   await waitFor(() => document.querySelectorAll('.conflict-block').length === 2, 30000, 'UU workbench has two blocks');
   await waitFor(() => document.querySelectorAll('.conflict-versions .conflict-pane').length === 3, 5000, 'three-way preview panes');
@@ -261,7 +267,7 @@ try {
   let continued = await apiPost('/sequence/continue', { path: repoPath });
   if (continued.status !== 200) throw new Error('continue after UU failed ' + JSON.stringify(continued));
   await waitFor(async () => (await repoInfo()).operation === null, 30000, 'UU merge completed');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(async () => (await statusInfo()).counts.changed === 0, 30000, 'clean after UU merge');
   ok((await repoInfo()).head.parents.length === 2, 'UU merge commit has two parents');
   console.log('modify/modify mixed-block resolution passed');
@@ -277,7 +283,7 @@ try {
   await gitOk('checkout', 'main');
   merge = await git('merge', '--no-edit', 'feature-ud'); ok(!merge.ok, 'UD merge should conflict');
   equal((await statusInfo()).files.find((file) => file.path === 'doc.txt')?.code, 'UD', 'UD conflict code');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(() => document.querySelector('.conflict-kind-badge')?.textContent.includes('当前分支修改'), 30000, 'UD workbench kind');
   equal(document.querySelectorAll('.conflict-block').length, 0, 'UD has a file-level decision, not text blocks');
   ok(document.querySelector('.conflict-pane--theirs .conflict-pane__absent')?.textContent.includes('删除'), 'UD preview says theirs deleted the file');
@@ -295,7 +301,7 @@ try {
   continued = await apiPost('/sequence/continue', { path: repoPath });
   if (continued.status !== 200) throw new Error('continue after UD failed ' + JSON.stringify(continued));
   await waitFor(async () => (await repoInfo()).operation === null, 30000, 'UD merge completed');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(async () => (await statusInfo()).counts.changed === 0, 30000, 'clean after UD merge');
   equal(fs.existsSync(path.join(repoPath, 'doc.txt')), false, 'UD deletion survives merge commit');
   console.log('modify/delete (ours modified, theirs deleted) passed');
@@ -310,7 +316,7 @@ try {
   await gitOk('checkout', 'main');
   merge = await git('merge', '--no-edit', 'feature-du'); ok(!merge.ok, 'DU merge should conflict');
   equal((await statusInfo()).files.find((file) => file.path === 'doc2.txt')?.code, 'DU', 'DU conflict code');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(() => document.querySelector('.conflict-kind-badge')?.textContent.includes('当前分支删除'), 30000, 'DU workbench kind');
   ok(document.querySelector('.conflict-pane--ours .conflict-pane__absent')?.textContent.includes('删除'), 'DU preview says ours deleted the file');
   ok(document.querySelector('.conflict-pane--theirs')?.textContent.includes('doc2 two FEATURE'), 'DU theirs preview carries the modification');
@@ -325,7 +331,7 @@ try {
   continued = await apiPost('/sequence/continue', { path: repoPath });
   if (continued.status !== 200) throw new Error('continue after DU failed ' + JSON.stringify(continued));
   await waitFor(async () => (await repoInfo()).operation === null, 30000, 'DU merge completed');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(async () => (await statusInfo()).counts.changed === 0, 30000, 'clean after DU merge');
   equal(readFile('doc2.txt'), doc2Feature, 'DU keeps modified theirs file after merge');
   console.log('modify/delete (ours deleted, theirs modified) passed');
@@ -340,7 +346,7 @@ try {
   await gitOk('checkout', 'main');
   merge = await git('merge', '--no-edit', 'feature-aa'); ok(!merge.ok, 'AA merge should conflict');
   equal((await statusInfo()).files.find((file) => file.path === 'newdoc.txt')?.code, 'AA', 'AA conflict code');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(() => document.querySelector('.conflict-kind-badge')?.textContent.includes('双方新增'), 30000, 'AA workbench kind');
   await waitFor(() => document.querySelectorAll('.conflict-block').length === 1, 10000, 'AA has one text block');
   ok(document.querySelector('.conflict-pane--base .conflict-pane__absent')?.textContent.includes('无共同祖先'), 'AA base preview has no common ancestor');
@@ -354,7 +360,7 @@ try {
   continued = await apiPost('/sequence/continue', { path: repoPath });
   if (continued.status !== 200) throw new Error('continue after AA failed ' + JSON.stringify(continued));
   await waitFor(async () => (await repoInfo()).operation === null, 30000, 'AA merge completed');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(async () => (await statusInfo()).counts.changed === 0, 30000, 'clean after AA merge');
   equal(readFile('newdoc.txt'), aaMain + aaFeature, 'AA resolved file kept in merged history');
   console.log('add/add both-kept resolution passed');
@@ -370,7 +376,7 @@ try {
   writeFile('story.txt', resFeature); await gitOk('add', 'story.txt'); await gitOk('commit', '-m', 'res: feature edits');
   await gitOk('checkout', 'main');
   merge = await git('merge', '--no-edit', 'feature-res'); ok(!merge.ok, 'residual scenario merge should conflict');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(() => document.querySelectorAll('.conflict-block').length === 2, 30000, 'residual scenario blocks shown');
   const conflictedText = readFile('story.txt');
   writeFile('story.txt', conflictedText + '\n<<<<<<< leftover manual marker\nstray unresolved tail\n');
@@ -387,7 +393,7 @@ try {
   let aborted = await apiPost('/sequence/abort', { path: repoPath });
   if (aborted.status !== 200) throw new Error('abort after residual test failed ' + JSON.stringify(aborted));
   await waitFor(async () => (await repoInfo()).operation === null && (await statusInfo()).files.every((file) => !file.conflicted), 30000, 'residual scenario aborted');
-  refreshChanges();
+  await refreshChanges();
   await waitFor(async () => (await statusInfo()).counts.changed === 0, 30000, 'clean after residual scenario abort');
   await waitFor(() => !document.querySelector('.conflict-workbench'), 10000, 'workbench removed after abort');
   equal(readFile('story.txt'), resMain, 'abort restored the main-side file');

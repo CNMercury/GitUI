@@ -221,7 +221,9 @@ function setNativeValue(element, value) {
   element.dispatchEvent(new currentWindow.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
 }
 async function openBisectFromHeader() {
-  const button = byText('.page-header__actions button', '二分查找');
+  byText('.page-header__actions button', '历史工具').click();
+  await waitFor(() => Boolean(byText('.dropdown-menu button', '二分查找')), 3000, 'bisect in history tools');
+  const button = byText('.dropdown-menu button', '二分查找');
   ok(button, 'timeline header exposes bisect button');
   ok(!button.disabled, 'bisect button is enabled');
   button.click();
@@ -487,7 +489,9 @@ try {
       const text = document.querySelector('.op-banner.bisect-banner')?.textContent || '';
       return text.includes('候选') || text.includes('最后一个');
     }, 10000, 'banner shows remaining estimate');
-    const headerButton = byText('.page-header__actions button', '二分查找');
+    byText('.page-header__actions button', '历史工具').click();
+    await waitFor(() => Boolean(byText('.dropdown-menu button', '二分查找')), 3000, 'bisect in history tools');
+    const headerButton = byText('.dropdown-menu button', '二分查找');
     ok(headerButton && !headerButton.disabled, 'header bisect entry is enabled during external bisect');
     headerButton.click();
     await waitForRunningView();

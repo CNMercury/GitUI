@@ -24,14 +24,17 @@ export type ModalSpec =
   | { type: 'rebase'; base?: string; startHash?: string }
   | { type: 'rebase-complete'; completion: RebaseCompletion }
   | { type: 'force-push' }
-| { type: 'bisect' };
-
-
+  | { type: 'bisect' };
 
 export interface AppContextValue {
   repo: RepoInfo;
   version: number;
-  refresh: () => Promise<RepoInfo | null>;
+  historyVersion: number;
+  refresh: (scope?: 'all' | 'worktree') => Promise<RepoInfo | null>;
+  refreshingRepo: boolean;
+  stale: boolean;
+  watchPaused: boolean;
+  openSettings: () => void;
   navigate: (page: PageId) => void;
   viewCommit: (hash: string) => void;
   focusCommit: string | null;

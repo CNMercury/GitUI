@@ -4,7 +4,7 @@ import {
   GitCommitHorizontal, LoaderCircle, Moon, Plus, ShieldCheck, Sparkles, Sun, Tag,
 } from 'lucide-react';
 import { gitApi } from '../api';
-import type { Bootstrap, RecentRepo, RepoInfo, TaskSnapshot } from '../types';
+import type { Bootstrap, RepoInfo, TaskSnapshot } from '../types';
 import { pollTask } from '../lib/tasks';
 import { cn, relativeTime } from '../lib/format';
 import { isValidInitialBranch, readPreferences } from '../lib/preferences';
@@ -75,7 +75,7 @@ function extractDroppedPath(dataTransfer: DataTransfer): { path?: string; error?
 }
 
 export function LandingPage({
-  bootstrap, theme, setTheme, onOpened, initialNotice, serviceOnline = true,
+  bootstrap, theme, setTheme, onOpened, initialNotice, serviceOnline = true, onRetry,
 }: {
   bootstrap: Bootstrap;
   theme: 'light' | 'dark';
@@ -83,10 +83,21 @@ export function LandingPage({
   onOpened: (repo: RepoInfo) => void;
   initialNotice?: string | null;
   serviceOnline?: boolean;
+  onRetry: () => Promise<void>;
 }) {
   const [tab, setTab] = useState<LandingTab>('open');
-  const [recents] = useState<RecentRepo[]>(bootstrap.recents);
+  const recents = bootstrap.recents;
+  const [reconnecting, setReconnecting] = useState(false);
+  async function reconnect() {
+    setReconnecting(true);
+    try { await onRetry(); setNotice(null); }
+    catch { setNotice({ tone: 'error', message: '仍无法连接，请确认本地 Gitrail 服务已启动。' }); }
+    finally { setReconnecting(false); }
+  }
   const [notice, setNotice] = useState<Notice | null>(initialNotice ? { tone: 'error', message: initialNotice } : null);
+  useEffect(() => {
+    if (initialNotice) setNotice({ tone: 'error', message: initialNotice });
+  }, [initialNotice]);
   const [busy, setBusy] = useState<string | null>(null);
   const [picking, setPicking] = useState<LandingTab | null>(null);
   const [dragOver, setDragOver] = useState<LandingTab | null>(null);
@@ -111,7 +122,7 @@ export function LandingPage({
 
   function showError(message: string) { setNotice({ tone: 'error', message }); }
   function showSuccess(message: string) { setNotice({ tone: 'success', message }); }
-  function changeTab(next: LandingTab) { if (locked) return; setTab(next); setNotice(null); setDragOver(null); }
+  function changeTab(next: LandingTab) { if (locked) return; setTab(next); if (serviceOnline) setNotice(null); setDragOver(null); }
 
   function handleTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, current: LandingTab) {
     const currentIndex = LANDING_TABS.indexOf(current);
@@ -131,7 +142,7 @@ export function LandingPage({
   function fieldId(kind: LandingTab) { return kind === 'open' ? 'landing-open-path' : kind === 'new' ? 'landing-new-path' : 'landing-clone-path'; }
   function setPathFor(kind: LandingTab, value: string) {
     if (kind === 'open') setOpenPath(value); else if (kind === 'new') setNewPath(value); else setClonePath(value);
-    setNotice(null);
+    if (serviceOnline) setNotice(null);
   }
   async function chooseDirectory(kind: LandingTab) {
     if (locked) return;
@@ -242,10 +253,11 @@ export function LandingPage({
       <main className="landing-access">
         <div className="landing-access__top">
           <span className={cn('landing-local', !serviceOnline && 'landing-local--offline')}><i className="status-dot status-dot--light" />{serviceOnline ? '本地服务运行中' : '本地服务连接失败'} <code>127.0.0.1</code></span>
+          {!serviceOnline && <button type="button" className="btn btn--secondary btn--small" disabled={reconnecting} onClick={() => void reconnect()}>{reconnecting ? '连接中…' : '重试连接'}</button>}
           <button type="button" className="icon-btn landing-theme" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label={theme === 'light' ? '切换到深色外观' : '切换到浅色外观'} title={theme === 'light' ? '切换到深色外观' : '切换到浅色外观'}>{theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}</button>
         </div>
         <div className="landing-form-wrap">
-          <div className="landing-access__heading"><span className="eyebrow">START HERE</span><h2>打开一个 Git 仓库</h2><p>输入本地仓库的路径，从系统选择目录，或从最近打开的地方继续。本地核心无需账号；需要协作时，再连接 GitHub。</p></div>
+          <div className="landing-access__heading"><span className="eyebrow">START HERE</span><h2>{tab === 'open' ? '打开一个 Git 仓库' : tab === 'new' ? '新建一个 Git 仓库' : '克隆一个远程仓库'}</h2><p>{tab === 'open' ? '输入本地仓库的路径，从系统选择目录，或从最近打开的地方继续。本地核心无需账号；需要协作时，再连接 GitHub。' : tab === 'new' ? '选择一个目录并设置初始分支，Gitrail 会在本机创建新的 Git 仓库。' : '输入远程地址和本地目录，完成克隆后直接进入仓库工作台。'}</p></div>
           <div className="landing-tabs" role="tablist" aria-label="仓库来源">
             <button type="button" role="tab" id="landing-tab-open" aria-selected={tab === 'open'} aria-controls="landing-panel" tabIndex={tab === 'open' ? 0 : -1} className={cn(tab === 'open' && 'is-active')} onClick={() => changeTab('open')} onKeyDown={(event) => handleTabKeyDown(event, 'open')} disabled={locked}><FolderOpen size={15} />打开仓库</button>
             <button type="button" role="tab" id="landing-tab-new" aria-selected={tab === 'new'} aria-controls="landing-panel" tabIndex={tab === 'new' ? 0 : -1} className={cn(tab === 'new' && 'is-active')} onClick={() => changeTab('new')} onKeyDown={(event) => handleTabKeyDown(event, 'new')} disabled={locked}><Plus size={15} />新建仓库</button>
@@ -270,13 +282,13 @@ export function LandingPage({
                   <div className="path-picker"><div className="input-with-icon"><FolderGit2 size={17} aria-hidden="true" /><input id="landing-new-path" autoFocus value={newPath} onChange={(event) => setPathFor('new', event.target.value)} placeholder="例如 C:\Projects\new-idea" autoComplete="off" disabled={busyAny} /></div><button type="button" className="path-picker__browse" onClick={() => { void chooseDirectory('new'); }} disabled={locked}>{picking === 'new' ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />}{picking === 'new' ? '选择中…' : '选择目录'}</button></div>
                   <small>可以新建一个空目录，也可以选择已有项目文件的文件夹就地初始化；不会覆盖任何已有文件。目录为空时会创建 README.md 作为起点。</small>
                 </div>
-                <div className="field"><label htmlFor="landing-new-branch">初始分支名称</label><input id="landing-new-branch" value={newBranch} onChange={(event) => { setNewBranch(event.target.value); setNotice(null); }} placeholder="main" autoComplete="off" disabled={busyAny} /><small>默认值来自“设置 → 初始分支”，可在这里临时修改。</small></div>
+                <div className="field"><label htmlFor="landing-new-branch">初始分支名称</label><input id="landing-new-branch" value={newBranch} onChange={(event) => { setNewBranch(event.target.value); if (serviceOnline) setNotice(null); }} placeholder="main" autoComplete="off" disabled={busyAny} /><small>默认值来自“设置 → 初始分支”，可在这里临时修改。</small></div>
                 <button type="submit" className="btn btn--primary landing-submit" disabled={locked}>{busy === 'new' ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />}{busy === 'new' ? '正在初始化…' : '初始化仓库'} <ArrowRight size={15} /></button>
               </form>
             ) : null}
             {tab === 'clone' ? (
               <form className="landing-form" onSubmit={(event) => { void submitClone(event); }} aria-busy={busy === 'clone'}>
-                <div className="field"><label htmlFor="landing-clone-url">远程仓库地址</label><div className="input-with-icon"><CloudDownload size={17} aria-hidden="true" /><input id="landing-clone-url" autoFocus value={cloneUrl} onChange={(event) => { setCloneUrl(event.target.value); setNotice(null); }} placeholder="https://github.com/you/project.git" autoComplete="off" disabled={busyAny} /></div><small>可直接粘贴 GitHub 仓库地址（HTTPS / SSH），也支持其他 Git 远程。公开仓库无需登录即可克隆。</small></div>
+                <div className="field"><label htmlFor="landing-clone-url">远程仓库地址</label><div className="input-with-icon"><CloudDownload size={17} aria-hidden="true" /><input id="landing-clone-url" autoFocus value={cloneUrl} onChange={(event) => { setCloneUrl(event.target.value); if (serviceOnline) setNotice(null); }} placeholder="https://github.com/you/project.git" autoComplete="off" disabled={busyAny} /></div><small>可直接粘贴 GitHub 仓库地址（HTTPS / SSH），也支持其他 Git 远程。公开仓库无需登录即可克隆。</small></div>
                 <div className={cn('field landing-path-field', dragOver === 'clone' && 'is-drag-over')} data-drop-zone="clone" {...dropHandlers('clone')}>
                   <label htmlFor="landing-clone-path">克隆到本地路径</label>
                   <div className="path-picker"><div className="input-with-icon"><FolderGit2 size={17} aria-hidden="true" /><input id="landing-clone-path" value={clonePath} onChange={(event) => setPathFor('clone', event.target.value)} placeholder="例如 C:\Projects\project" autoComplete="off" disabled={busyAny} /></div><button type="button" className="path-picker__browse" onClick={() => { void chooseDirectory('clone'); }} disabled={locked}>{picking === 'clone' ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />}{picking === 'clone' ? '选择中…' : '选择目录'}</button></div>
@@ -321,7 +333,7 @@ export function LandingPage({
             ))}
           </section>
         </div>
-        <footer className="landing-access__foot"><span><ShieldCheck size={14} />仅监听 127.0.0.1，GitHub 连接由你授权</span><span><Command size={13} />Gitrail v{bootstrap.version}</span></footer>
+        <footer className="landing-access__foot"><span><ShieldCheck size={14} />仅监听 127.0.0.1，GitHub 连接由你授权</span><span><Command size={13} />Gitrail {serviceOnline ? 'v' + bootstrap.version : '版本暂不可用'}</span></footer>
       </main>
     </div>
   );

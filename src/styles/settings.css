@@ -3,7 +3,7 @@
 html[data-font-size='large'] { --ui-font-scale: 1.08; }
 html[data-font-size='xlarge'] { --ui-font-scale: 1.16; }
 @media (min-width: 600px) {
-  html[data-font-size='large'] #root, html[data-font-size='xlarge'] #root { zoom: var(--ui-font-scale); width: calc(100% / var(--ui-font-scale)); min-height: calc(100vh / var(--ui-font-scale)); }
+  html[data-font-size='large'] #root, html[data-font-size='xlarge'] #root { zoom: var(--ui-font-scale); min-height: calc(100vh / var(--ui-font-scale)); }
   html[data-font-size='large'] .settings-dialog__surface,
   html[data-font-size='xlarge'] .settings-dialog__surface {
     zoom: var(--ui-font-scale);
@@ -11,7 +11,7 @@ html[data-font-size='xlarge'] { --ui-font-scale: 1.16; }
     max-height: calc((100vh - 32px) / var(--ui-font-scale));
   }
 }
-html[data-density='compact'] .app-content { padding-top: 18px; padding-bottom: 48px; }
+html[data-density='compact'] .app-content:not(:has(.timeline-page, .changes-page)) { padding-top: 18px; padding-bottom: 48px; }
 html[data-density='compact'] .topbar { height: 56px; }
 html[data-density='compact'] .sidebar { padding-top: 14px; padding-bottom: 10px; }
 html[data-density='compact'] .sidebar__top { padding-bottom: 12px; }
@@ -21,9 +21,9 @@ html[data-density='compact'] .nav-group { gap: 1px; }
 html[data-density='compact'] .nav-item { min-height: 33px; }
 html[data-density='compact'] .sidebar-command { margin-bottom: 8px; }
 html[data-density='compact'] .page-header { margin-bottom: 16px; }
-html[data-density='compact'] .timeline-toolbar { padding-top: 10px; padding-bottom: 9px; }
+html[data-density='compact'] .timeline-toolbar { padding-top: 7px; padding-bottom: 7px; }
 html[data-density='compact'] .detail-content { padding-top: 10px; padding-bottom: 16px; }
-html[data-density='compact'] .detail-author { margin-top: 11px; padding-top: 8px; padding-bottom: 8px; }
+html[data-density='compact'] .detail-author { margin-top: 5px; }
 html[data-density='compact'] .landing-form { gap: 9px; }
 html[data-density='compact'] .landing-form-wrap { padding-top: 16px; padding-bottom: 12px; }
 body.has-settings, body.has-detail-drawer { overflow: hidden; }

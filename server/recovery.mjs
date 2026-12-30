@@ -1,5 +1,5 @@
 import {
-  GitrailError, runGit, getGitDir, getStatus, getOperationState, gitErrorFromResult,
+  GitrailError, runGit, getGitDir, getStatus, getOperationState, gitErrorFromResult, currentBranchName,
   listStashes, getStashDiff, stashAction, summarizeCounts, assertNoOperation, undoRollback,
 } from './git.mjs';
 import { getBackupRecord, listBackupRecords, forgetBackup } from './recovery-store.mjs';
@@ -101,8 +101,7 @@ async function collectCurrentState(repo) {
   const status = await getStatus(repo);
   const headRes = await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   const head = headRes.ok ? headRes.stdout.trim() : null;
-  const sym = await runGit(repo, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  const branch = sym.ok && sym.stdout.trim() ? sym.stdout.trim() : null;
+  const branch = await currentBranchName(repo);
   const indexRes = await runGit(repo, ['write-tree'], { allowFail: true });
   const indexTree = indexRes.ok ? indexRes.stdout.trim() : null;
   const operation = await getOperationState(repo);

@@ -245,11 +245,24 @@ app.post('/api/tasks/:id/cancel', wrap(async (req, res) => {
   res.json({ ok: true, task });
 }));
 
+// A linked worktree has a .git file. Its HEAD and index live under
+// <common>/worktrees/<id>, while branches and tags live in <common>/refs.
+async function externalGitWatch(root) {
+  if (!(await fsp.lstat(path.join(root, '.git'))).isFile()) return null;
+  const [dir, privateDir] = await Promise.all([getGitCommonDir(root), getGitDir(root)]);
+  const relative = path.relative(dir, privateDir).split(path.sep).join('/');
+  if (relative && !/^worktrees\/[^/]+$/.test(relative)) return null;
+  if (path.relative(root, dir) === '' || path.parse(dir).root === dir) return null;
+  return { dir, prefix: relative ? relative + '/' : '' };
+}
+
 // Server-Sent Events: emitted after a debounced repository change. Clients
 // receive an initial ready event with the current revision and reconnect
 // automatically through EventSource. Heartbeat comments keep proxies awake.
 app.get('/api/events', wrap(async (req, res) => {
   const root = await rootOf(req);
+  const admin = await externalGitWatch(root);
+  if (res.destroyed) return;
   res.status(200);
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -276,7 +289,7 @@ app.get('/api/events', wrap(async (req, res) => {
         const watchStatus = repoWatcher.status(root);
         send('watch-ready', { at: Date.now(), ...watchStatus, error: watchStatus.error ? sanitizeErrorText(watchStatus.error, { maxLength: 1000 }) : null });
       }
-    });
+    }, admin);
     const watchStatus = repoWatcher.status(root);
     send('ready', { revision: repoWatcher.revision(root), at: Date.now(), watching: watchStatus.watching, error: watchStatus.error ? sanitizeErrorText(watchStatus.error, { maxLength: 1000 }) : null });
   } catch (error) {
@@ -337,18 +350,20 @@ app.post('/api/repos/demo', wrap(async (req, res) => {
 
 app.get('/api/repo', wrap(async (req, res) => {
   const root = await rootOf(req);
-  res.json({ repo: await getRepoInfo(root) });
+  const checkpoint = repoWatcher.checkpoint(root);
+  const repo = await getRepoInfo(root, { includeStatus: req.query.status === '1' });
+  res.json({ repo, checkpoint });
 }));
 
 app.get('/api/history', wrap(async (req, res) => {
   const root = await rootOf(req);
-  res.json(await getHistory(root, { limit: req.query.limit, skip: req.query.skip, scope: req.query.scope }));
+  res.json(await getHistory(root, { limit: req.query.limit, skip: req.query.skip, scope: req.query.scope, mergesOnly: req.query.mergesOnly, focus: req.query.focus }));
 }));
 
 app.get('/api/search', wrap(async (req, res) => {
   const root = await rootOf(req);
   res.json(await searchRepository(root, {
-    q: req.query.q, scope: req.query.scope, limit: req.query.limit, skip: req.query.skip,
+    q: req.query.q, scope: req.query.scope, mergesOnly: req.query.mergesOnly, limit: req.query.limit, skip: req.query.skip,
   }));
 }));
 
@@ -438,7 +453,10 @@ app.post('/api/conflict/resolve', wrap(async (req, res) => {
 app.post('/api/commit', wrap(async (req, res) => {
   const sign = req.body?.sign;
   if (sign !== undefined && typeof sign !== 'boolean') throw new GitrailError('签名选项无效。', { code: 'INVALID_SIGN_OPTION' });
-  const result = await mutate(req, (root) => commitChanges(root, { message: req.body?.message, amend: Boolean(req.body?.amend), sign }));
+  const result = await mutate(req, (root) => commitChanges(root, {
+    message: req.body?.message, amend: Boolean(req.body?.amend), sign,
+    expectedHead: req.body?.expectedHead, expectedBranch: req.body?.expectedBranch,
+  }));
   res.json({ ok: true, ...result });
 }));
 
@@ -458,7 +476,9 @@ app.get('/api/signing/verify', wrap(async (req, res) => {
 }));
 
 app.post('/api/rollback', wrap(async (req, res) => {
-  const result = await mutate(req, (root) => rollbackTo(root, req.body?.target, req.body?.mode));
+  const result = await mutate(req, (root) => rollbackTo(root, req.body?.target, req.body?.mode, {
+    expectedHead: req.body?.expectedHead, expectedBranch: req.body?.expectedBranch,
+  }));
   res.json({ ok: true, ...result });
 }));
 

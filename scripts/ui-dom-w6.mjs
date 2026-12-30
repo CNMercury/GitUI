@@ -172,7 +172,7 @@ try {
   {
     mockCriticalPull = true;
     criticalPolls = 0;
-    document.querySelector('button[aria-label="拉取远程更新"]').click();
+    document.querySelector('.sync-actions button[aria-label^="拉取"]').click();
     await waitFor(() => Boolean(document.querySelector('.task-banner')), 8000, 'critical pull banner appears');
     const criticalBanner = document.querySelector('.task-banner');
     ok(criticalBanner.textContent.includes('快进拉取远程更新'), 'critical pull banner shows the pull label');
@@ -189,8 +189,8 @@ try {
 
   // 3 · capability model: diverge the branch; the previously clickable pull button
   //     must become disabled with an explanatory title after auto-refresh.
-  const pullButton = () => document.querySelector('button[aria-label="拉取远程更新"]');
-  const pushButton = () => document.querySelector('button[aria-label="推送当前分支"]');
+  const pullButton = () => document.querySelector('.sync-actions button[aria-label^="拉取"]');
+  const pushButton = () => document.querySelector('.sync-actions button[aria-label^="推送"]');
   const fetchButton = () => document.querySelector('button[aria-label="获取远程更新"]');
   ok(pullButton(), 'topbar pull button exists');
   equal(pullButton().disabled, false, 'pull enabled while only behind');
@@ -199,6 +199,8 @@ try {
   await waitFor(() => pullButton() && pullButton().disabled === true, 12000, 'diverge state disables pull after auto-refresh');
   ok(pullButton().title.includes('分叉'), 'disabled pull explains the divergence: ' + pullButton().title);
   ok(pushButton().disabled, 'push remains disabled when diverged');
+  ok(pushButton().getAttribute('aria-label').includes('1'), 'push names the outgoing commit count when diverged');
+  ok(pullButton().getAttribute('aria-label').includes('1'), 'pull names the incoming commit count when diverged');
   ok(fetchButton() && fetchButton().disabled === false, 'fetch is still allowed when diverged');
   console.log('capability-based pull gating passed:', pullButton().title);
 

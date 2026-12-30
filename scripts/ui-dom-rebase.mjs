@@ -107,7 +107,9 @@ function setNativeValue(element, value) {
   element.dispatchEvent(new currentWindow.Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
 }
 async function openRebaseFromHeader() {
-  const button = byText('.page-header__actions button', '交互式变基');
+  byText('.page-header__actions button', '历史工具').click();
+  await waitFor(() => Boolean(byText('.dropdown-menu button', '交互式变基')), 3000, 'rebase in history tools');
+  const button = byText('.dropdown-menu button', '交互式变基');
   ok(button, 'timeline has interactive rebase button');
   ok(!button.disabled, 'interactive rebase button is enabled');
   button.click();
