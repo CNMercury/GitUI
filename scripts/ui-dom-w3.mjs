@@ -399,6 +399,33 @@ try {
   equal(readFile('story.txt'), resMain, 'abort restored the main-side file');
   console.log('residual scenario cleanup passed');
 
+  // Exercise both presentation modes with a real Git patch. The viewport
+  // height in happy-dom is zero, so the window uses its initial estimate.
+  writeFile('story.txt', Array.from({ length: 1200 }, (_, i) => 'window test ' + i + '\n').join(''));
+  await refreshChanges();
+  await waitFor(() => Boolean(document.querySelector('.diff-window .diff-line')), 15000, 'large patch rendered');
+  const windowed = document.querySelector('.diff-window');
+  ok(Number(windowed.dataset.diffLines) >= 1200, 'all logical lines retained');
+  ok(windowed.querySelectorAll('.diff-line').length < 100, 'only visible lines and buffer are mounted');
+  const fullBlock = windowed.querySelector('.diff-hunk__select input');
+  fullBlock.click();
+  await waitFor(() => document.querySelector('.hunk-selection-bar strong').textContent.includes(windowed.dataset.diffLines + ' 行已选'), 4000, 'select whole diff including hidden rows');
+  fullBlock.click();
+  const find = windowed.querySelector('.diff-window__search input');
+  setInputValue(find, 'window test 1199');
+  await waitFor(() => windowed.querySelector('[aria-label="下一处匹配行"]'), 4000, 'search all rows');
+  windowed.querySelector('[aria-label="下一处匹配行"]').click();
+  await waitFor(() => windowed.querySelector('.diff-window__hit')?.textContent.includes('window test 1199'), 4000, 'find offscreen last line');
+  windowed.querySelector('.diff-window__hit input').click();
+  await waitFor(() => document.querySelector('.hunk-selection-bar strong').textContent.includes('1 行已选'), 4000, 'offscreen selection');
+  windowed.querySelector('.diff-window__mode').click();
+  await waitFor(() => Boolean(windowed.querySelector('pre')), 4000, 'read-only raw mode');
+  const raw = windowed.querySelector('pre').textContent;
+  ok(raw.includes('window test 0\n') && raw.includes('window test 1199\n'), 'raw patch contains first and last line');
+  windowed.querySelector('.diff-window__mode').click();
+  await waitFor(() => windowed.querySelector('.diff-window__hit input')?.checked, 4000, 'raw mode preserves selection and anchor');
+  console.log('windowed patch navigation and selection passed');
+
   equal(errors.length, 0, 'no captured page errors: ' + errors.join(' | '));
   console.log('W3_UI_FLOW_OK checks=' + checks);
 } catch (error) {

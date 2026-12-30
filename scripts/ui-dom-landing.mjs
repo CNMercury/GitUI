@@ -46,7 +46,9 @@ function setInputValue(element, value) { Object.getOwnPropertyDescriptor(window.
 try {
   await import(pathToFileURL(path.join(ROOT, 'dist', 'assets', jsName)).href + '?t=' + Date.now());
   await waitFor(() => Boolean(document.querySelector('.landing')), 10000, 'landing');
-  ok(document.querySelector('.landing-art h1').textContent.includes('看得见的航线'), 'landing headline');
+  ok(document.querySelector('.landing-art__slogan').textContent.includes('看得见的航线'), 'landing headline');
+  const heading = () => document.querySelector('.landing h1')?.textContent;
+  equal(heading(), '打开一个 Git 仓库', 'main heading for open');
   equal(document.querySelectorAll('.landing-tabs button').length, 3);
   ok(document.querySelectorAll('.landing-graphic__label').length >= 3, 'rail illustration labels');
   ok(document.querySelector('.landing-demo').textContent.includes('Aster Notes'), 'demo CTA');
@@ -56,11 +58,13 @@ try {
   await waitFor(() => Boolean(document.querySelector('#landing-new-path')), 3000, 'arrow-key switches landing tab');
   equal(document.activeElement?.id, 'landing-tab-new', 'landing tab focus follows arrow key');
   equal(document.querySelector('#landing-tab-new').getAttribute('aria-selected'), 'true', 'landing tab aria-selected updated');
+  equal(heading(), '新建一个 Git 仓库', 'main heading for create');
   console.log('landing tabs keyboard navigation passed');
   byText('.landing-tabs button', '新建仓库').click();
   await waitFor(() => Boolean(document.querySelector('#landing-new-path')), 3000, 'new repo tab');
   byText('.landing-tabs button', '克隆远程').click();
   await waitFor(() => Boolean(document.querySelector('#landing-clone-url')), 3000, 'clone tab');
+  equal(heading(), '克隆一个远程仓库', 'main heading for clone');
   byText('.landing-tabs button', '打开仓库').click();
   await waitFor(() => Boolean(document.querySelector('#landing-open-path')), 3000, 'open tab');
   setInputValue(document.querySelector('#landing-open-path'), 'C:/definitely-not-a-gitrepo-ui-test');

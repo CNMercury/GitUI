@@ -8,6 +8,7 @@ export interface DiffLine {
 export interface DiffHunk {
   header: string;
   lines: DiffLine[];
+  changeIndexes: number[];
   combined: boolean;
 }
 
@@ -24,7 +25,7 @@ export interface DiffFile {
   header: string;
 }
 
-export interface ParsedPatch { files: DiffFile[]; additions: number; deletions: number; }
+export interface ParsedPatch { files: DiffFile[]; rowCount: number; additions: number; deletions: number; }
 
 function cleanPath(raw: string): string {
   let value = raw.split('\t')[0].trim();
@@ -40,7 +41,7 @@ function makeFile(header: string): DiffFile {
 
 export function parsePatch(patch: string): ParsedPatch {
   const files: DiffFile[] = [];
-  if (!patch) return { files, additions: 0, deletions: 0 };
+  if (!patch) return { files, rowCount: 0, additions: 0, deletions: 0 };
   const raw = patch.replace(/\r\n/g, '\n').split('\n');
   let file: DiffFile | null = null;
   let hunk: DiffHunk | null = null;
@@ -67,7 +68,7 @@ export function parsePatch(patch: string): ParsedPatch {
         const plus = /\+(\d+)(?:,\d+)?/.exec(line);
         oldNo = normal ? Number(normal[1]) : null;
         newNo = normal ? Number(normal[2]) : (plus ? Number(plus[1]) : null);
-        hunk = { header: line, lines: [], combined };
+        hunk = { header: line, lines: [], changeIndexes: [], combined };
         file.hunks.push(hunk);
         continue;
       }
@@ -78,10 +79,12 @@ export function parsePatch(patch: string): ParsedPatch {
       if (i === raw.length - 1 && line === '') continue;
       if (line.startsWith('+')) {
         file.additions += 1;
+        hunk.changeIndexes.push(hunk.lines.length);
         hunk.lines.push({ kind: 'add', text: line.slice(1), oldNo: null, newNo });
         if (newNo !== null) newNo += 1;
       } else if (line.startsWith('-')) {
         file.deletions += 1;
+        hunk.changeIndexes.push(hunk.lines.length);
         hunk.lines.push({ kind: 'del', text: line.slice(1), oldNo, newNo: null });
         if (oldNo !== null) oldNo += 1;
       } else if (line.startsWith(' ')) {
@@ -99,7 +102,7 @@ export function parsePatch(patch: string): ParsedPatch {
       const plus = /\+(\d+)(?:,\d+)?/.exec(line);
       oldNo = normal ? Number(normal[1]) : null;
       newNo = normal ? Number(normal[2]) : (plus ? Number(plus[1]) : null);
-      hunk = { header: line, lines: [], combined };
+      hunk = { header: line, lines: [], changeIndexes: [], combined };
       file.hunks.push(hunk);
       continue;
     }
@@ -107,16 +110,19 @@ export function parsePatch(patch: string): ParsedPatch {
     if (line.startsWith('+++ ')) { file.newPath = cleanPath(line.slice(4)); continue; }
     if (line.startsWith('Binary files') || line.startsWith('GIT binary patch')) file.isBinary = true;
   }
+  let rowCount = 0;
   let additions = 0;
   let deletions = 0;
   for (const entry of files) {
     entry.isNew = entry.oldPath === '/dev/null';
     entry.isDeleted = entry.newPath === '/dev/null';
     entry.displayPath = entry.isDeleted ? (entry.oldPath || '未知文件') : (entry.newPath || entry.oldPath || entry.header.replace(/^diff --git /, ''));
+    rowCount += entry.hunks.length ? 1 + entry.hunks.length : 2;
+    for (const block of entry.hunks) rowCount += block.lines.length;
     additions += entry.additions;
     deletions += entry.deletions;
   }
-  return { files, additions, deletions };
+  return { files, rowCount, additions, deletions };
 }
 
 export function countParsed(patch: string) {

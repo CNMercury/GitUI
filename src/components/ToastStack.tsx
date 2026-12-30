@@ -96,7 +96,7 @@ export function ToastStack({ toasts, onDismiss }: { toasts: ToastItem[]; onDismi
     (next ?? stack).focus();
   }, [toasts, pinnedErrors, errorLog, historyOpen]);
 
-  const activeToasts = toasts.filter((item) => item.tone !== 'error');
+  const activeToasts = toasts.filter((item) => item.tone !== 'error' && (!pinnedErrors.length || item.tone !== 'success')).slice(-2);
   const visibleErrors = pinnedErrors.slice(-3);
   function closePinned(error: PinnedError) {
     focusAfterChangeRef.current = true;

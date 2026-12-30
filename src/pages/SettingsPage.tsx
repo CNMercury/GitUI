@@ -8,13 +8,16 @@ import {
 } from '../lib/preferences';
 import { saveGitIdentity, type GitIdentity } from '../lib/settingsApi';
 import { cn } from '../lib/format';
+import { useMediaQuery } from '../lib/hooks';
 import '../styles/settings.css';
 
 type Feedback = { tone: 'success' | 'error'; text: string };
 type IdentityErrors = Partial<Record<'name' | 'email', string>>;
 
 export function SettingsPage({ onClose }: { onClose?: () => void }) {
-  const { repo, refresh, toast } = useApp();
+  const { repo, refresh, toast, themePreference } = useApp();
+  const [draftTheme, setDraftTheme] = useState(themePreference);
+  const stacked = useMediaQuery('(max-width: 860px)');
   const uid = useId().replace(/:/g, '');
   const nameId = uid + '-git-name', emailId = uid + '-git-email', branchId = uid + '-initial-branch';
   const fontHintId = uid + '-font-hint', densityHintId = uid + '-density-hint';
@@ -38,9 +41,9 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
   }, [repo.path]);
 
   const identityDirty = identity.name.trim() !== savedIdentity.name || identity.email.trim() !== savedIdentity.email;
-  const preferencesDirty = draftPreferences.initialBranch.trim() !== savedPreferences.initialBranch
+  const preferencesDirty = draftTheme !== themePreference || draftPreferences.initialBranch.trim() !== savedPreferences.initialBranch
     || draftPreferences.fontSize !== savedPreferences.fontSize || draftPreferences.density !== savedPreferences.density;
-  const preferencesAtDefaults = draftPreferences.initialBranch === DEFAULT_PREFERENCES.initialBranch
+  const preferencesAtDefaults = draftTheme === 'system' && draftPreferences.initialBranch === DEFAULT_PREFERENCES.initialBranch
     && draftPreferences.fontSize === DEFAULT_PREFERENCES.fontSize && draftPreferences.density === DEFAULT_PREFERENCES.density;
 
   function changeIdentity(field: keyof GitIdentity, value: string) {
@@ -105,7 +108,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
     }
     setSavingPreferences(true); setBranchError(null); setPreferencesFeedback(null);
     try {
-      const saved = writePreferences({ ...draftPreferences, initialBranch: branch });
+      const saved = writePreferences({ ...draftPreferences, initialBranch: branch }, draftTheme);
       setDraftPreferences(saved); setSavedPreferences(saved);
       setPreferencesFeedback({ tone: 'success', text: '界面偏好已保存并立即生效。' });
       toast('界面偏好已保存', 'success');
@@ -115,13 +118,19 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
     } finally { setSavingPreferences(false); }
   }
 
+  const preview = (
+    <div className="settings-preview" role="region" aria-label="界面效果预览" data-preview-theme={draftTheme} data-preview-size={draftPreferences.fontSize} data-preview-density={draftPreferences.density}>
+      <span>效果预览</span>
+      <div><GitBranch size={16} aria-hidden="true" /><strong title={repo.branch || undefined}>{repo.branch || '分离 HEAD'}</strong><span>{repo.counts.changed} 个改动</span></div>
+      <div title={repo.head?.subject}>{repo.head?.subject || '等待首次提交'}</div>
+    </div>
+  );
+
   return (
     <div className="settings-page" data-settings-page>
       <header className="settings-page__header">
         <div>
-          <span className="eyebrow">PREFERENCES / 本机设置</span>
           <h1>设置</h1>
-          <p>配置当前仓库的 Git 身份与之后新建仓库的初始分支，并调整界面字号和显示密度。</p>
         </div>
         {onClose ? <button type="button" className="icon-btn settings-close" aria-label="关闭设置" onClick={onClose}><X size={18} /></button> : null}
       </header>
@@ -161,9 +170,21 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
             <div className="field">
               <label htmlFor={branchId}>新仓库的初始分支</label>
               <div className="settings-input-with-icon"><GitBranch size={15} aria-hidden="true" /><input id={branchId} ref={branchRef} name="initial-branch" value={draftPreferences.initialBranch} onChange={(event) => changePreferences({ initialBranch: event.target.value })} placeholder="main" autoComplete="off" spellCheck={false} aria-invalid={Boolean(branchError)} aria-describedby={branchId + '-hint' + (branchError ? ' ' + branchId + '-error' : '')} />{draftPreferences.initialBranch !== savedPreferences.initialBranch ? <span className="settings-change-dot">未保存</span> : null}</div>
-              <small id={branchId + '-hint'}>只用于之后在“新建仓库”里创建仓库；已存在仓库的分支不会被修改。</small>
+              <small id={branchId + '-hint'}>仅用于新建仓库，不改变已有分支。</small>
               {branchError ? <p id={branchId + '-error'} className="settings-field-error">{branchError}</p> : null}
             </div>
+            <fieldset className="settings-fieldset">
+              <legend>外观</legend>
+              <div className="settings-options settings-themes">
+                {(['system', 'light', 'dark'] as const).map((value) => (
+                  <label key={value} className={cn('settings-option', draftTheme === value && 'is-selected')}>
+                    <input type="radio" name="settings-theme" checked={draftTheme === value} value={value}
+                      onChange={() => { setDraftTheme(value); setPreferencesFeedback(null); }} />
+                    <strong>{value === 'system' ? '跟随系统' : value === 'light' ? '浅色' : '深色'}</strong>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
             <fieldset className="settings-fieldset" aria-describedby={fontHintId}>
               <legend>字号</legend>
               <div className="settings-options">
@@ -174,7 +195,7 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
                   </label>
                 ))}
               </div>
-              <p id={fontHintId} className="settings-hint">保存后在较宽窗口放大文字与控件；窄屏保持系统字号以避免溢出。</p>
+              <p id={fontHintId} className="settings-hint">保存后生效，适用于所有窗口宽度。</p>
             </fieldset>
             <fieldset className="settings-fieldset" aria-describedby={densityHintId}>
               <legend>显示密度</legend>
@@ -186,17 +207,19 @@ export function SettingsPage({ onClose }: { onClose?: () => void }) {
                   </label>
                 ))}
               </div>
-              <p id={densityHintId} className="settings-hint">紧凑模式会收紧导航、工具栏与表单间距，不改变关键触控目标。</p>
+              <p id={densityHintId} className="settings-hint">紧凑模式会缩小导航和工具栏间距。</p>
             </fieldset>
+            {stacked && preview}
             {preferencesFeedback ? <div className={cn('settings-feedback', 'settings-feedback--' + preferencesFeedback.tone)} role={preferencesFeedback.tone === 'error' ? 'alert' : 'status'}>{preferencesFeedback.tone === 'error' ? <CircleAlert size={16} aria-hidden="true" /> : <CircleCheck size={16} aria-hidden="true" />}<span>{preferencesFeedback.text}</span></div> : null}
             <div className="settings-form__actions">
               <button type="submit" className="btn btn--primary" disabled={!preferencesDirty || savingPreferences}>{savingPreferences ? <LoaderCircle size={16} className="spin" aria-hidden="true" /> : <Settings2 size={16} aria-hidden="true" />}{savingPreferences ? '正在保存…' : '保存界面偏好'}</button>
-              <button type="button" className="btn btn--ghost btn--small" onClick={() => { setDraftPreferences({ ...DEFAULT_PREFERENCES }); setBranchError(null); setPreferencesFeedback(null); }} disabled={preferencesAtDefaults || savingPreferences}><RotateCcw size={14} aria-hidden="true" />恢复默认值</button>
+              <button type="button" className="btn btn--ghost btn--small" onClick={() => { setDraftTheme('system'); setDraftPreferences({ ...DEFAULT_PREFERENCES }); setBranchError(null); setPreferencesFeedback(null); }} disabled={preferencesAtDefaults || savingPreferences}><RotateCcw size={14} aria-hidden="true" />恢复默认值</button>
             </div>
           </form>
         </section>
+        {!stacked && preview}
       </div>
-      <p className="settings-footnote">界面偏好只保存在这台浏览器；Git 身份只写入当前仓库的本地配置。</p>
+      <p className="settings-footnote">界面偏好保存在当前浏览器。Git 身份仅写入当前仓库。</p>
     </div>
   );
 }

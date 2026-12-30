@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
-  ArrowLeft, ArrowRight, CheckCircle2, CircleAlert, CircleDot, Clock3, ExternalLink, FileCode2, GitCommitHorizontal,
+  ArrowLeft, ArrowRight, CheckCircle2, CircleAlert, CircleDot, ExternalLink, FileCode2, GitCommitHorizontal,
   GitPullRequest, LoaderCircle, MessageSquare, RefreshCw, RotateCcw, Send,
 } from 'lucide-react';
 import { gitApi } from '../api';
@@ -352,7 +352,7 @@ export function PullRequestDetail({ repoPath, number, authenticated, onBack, onC
   const [readinessLoading, setReadinessLoading] = useState(true);
   const [readinessError, setReadinessError] = useState<string | null>(null);
   const [readinessTick, setReadinessTick] = useState(0);
-  const checks = usePullRequestChecks(repoPath, number, tick, authenticated);
+  const checks = usePullRequestChecks(repoPath, number, tick, authenticated, tab === 'checks');
 
   useEffect(() => {
     let alive = true;
@@ -504,7 +504,7 @@ export function PullRequestDetail({ repoPath, number, authenticated, onBack, onC
         <button type="button" role="tab" aria-selected={tab === 'overview'} className={cn('github-pr-tab', tab === 'overview' && 'is-active')} onClick={() => setTab('overview')}>概览</button>
         <button type="button" role="tab" aria-selected={tab === 'files'} className={cn('github-pr-tab', tab === 'files' && 'is-active')} onClick={() => setTab('files')}>文件 <span>{data.files.items.length}</span></button>
         <button type="button" role="tab" aria-selected={tab === 'commits'} className={cn('github-pr-tab', tab === 'commits' && 'is-active')} onClick={() => setTab('commits')}>提交 <span>{data.commits.items.length}</span></button>
-        <button type="button" role="tab" aria-selected={tab === 'checks'} className={cn('github-pr-tab', tab === 'checks' && 'is-active')} onClick={() => setTab('checks')}>检查 <span>{checks.data ? checks.data.checks.total : 0}</span></button>
+        <button type="button" role="tab" aria-selected={tab === 'checks'} className={cn('github-pr-tab', tab === 'checks' && 'is-active')} onClick={() => setTab('checks')}>检查 {checks.data && <span>{checks.data.checks.total}</span>}</button>
         <button type="button" role="tab" aria-selected={tab === 'threads'} className={cn('github-pr-tab', tab === 'threads' && 'is-active')} onClick={() => setTab('threads')}>讨论 <span>{threads.length}</span></button>
       </div>
       {tab === 'overview' ? (

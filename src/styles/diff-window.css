@@ -1,0 +1,32 @@
+/* Keep scroll coordinates and keyboard focus local to the same viewport. */
+.diff-window { gap: 0; container-type: inline-size; max-height: min(64vh, 760px); border: 1px solid var(--border); border-radius: 10px; background: var(--surface); overflow: hidden; }
+.diff-panel__body > .diff-window { height: 100%; max-height: none; min-height: 0; border: 0; border-radius: 0; }
+.diff-window__tools, .diff-window__hint { display: flex; align-items: center; gap: 4px; flex: none; padding: 7px 10px 2px; }
+.diff-window__search { min-width: 0; flex: 1; display: flex; align-items: center; gap: 5px; padding: 0 7px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; color: var(--muted); }
+.diff-window__search:focus-within { border-color: var(--moss); box-shadow: 0 0 0 1px var(--moss); }
+.diff-window__search input:not([type='checkbox']):not([type='radio']) { padding: 0; box-shadow: none; height: 28px; flex: 1; width: 0; min-width: 0; background: transparent; color: var(--text); font-size: 12px; outline: none; border: 0; }
+.diff-window__search input::placeholder { color: var(--muted); }
+.diff-window__tools button { background: transparent; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; min-height: 30px; min-width: 30px; padding: 0 5px; color: var(--text-2); font-size: 12px; }
+.diff-window__tools button:hover:enabled, .diff-window__tools button[aria-pressed=true] { color: var(--moss); background: var(--moss-soft); }
+.diff-window__tools button:disabled { opacity: .5; }
+.diff-window__tools .diff-window__mode { margin-left: auto; }
+.diff-window__count { color: var(--text-2); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.diff-window__hint { flex-wrap: wrap; justify-content: space-between; padding-block: 3px 7px; font-size: 11.5px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.diff-window__hint span:last-child { color: var(--moss); }
+.diff-window .diff-truncated { border-radius: 0; }
+.diff-window .diff-window__viewport, .diff-window__raw { flex: 1 1 auto; min-height: 0; overflow: auto; overflow-anchor: none; position: relative; container-type: inline-size; }
+.diff-window .diff-window__viewport:focus-visible, .diff-window__raw:focus-visible { outline-offset: -3px; }
+.diff-window__raw { margin: 0; padding: 12px; white-space: pre; font: 12px/1.7 var(--font-mono); color: var(--text); }
+.diff-window .diff-file__header, .diff-window .diff-hunk__header, .diff-window .diff-binary { position: sticky; left: 0; width: 100cqi; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.diff-window .diff-file__header { font-family: var(--font-sans); }
+.diff-window .diff-line .diff-no { padding-inline: 1px 4px !important; font-size: 11px; }
+.diff-panel.is-wrapped .diff-window .diff-select-cell { align-items: flex-start; padding-top: 6px; }
+.diff-window__file { flex: none; color: var(--text-2); background: var(--surface-2); padding: 4px 10px; font: 11px/1.5 var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--border); }
+.diff-window__hit mark { background: #ffce70; color: #39250a; border-radius: 2px; scroll-margin: 5px; }
+.diff-window__hit > * { outline: 2px solid var(--accent); outline-offset: -2px; }
+@container (max-width: 350px) {
+  .diff-window__tools { flex-wrap: wrap; gap: 2px; padding-inline: 6px; }
+  .diff-window__search { flex-basis: 100px; }
+  .diff-window__search > svg { display: none; }
+  .diff-window__hint { font-size: 11px; padding-inline: 7px; }
+}

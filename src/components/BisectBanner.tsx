@@ -78,7 +78,6 @@ export function BisectBanner() {
     );
   }
 
-  const short = state.current?.short || shortHash(state.result?.firstBad?.hash);
   return (
     <div className="op-banner bisect-banner" role="status">
       {state.result && !state.active ? <CheckCircle2 size={19} aria-hidden="true" /> : <AlertTriangle size={19} aria-hidden="true" />}

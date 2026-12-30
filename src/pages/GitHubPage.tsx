@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   ArrowDown, ArrowRight, ArrowUp, CircleAlert, CircleDot, Clock3, CloudUpload, ExternalLink, Eye, GitBranch, GitFork,
   GitPullRequest, Github, Globe2, KeyRound, LoaderCircle, Lock, LogOut, MessageSquare, PackageOpen, Plus, RefreshCw,
@@ -41,7 +41,7 @@ function authDescription(auth: GitHubAuthState): string {
     return '已复用 GitHub CLI 的登录状态，无需在 Gitrail 中重复填写令牌。';
   }
   if (auth.invalid) return '检测到的 GitHub 凭据无效或已过期。当前以匿名方式读取公开仓库；私有仓库、创建 Pull Request 和发布 Release 产物需要重新连接。';
-  return '当前为匿名访问。公开仓库可以直接浏览；私有仓库、创建 Pull Request、发布 Release 产物和更高的 API 配额需要连接 GitHub。推送仍可使用本机 Git 凭据。';
+  return '公开仓库可以直接浏览。访问私有仓库、创建拉取请求或发布版本时需要连接账号。';
 }
 
 const OAUTH_SCOPE_DESCRIPTIONS: Record<string, string> = {
@@ -508,7 +508,7 @@ function GitHubAuthModal({ oauth, onClose, onConnected }: { oauth: GitHubOAuthIn
   return (
     <ModalShell
       title="连接 GitHub"
-      description="使用 GitHub 账号授权（推荐）或个人访问令牌连接。连接后可以读取私有仓库、发布 Release 及其产物、创建 Pull Request 与推送分支。"
+      description="授权或填写令牌后，访问令牌会保存在本机 Gitrail 数据目录。断开连接只清除这里的令牌，GitHub 上的授权、CLI 和环境变量仍保留。登录不会发布代码。"
       icon={<Github size={19} aria-hidden="true" />}
       onClose={closeAuth}
       size="md"
@@ -1043,9 +1043,19 @@ function CreatePullRequestModal({
   );
 }
 
+const sections = [
+  { id: 'pulls', icon: GitPullRequest, label: '拉取请求' },
+  { id: 'issues', icon: CircleDot, label: '议题' },
+  { id: 'releases', icon: Tag, label: '版本发布' },
+] as const;
+type Section = typeof sections[number]['id'];
+
 export function GitHubPage() {
-  const { repo, version, navigate, toast, refresh, openModal, syncing } = useApp();
+  const { repo, historyVersion, navigate, toast, refresh, openModal, syncing } = useApp();
   const [data, setData] = useState<GitHubOverview | null>(null);
+  const [section, setSection] = useState<Section>('pulls');
+  const [loadedSection, setLoadedSection] = useState<Section | null>(null);
+  const summary = useRef<{ path: string; historyVersion: number; tick: number } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
@@ -1059,10 +1069,20 @@ export function GitHubPage() {
   const [selectedPull, setSelectedPull] = useState<number | null>(null);
   useEffect(() => { setSelectedPull(null); }, [repo.path]);
   useEffect(() => {
-    let alive = true;
-    setLoading(true); setError(null);
-    gitApi.githubOverview(repo.path).then((result) => {
-      if (!alive) return;
+    // The Issue board reads the selected page directly. Switching to it
+    // needs no second repository request when the metadata is still current.
+    const known = summary.current;
+    setError(null);
+    if (section === 'issues' && known?.path === repo.path && known.historyVersion === historyVersion && known.tick === tick) {
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setLoading(true);
+    gitApi.githubOverview(repo.path, section === 'issues' ? 'summary' : section, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      summary.current = result.repository && !result.error ? { path: repo.path, historyVersion, tick } : null;
+      if (result.repository && !result.error) setLoadedSection(section);
       setData((previous) => {
         // A background refresh must not tear down an open PR/Release dialog.
         // If GitHub reports a transient error, keep the last good payload and
@@ -1070,19 +1090,20 @@ export function GitHubPage() {
         // errors (missing repo, revoked access) still replace the old view.
         const transientCode = result.error?.code;
         const transient = typeof transientCode === 'string' && ['GITHUB_TIMEOUT', 'GITHUB_UNREACHABLE', 'GITHUB_BAD_RESPONSE', 'GITHUB_API_UNAVAILABLE', 'GITHUB_RATE_LIMITED'].includes(transientCode);
-        if (previous?.repository && result.remote && !result.repository && transient) {
+        if (previous?.repository && previous.repository.fullName === result.remote?.fullName &&
+          previous.auth.login === result.auth.login && previous.auth.authenticated === result.auth.authenticated && transient) {
           return { ...previous, error: result.error, rateLimit: result.rateLimit ?? previous.rateLimit, fetchedAt: result.fetchedAt };
         }
         return result;
       });
       setLoading(false);
     }).catch((caught) => {
-      if (!alive) return;
+      if (controller.signal.aborted) return;
       setError(caught instanceof Error ? caught.message : '读取 GitHub 数据失败');
       setLoading(false);
     });
-    return () => { alive = false; };
-  }, [repo.path, version, tick]);
+    return () => controller.abort();
+  }, [repo.path, historyVersion, tick, section]);
   function reload() { setPushError(null); setTick((value) => value + 1); }
   async function disconnect() {
     setDisconnecting(true);
@@ -1117,9 +1138,8 @@ export function GitHubPage() {
   return (
     <div className="page github-page">
       <PageHeader
-        eyebrow="GITHUB / 协作"
         title="GitHub 协作"
-        description="查看 GitHub 仓库、版本发布与协作动态，发布 Release 及其产物，把当前分支或整个新项目发布到 GitHub，并从当前分支发起 Pull Request。"
+        description="查看当前分支的推送状态，处理拉取请求、议题和版本发布。"
         actions={<>
           <button type="button" className="btn btn--ghost btn--small" onClick={reload} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
           {canCreate ? <button type="button" className="btn btn--primary btn--small" onClick={() => setPrOpen(true)}><Plus size={15} />新建 Pull Request</button> : null}
@@ -1136,19 +1156,20 @@ export function GitHubPage() {
             <div className="state-block github-empty">
               <span className="state-block__icon"><Github size={27} aria-hidden="true" /></span>
               <strong>这个仓库还没有关联 GitHub</strong>
-              <span>可以直接在 Gitrail 创建一个新的 GitHub 仓库并推送当前分支，也可以手动关联已有的 GitHub 远程。</span>
+              <span>已有远程地址时可以直接关联。发布新仓库需要先连接账号，再确认仓库名称和可见性。</span>
               <div className="github-empty__actions">
-                {authenticated ? (
-                  <button type="button" className="btn btn--primary btn--small" onClick={() => setPublishOpen(true)} disabled={!canPublish}><Rocket size={14} aria-hidden="true" />发布到 GitHub</button>
-                ) : (
-                  <button type="button" className="btn btn--primary btn--small" onClick={() => setAuthOpen(true)}><Github size={14} aria-hidden="true" />连接 GitHub 后发布</button>
-                )}
-                <button type="button" className="btn btn--secondary btn--small" onClick={() => navigate('remotes')}><GitBranch size={14} />前往远程仓库</button>
-                <button type="button" className="btn btn--secondary btn--small" onClick={reload}><RefreshCw size={14} />重新检测</button>
+                <button type="button" className="btn btn--primary btn--small" onClick={() => navigate('remotes')}><GitBranch size={14} />关联已有仓库</button>
+                <button type="button" className="btn btn--secondary btn--small" onClick={() => authenticated ? setPublishOpen(true) : setAuthOpen(true)} disabled={authenticated && !canPublish}><Rocket size={14} aria-hidden="true" />发布新仓库</button>
+                <button type="button" className="btn btn--ghost btn--small" onClick={reload} disabled={loading}><RefreshCw size={14} />重新检测</button>
               </div>
-              {authenticated && canPublish ? <p className="github-empty__publish-note">发布时会创建新仓库并推送当前分支 <code>{repo.branch}</code>，同时设置上游。</p> : null}
-              {publishBlockedReason ? <p className="github-empty__publish-note">{publishBlockedReason}</p> : null}
-              <code className="github-empty__command">git remote add origin https://github.com/&lt;owner&gt;/&lt;repo&gt;.git</code>
+              <p className="github-empty__publish-note">
+                {authenticated && canPublish ? <>确认发布后会创建仓库，推送当前分支 <code>{repo.branch}</code> 并设置上游。</>
+                  : publishBlockedReason || '登录仅用于授权，不会自动创建仓库或推送代码。'}
+              </p>
+              <details className="github-setup">
+                <summary>用 Git 命令关联远程仓库</summary>
+                <code className="github-empty__command">git remote add origin https://github.com/&lt;owner&gt;/&lt;repo&gt;.git</code>
+              </details>
             </div>
           )) : !data.repository ? (
             <GitHubMediaError message={dataError?.message || error || '未能读取这个 GitHub 仓库的信息。'} code={dataError?.code} onRetry={reload} />
@@ -1181,25 +1202,37 @@ export function GitHubPage() {
                     />
                   ) : null}
                   {dataError || error ? <div className="github-inline-error" role="alert"><CircleAlert size={17} aria-hidden="true" /><span>{dataError?.message || error}</span><button type="button" className="text-link" onClick={reload}>重新获取</button></div> : null}
-                  <GitHubReleaseList
-                    releases={data.releases ?? []}
-                    repository={data.repository}
-                    authenticated={data.auth.authenticated}
-                    onPublish={() => setReleaseModal({ mode: 'new' })}
-                    onAddAssets={(release) => setReleaseModal({ mode: 'assets', release })}
-                  />
-                  <div className="github-grid">
-                    <PullRequestList pullRequests={data.pullRequests} repository={data.repository} onOpenPull={(pr) => setSelectedPull(pr.number)} />
-                    <IssueBoard
-                    repoPath={repo.path}
-                    fallbackIssues={data.issues}
-                    repository={data.repository}
-                    authenticated={data.auth.authenticated}
-                    refreshToken={tick}
-                    onChanged={reload}
-                    onConnect={() => setAuthOpen(true)}
-                  />
+                  <div className="github-sections" role="group" aria-label="协作内容">
+                    {sections.map(({ id, icon: Icon, label }) => (
+                      <button key={id} type="button" data-github-section={id} aria-pressed={id === section} onClick={() => setSection(id)}>
+                        <Icon size={15} aria-hidden="true" />{label}
+                      </button>
+                    ))}
                   </div>
+                  {section === 'issues' ? (
+                    <IssueBoard
+                      key={data.repository.fullName + ':' + (data.auth.login ?? '')}
+                      repoPath={repo.path}
+                      fallbackIssues={data.issues}
+                      repository={data.repository}
+                      authenticated={data.auth.authenticated}
+                      refreshToken={tick}
+                      onChanged={reload}
+                      onConnect={() => setAuthOpen(true)}
+                    />
+                  ) : loadedSection !== section ? (
+                    !dataError && !error && <div className="state-block" role="status">正在读取{section === 'pulls' ? '拉取请求' : '版本发布'}…</div>
+                  ) : section === 'pulls' ? (
+                    <PullRequestList pullRequests={data.pullRequests} repository={data.repository} onOpenPull={(pr) => setSelectedPull(pr.number)} />
+                  ) : (
+                    <GitHubReleaseList
+                      releases={data.releases ?? []}
+                      repository={data.repository}
+                      authenticated={data.auth.authenticated}
+                      onPublish={() => setReleaseModal({ mode: 'new' })}
+                      onAddAssets={(release) => setReleaseModal({ mode: 'assets', release })}
+                    />
+                  )}
                   <footer className="github-footnote">
                     <span><ShieldCheck size={14} aria-hidden="true" />数据经 GitHub REST API 实时读取</span>
                     <span>推送由本机 Git 执行 · 不强制推送</span>
@@ -1219,7 +1252,7 @@ export function GitHubPage() {
               defaultBranch={data.repository.defaultBranch}
               repository={data.repository}
               onClose={() => setPrOpen(false)}
-              onCreated={() => { setPrOpen(false); reload(); }}
+              onCreated={() => { setPrOpen(false); setSection('pulls'); reload(); }}
             />
           ) : null}
         </>

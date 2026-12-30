@@ -81,6 +81,25 @@
 .remotes-empty { min-height: 310px; }
 
 .reflog-note { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 15px; padding: 11px 13px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-2); color: var(--text-2); font-size: 11.5px; line-height: 1.65; }
+.remote-direction {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 13px 16px;
+  background: var(--surface-2);
+  font-size: 13px;
+  color: var(--text-2);
+}
+.remote-direction strong { color: var(--text); overflow-wrap: anywhere; }
+.remote-direction span:last-child { margin-left: auto; color: var(--muted); font-size: 12px; }
+.reflog-note .text-link { margin-left: auto; flex: none; }
+.reflog-error { flex-basis: 100%; margin-left: 27px; overflow-wrap: anywhere; }
+.reflog-body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 14px; }
+.reflog-row:has(.reflog-error) { flex-wrap: wrap; }
+.reflog-row:has(.reflog-error) .reflog-row__main { flex-basis: 45%; }
 .reflog-note > svg { flex: 0 0 auto; margin-top: 1px; color: var(--moss); }
 .reflog-note strong { margin-right: 4px; color: var(--text); font-weight: 700; }
 .reflog-panel { overflow: hidden; }
@@ -98,7 +117,7 @@
 .reflog-kind { padding: 2px 6px; border-radius: 99px; background: var(--moss-soft); color: var(--moss); font-size: 9.5px; font-weight: 650; }
 .reflog-row__head strong { font-size: 12.5px; font-weight: 630; overflow-wrap: anywhere; }
 .reflog-row__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 5px; color: var(--muted); font-size: 10.5px; }
-.reflog-row__actions { display: flex; align-items: center; flex: 0 0 auto; min-height: 34px; }
+.reflog-row__actions { display: flex; align-items: center; flex: 0 0 auto; gap: 8px; min-height: 34px; max-width: 100%; flex-wrap: wrap; }
 .reflog-current { padding: 3px 8px; border-radius: 99px; background: var(--success-soft); color: var(--success); font-size: 10px; font-weight: 650; white-space: nowrap; }
 .reflog-skeleton .reflog-row { padding: 16px 0; }
 .reflog-skeleton .reflog-dot { background: var(--surface-3); border-color: var(--border-strong); }
@@ -125,7 +144,12 @@
   .reflog-row { flex-wrap: wrap; }
   .reflog-row__actions { margin-left: 27px; }
   .stash-card__actions { padding-left: 0; }
-  .reflog-note { padding: 10px 11px; }
+  .reflog-note { padding: 10px 11px; flex-wrap: wrap; }
+  .reflog-note > span { flex: 1 1 calc(100% - 28px); }
+  .reflog-note .text-link { margin-left: 25px; }
+  .remote-direction { flex-direction: column; align-items: flex-start; }
+  .remote-direction span:last-child { margin-left: 0; }
+  .reflog-row__actions { flex: 1 1 100%; }
 }
 @media (max-width: 460px) {
   .stash-card__main { padding: 12px 11px; }

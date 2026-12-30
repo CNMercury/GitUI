@@ -362,9 +362,14 @@ app.get('/api/history', wrap(async (req, res) => {
 
 app.get('/api/search', wrap(async (req, res) => {
   const root = await rootOf(req);
-  res.json(await searchRepository(root, {
+  const controller = new AbortController();
+  res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+  if (res.destroyed) return;
+  const result = await searchRepository(root, {
     q: req.query.q, scope: req.query.scope, mergesOnly: req.query.mergesOnly, limit: req.query.limit, skip: req.query.skip,
-  }));
+    signal: controller.signal,
+  });
+  if (!controller.signal.aborted) res.json(result);
 }));
 
 app.get('/api/file-history', wrap(async (req, res) => {
@@ -412,7 +417,12 @@ app.get('/api/tags', wrap(async (req, res) => {
 
 app.get('/api/remotes', wrap(async (req, res) => {
   const root = await rootOf(req);
-  res.json({ remotes: await listRemotes(root) });
+  const [remotes, lastFetch] = await Promise.all([
+    listRemotes(root),
+    getGitDir(root).then((dir) => fsp.lstat(path.join(dir, 'FETCH_HEAD')))
+      .then((file) => file.isFile() && file.size ? file.mtime.toISOString() : null).catch(() => null),
+  ]);
+  res.json({ remotes, lastFetch });
 }));
 
 app.get('/api/stashes', wrap(async (req, res) => {
@@ -422,7 +432,7 @@ app.get('/api/stashes', wrap(async (req, res) => {
 
 app.get('/api/stashes/diff', wrap(async (req, res) => {
   const root = await rootOf(req);
-  res.json(await getStashDiff(root, String(req.query.ref || '')));
+  res.json(await getStashDiff(root, String(req.query.ref || ''), req.query.expectedHash));
 }));
 
 app.get('/api/reflog', wrap(async (req, res) => {
@@ -674,7 +684,7 @@ app.post('/api/sync', wrap(async (req, res) => {
 app.get('/api/github/overview', wrap(async (req, res) => {
   await oauthStateReady;
   const root = await rootOf(req);
-  res.json(await github.overview(root));
+  res.json(await github.overview(root, req.query.section));
 }));
 
 app.post('/api/github/session', wrap(async (req, res) => {
@@ -868,7 +878,7 @@ app.post('/api/stashes/create', wrap(async (req, res) => {
 }));
 
 app.post('/api/stashes/action', wrap(async (req, res) => {
-  const result = await mutate(req, (root) => stashAction(root, req.body?.ref, req.body?.action));
+  const result = await mutate(req, (root) => stashAction(root, req.body?.ref, req.body?.action, req.body?.expectedHash));
   res.json({ ok: true, ...result });
 }));
 
@@ -946,7 +956,9 @@ if (hasBundledUi) {
 } else if (fs.existsSync(path.join(distDir, 'index.html'))) {
   app.use(express.static(distDir, { index: false, maxAge: 'no-cache' }));
   app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api')) return res.sendFile(path.join(distDir, 'index.html'));
+    if (req.path.startsWith('/assets/')) return res.status(404).type('text/plain').send('Not found');
+    // A hidden parent of the install directory is not a requested dotfile.
+    if (req.method === 'GET' && !req.path.startsWith('/api')) return res.sendFile('index.html', { root: distDir });
     return next();
   });
 } else {

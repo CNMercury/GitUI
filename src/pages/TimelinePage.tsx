@@ -19,7 +19,7 @@ import { RebaseBackupNotice } from '../components/RebaseBackupNotice';
 
 function TimelineSkeleton() {
   return (
-    <div className="timeline-skeleton" aria-label="正在加载提交时间线">
+    <div className="timeline-skeleton" role="status" aria-label="正在加载提交时间线">
       {Array.from({ length: 6 }).map((_, index) => (
         <div className="timeline-skeleton__row" key={index}>
           <span className="timeline-skeleton__node" />
@@ -212,6 +212,12 @@ export function TimelinePage() {
     try {
       const next = await gitApi.search(repo.path, { q: searchQuery, scope, mergesOnly, limit: 100, skip: searchSkipRef.current, signal: controller.signal });
       if (generation !== searchGenerationRef.current || controller.signal.aborted) return;
+      if (next.revision !== searchResult.revision || next.total !== searchResult.total) {
+        searchKeyRef.current = null;
+        setSearchTick((value) => value + 1);
+        toast('仓库历史已变化，正在重新读取搜索结果。', 'info');
+        return;
+      }
       searchSkipRef.current = next.skip + next.commits.length;
       setSearchResult((previous) => {
         if (!previous || generation !== searchGenerationRef.current) return previous;

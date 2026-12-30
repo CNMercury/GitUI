@@ -3,12 +3,12 @@ import { ArrowDown, ArrowUp, CircleAlert, Cloud, GitBranch, Github, LoaderCircle
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type { BranchesResponse, RemoteInfo } from '../types';
-import { cn, relativeTime } from '../lib/format';
+import { absoluteTime, cn, relativeTime } from '../lib/format';
 import { capabilityOf, combined, when, actionTitle } from '../lib/capabilities';
 import { ModalShell } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
 
-interface RemoteData { remotes: RemoteInfo[]; branches: BranchesResponse; }
+interface RemoteData { lastFetch: string | null; remotes: RemoteInfo[]; branches: BranchesResponse; }
 
 function AddRemoteModal({ onClose }: { onClose: () => void }) {
   const { repo, refresh, toast, closeModal } = useApp();
@@ -40,7 +40,7 @@ function AddRemoteModal({ onClose }: { onClose: () => void }) {
 }
 
 export function RemotesPage() {
-  const { repo, version, refresh, toast, confirm, runSync, syncing, navigate, openModal } = useApp();
+  const { repo, historyVersion, refresh, toast, confirm, runSync, syncing, navigate, openModal } = useApp();
   const [data, setData] = useState<RemoteData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -48,9 +48,9 @@ export function RemotesPage() {
   const [addOpen, setAddOpen] = useState(false);
   useEffect(() => {
     let alive = true; setLoading(true); setError(null);
-    Promise.all([gitApi.remotes(repo.path), gitApi.branches(repo.path)]).then(([remoteResult, branchResult]) => { if (!alive) return; setData({ remotes: remoteResult.remotes, branches: branchResult }); setLoading(false); }).catch((caught) => { if (!alive) return; setError(caught instanceof Error ? caught.message : '读取远程仓库失败'); setData(null); setLoading(false); });
+    Promise.all([gitApi.remotes(repo.path), gitApi.branches(repo.path)]).then(([remoteResult, branchResult]) => { if (!alive) return; setData({ lastFetch: remoteResult.lastFetch, remotes: remoteResult.remotes, branches: branchResult }); setLoading(false); }).catch((caught) => { if (!alive) return; setError(caught instanceof Error ? caught.message : '读取远程仓库失败'); setData(null); setLoading(false); });
     return () => { alive = false; };
-  }, [repo.path, version, tick]);
+  }, [repo.path, historyVersion, tick]);
   function remove(remote: RemoteInfo) {
     confirm({
       title: '移除远程 ' + remote.name + '？',
@@ -75,12 +75,11 @@ export function RemotesPage() {
   return (
     <div className="page remotes-page">
       <PageHeader
-        eyebrow="REMOTES / 远程同步"
-        title="远程仓库"
-        description="让本地历史与世界同步。拉取只采用安全快进；安全强推只针对当前已配置上游，并需先确认 lease 与将被覆盖的远端提交。"
+        title="远程"
+        description={remotes.length ? '按本机最近获取的引用比较，拉取仅允许快进。' : undefined}
         actions={<>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
-          <button type="button" className="btn btn--primary btn--small" onClick={() => setAddOpen(true)} disabled={!writeCap.enabled} title={writeCap.reason || '添加远程仓库'}><Plus size={15} />添加远程</button>
+          <button type="button" className="btn btn--ghost btn--small" onClick={() => void refresh()} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
+          {remotes.length > 0 && <button type="button" className="btn btn--primary btn--small" onClick={() => setAddOpen(true)} disabled={!writeCap.enabled} title={writeCap.reason || '添加远程仓库'}><Plus size={15} />添加远程</button>}
         </>}
       />
       {loading && !data ? (
@@ -90,9 +89,14 @@ export function RemotesPage() {
       ) : data ? (
         <>
           {remotes.length === 0 ? (
-            <div className="state-block remotes-empty"><span className="state-block__icon"><Cloud size={27} /></span><strong>还没有配置远程仓库</strong><span>加上一个远程地址，就可以和其他人、其他机器分享你的版本历史。</span><button type="button" className="btn btn--primary btn--small" onClick={() => setAddOpen(true)} disabled={!writeCap.enabled} title={writeCap.reason || '添加远程仓库'}><Plus size={15} />添加远程仓库</button></div>
+            <div className="state-block remotes-empty"><span className="state-block__icon"><Cloud size={27} /></span><strong>还没有配置远程仓库</strong><span>添加已有仓库的地址后，可以获取远程更新。添加地址不会推送本地提交。</span><button type="button" className="btn btn--primary btn--small" onClick={() => setAddOpen(true)} disabled={!writeCap.enabled} title={writeCap.reason || '添加远程仓库'}><Plus size={15} />添加远程仓库</button></div>
           ) : (
             <div className="remote-card-list">
+              <section className="remote-direction" aria-label="当前分支同步状态">
+                <strong>{repo.branch || '分离 HEAD'} {repo.upstream && <>↔ {repo.upstream}</>}</strong>
+                <span>{repo.upstreamGone ? '上游已不存在' : repo.upstream ? '本地领先 ' + repo.ahead + ' · 落后 ' + repo.behind : '当前分支没有关联上游'}</span>
+                <span title="本工作树 FETCH_HEAD 的最近更新时间">{data.lastFetch ? '本工作树最近获取 · ' + absoluteTime(data.lastFetch) : '暂无本地获取记录'}</span>
+              </section>
               {remotes.map((remote) => {
                 const related = remoteBranches.filter((branch) => branch.remote === remote.name);
                 return (
@@ -119,6 +123,7 @@ export function RemotesPage() {
               })}
             </div>
           )}
+          {remotes.length > 0 && <>
           <section className="paper-panel tracking-card" aria-labelledby="tracking-heading">
             <header className="panel-head"><div><span className="section-label">UPSTREAM TRACKING</span><h2 id="tracking-heading">本地分支的上游</h2></div><span className="panel-head__hint">同步前先了解领先与落后</span></header>
             {branches.length === 0 ? <div className="panel-empty">完成第一次提交后，这里会显示分支和上游的关系。</div> : (
@@ -135,7 +140,8 @@ export function RemotesPage() {
               </tbody></table></div>
             )}
           </section>
-          <div className="remotes-note"><ArrowDown size={15} /><span><strong>关于拉取：</strong>Gitrail 使用 <code>git pull --ff-only</code>，只在能直接快进时更新当前分支。若本地与远程已经分叉，会提示你先在分支页完成整合。</span></div>
+          <div className="remotes-note"><ArrowDown size={15} /><span>快进拉取只在本地可以直接前移时更新分支。安全强推会先核对上游和可能被覆盖的提交，需要另外确认。</span></div>
+          </>}
         </>
       ) : null}
       {addOpen ? <AddRemoteModal onClose={() => setAddOpen(false)} /> : null}

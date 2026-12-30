@@ -186,9 +186,9 @@ export const gitApi = {
   diff: (path: string, file: string, staged: boolean, signal?: AbortSignal) => get<DiffResponse>('/diff', { path, file, staged: staged ? 1 : 0 }, { signal }),
   branches: (path: string) => get<BranchesResponse>('/branches', { path }),
   tags: (path: string) => get<{ tags: TagInfo[] }>('/tags', { path }),
-  remotes: (path: string) => get<{ remotes: RemoteInfo[] }>('/remotes', { path }),
+  remotes: (path: string) => get<{ remotes: RemoteInfo[]; lastFetch: string | null }>('/remotes', { path }),
   stashes: (path: string) => get<{ stashes: StashInfo[] }>('/stashes', { path }),
-  stashDiff: (path: string, ref: string) => get<StashDiff>('/stashes/diff', { path, ref }),
+  stashDiff: (path: string, ref: string, expectedHash: string) => get<StashDiff>('/stashes/diff', { path, ref, expectedHash }),
   reflog: (path: string, limit = 80) => get<{ entries: ReflogEntry[] }>('/reflog', { path, limit }),
   stage: (path: string, files: string[] = []) => post<ActionResponse>('/stage', { path, files }),
   unstage: (path: string, files: string[] = []) => post<ActionResponse>('/unstage', { path, files }),
@@ -229,7 +229,8 @@ export const gitApi = {
   lfsStatus: (path: string) => get<LfsStatus>('/lfs/status', { path }),
   startLfs: (path: string, action: LfsAction, remoteName?: string) => post<TaskStartedResponse>('/lfs/' + action, { path, ...(remoteName ? { remoteName } : {}) }),
 
-  githubOverview: (path: string) => get<GitHubOverview>('/github/overview', { path }),
+  githubOverview: (path: string, section: 'all' | 'pulls' | 'summary' | 'releases', signal?: AbortSignal) =>
+    get<GitHubOverview>('/github/overview', { path, section }, { signal }),
   connectGitHub: (token: string) => post<GitHubConnectResponse>('/github/session', { token }),
   disconnectGitHub: () => post<GitHubDisconnectResponse>('/github/disconnect', {}),
   githubBranches: (path: string) => get<GitHubBranchesResponse>('/github/branches', { path }),
@@ -270,7 +271,7 @@ export const gitApi = {
     return requestRaw<GitHubReleaseAssetResponse>('/api/github/releases/assets?' + query.toString(), file, file.type || 'application/octet-stream');
   },
   createStash: (path: string, payload: { message: string; includeUntracked: boolean }) => post<ActionResponse>('/stashes/create', { path, ...payload }),
-  stashAction: (path: string, ref: string, action: 'pop' | 'apply' | 'drop') => post<ActionResponse>('/stashes/action', { path, ref, action }),
+  stashAction: (path: string, ref: string, action: 'pop' | 'apply' | 'drop', expectedHash: string) => post<ActionResponse>('/stashes/action', { path, ref, action, expectedHash }),
   submodules: (path: string) => get<SubmodulesOverview>('/submodules', { path }),
   initSubmodules: (path: string, paths: string[]) => post<SubmoduleActionResult>('/submodules/init', { path, paths }),
   updateSubmodules: (path: string, paths: string[], recursive = false) => post<SubmoduleActionResult>('/submodules/update', { path, paths, recursive }),

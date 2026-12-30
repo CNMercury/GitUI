@@ -274,6 +274,8 @@ function closeDialog() { const button = openDialog()?.querySelector('.modal__clo
 try {
   await import(pathToFileURL(path.join(ROOT, 'dist', 'assets', jsName)).href + '?t=' + Date.now());
   await waitFor(() => Boolean(document.querySelector('.github-page .github-repo-card')), 60000, 'GitHub page with repository');
+  equal(calls.issueList.length, 0, 'no issue requests on PR overview');
+  document.querySelector('[data-github-section=issues]').click();
   await waitFor(() => document.querySelectorAll('.github-issues-card .github-row--issue').length === 10, 15000, 'paginated issue list page 1');
   console.log('Issue list loaded for anonymous access');
 

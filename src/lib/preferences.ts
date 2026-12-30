@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 
+export const THEME_KEY = 'gitrail.theme';
+export type ThemePreference = 'light' | 'dark' | 'system';
+export function readTheme(): ThemePreference {
+  try {
+    const value = window.localStorage.getItem(THEME_KEY);
+    if (value === 'light' || value === 'dark') return value;
+  } catch {}
+  return 'system';
+}
+
 export const PREFERENCES_KEY = 'gitrail.preferences';
 export const PREFERENCES_EVENT = 'gitrail:preferences';
 export type FontSizePreference = 'default' | 'large' | 'xlarge';
@@ -65,11 +75,29 @@ export function applyPreferences(preferences: UserPreferences = readPreferences(
   root.dataset.density = preferences.density;
 }
 
-export function writePreferences(next: UserPreferences): UserPreferences {
+export function writePreferences(next: UserPreferences, theme?: ThemePreference): UserPreferences {
   const saved = normalizePreferences(next);
+  let previousTheme: string | null = null;
+  let wroteTheme = false;
   try {
+    if (theme !== undefined) {
+      previousTheme = window.localStorage.getItem(THEME_KEY);
+      if (previousTheme !== theme) {
+        window.localStorage.setItem(THEME_KEY, theme);
+        wroteTheme = true;
+      }
+    }
     window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify(saved));
   } catch {
+    // Keep compatibility with both existing keys, including on quota failures.
+    if (wroteTheme) {
+      try {
+        if (previousTheme === null) window.localStorage.removeItem(THEME_KEY);
+        else window.localStorage.setItem(THEME_KEY, previousTheme);
+      } catch {
+        throw new Error('保存中断，无法还原浏览器中的外观设置。请检查本地存储后重试。');
+      }
+    }
     throw new Error('浏览器未能保存界面偏好（本地存储不可用或空间不足），本次更改未生效。请检查隐私设置后重试。');
   }
   applyPreferences(saved);

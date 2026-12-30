@@ -70,7 +70,6 @@ export function SubmodulesPage() {
   const [data, setData] = useState<SubmodulesOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tick, setTick] = useState(0);
   const [busy, setBusy] = useState<BusyKey>(null);
   const [recursive, setRecursive] = useState(false);
   const [actionError, setActionError] = useState<{ message: string; detail: string | null } | null>(null);
@@ -88,7 +87,7 @@ export function SubmodulesPage() {
       setData(null); setLoading(false);
     });
     return () => { alive = false; };
-  }, [repo.path, version, tick]);
+  }, [repo.path, version]);
 
   async function runAction(key: string, action: () => Promise<SubmoduleActionResult>, successMessage: (result: SubmoduleActionResult) => string) {
     if (busy !== null) return;
@@ -144,22 +143,27 @@ export function SubmodulesPage() {
     });
   }
 
-  function refreshAll() { setTick((value) => value + 1); void refresh(); }
-  const entries = data?.entries ?? [];
+  function refreshAll() { void refresh(); }
+  function priority(entry: SubmoduleEntry) {
+    if (entry.state === 'conflict') return 0;
+    if (!entry.configured || entry.issues.length) return 1;
+    if (entry.dirty.dirty || entry.commitMismatch) return 2;
+    return entry.state === 'initialized' ? 4 : 3;
+  }
+  const entries = [...(data?.entries ?? [])].sort((a, b) => priority(a) - priority(b));
   const summary = data?.summary;
   const locked = busy !== null;
 
   return (
     <div className="page submodules-page">
       <PageHeader
-        eyebrow="SUBMODULES / 子模块"
         title="子模块"
-        description="子模块是指向另一个仓库固定提交的 gitlink。Gitrail 只在你明确触发时初始化、更新、同步或移除，默认不递归，也不会把子模块内容当作普通文件读取或覆盖。"
+        description={entries.length ? '优先显示需要处理的子模块。更新默认只作用于选中的模块。' : undefined}
         actions={<>
-          <label className="submodule-recursive" title="默认关闭；启用后只递归更新已经初始化的嵌套子模块，不会自动初始化它们。">
+          {entries.length > 0 && <label className="submodule-recursive" title="默认关闭；启用后只递归更新已经初始化的嵌套子模块，不会自动初始化它们。">
             <input type="checkbox" checked={recursive} onChange={(event) => setRecursive(event.target.checked)} disabled={!data?.recursion.supported} />
             <span>递归更新嵌套子模块</span>
-          </label>
+          </label>}
           <button type="button" className="btn btn--ghost btn--small" onClick={refreshAll} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
         </>}
       />
@@ -182,7 +186,7 @@ export function SubmodulesPage() {
         <div className="state-block state-block--error"><CircleAlert size={26} /><strong>无法读取子模块状态</strong><span>{error}</span><button type="button" className="btn btn--secondary btn--small" onClick={refreshAll}>重新加载</button></div>
       ) : data ? (
         <>
-          {summary ? (
+          {summary && entries.length > 0 ? (
             <div className="submodule-summary" aria-label="子模块状态汇总">
               <span className="submodule-stat"><small>子模块</small><strong>{summary.total}</strong></span>
               <span className="submodule-stat submodule-stat--ok"><small>已就绪</small><strong>{summary.initialized}</strong></span>
@@ -199,7 +203,7 @@ export function SubmodulesPage() {
             <div className="state-block submodules-empty">
               <span className="state-block__icon"><Boxes size={27} /></span>
               <strong>当前仓库没有子模块</strong>
-              <span>子模块在父仓库中以 160000 模式的 gitlink 记录，并通常在 .gitmodules 中声明地址。添加子模块后，这里会显示配置、检出状态与提交偏差。</span>
+              <span>在父仓库添加子模块并提交 .gitmodules 后，可在这里检查配置和检出的提交。</span>
             </div>
           ) : (
             <div className="submodule-card-list">
@@ -290,7 +294,7 @@ export function SubmodulesPage() {
             </div>
           )}
 
-          <section className="paper-panel submodule-config" aria-labelledby="submodule-config-heading">
+          {(entries.length > 0 || data.gitmodules.exists || data.gitmodules.unsafe || data.issues.length > 0) && <section className="paper-panel submodule-config" aria-labelledby="submodule-config-heading">
             <header className="panel-head">
               <div><span className="section-label">GITMODULES</span><h2 id="submodule-config-heading">.gitmodules 配置</h2></div>
               <span className="panel-head__hint">{data.gitmodules.unsafe ? '不安全文件，已拒绝读取' : data.gitmodules.exists ? (data.gitmodules.truncated ? '仅展示前 32 KB' : '只读展示') : '文件不存在'}</span>
@@ -303,7 +307,7 @@ export function SubmodulesPage() {
             {data.issues.length > 0 ? (
               <ul className="submodule-issues">{data.issues.map((issue, index) => <li key={issue.code + ':' + index}><code>{issue.code}</code><span>{issue.message}</span></li>)}</ul>
             ) : null}
-          </section>
+          </section>}
 
           <div className="submodules-note">
             <ShieldCheck size={15} aria-hidden="true" />

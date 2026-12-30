@@ -59,7 +59,7 @@
 .diff-panel__meta > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diff-totals { display: inline-flex; flex: 0 0 auto; gap: 6px; }
 .diff-totals b { font-weight: 650; }
-.diff-panel__body { flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: 11px 11px 14px; }
+.diff-panel__body { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; padding: 11px 11px 14px; }
 .diff-empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 410px; padding: 60px 24px; text-align: center; }
 .diff-empty-state__icon { display: grid; place-items: center; width: 60px; height: 60px; margin-bottom: 3px; border-radius: 18px; background: var(--success-soft); color: var(--success); }
 .diff-empty-state h2 { font-size: 18px; }
@@ -245,9 +245,12 @@
 .diff-panel .diff-panel__meta .wrap-toggle { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; padding: 2px 6px; border-radius: 6px; }
 .diff-panel .wrap-toggle[aria-pressed=true] { background: var(--moss-soft); }
 .diff-panel .file-options { width: 30px; height: 30px; }
-.diff-panel .diff-panel__body:not(.diff-panel__body--conflict) { overflow: auto; padding: 0; }
+.diff-panel .diff-panel__body:not(.diff-panel__body--conflict) { overflow: auto; padding: 0; container-type: inline-size; }
 .diff-panel__body:focus-visible { outline-offset: -3px; }
 .diff-panel__body > .diff-view > .diff-file { border: 0; border-radius: 0; }
+/* The panel body owns both scroll axes for ordinary diffs. */
+.diff-panel__body > .diff-view:not(.diff-window) > .diff-file { overflow: visible; }
+.diff-panel__body > .diff-view:not(.diff-window) .diff-scroll { overflow: visible; container-type: normal; }
 .diff-panel__body > .diff-view .diff-hunk__lines { padding: 0; }
 .diff-panel .diff-scroll { container-type: inline-size; }
 /* Keep hunk actions visible while scrolling across a long line of code. */
@@ -347,7 +350,7 @@ body.has-commit-drawer .toast-stack { z-index: 89; }
 .changes-layout .commit-panel.is-open { position: fixed; top: 0; bottom: 0; right: 0; z-index: 94; width: min(400px, 100%); height: var(--viewport); border-radius: 14px 0 0 14px; box-shadow: var(--shadow-lg); }
 .commit-panel.is-open .commit-footer { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
 @media (max-width: 599px) {
-  .changes-page { --viewport: 100dvh; }
+
   .commit-panel.is-open .commit-shortcut { display: none; }
   .commit-panel.is-open .commit-submit { min-height: 46px; }
   .commit-panel.is-open .field :is(input, textarea) { font-size: 16px; }

@@ -182,13 +182,12 @@ export function LfsPage() {
   return (
     <div className="page lfs-page">
       <PageHeader
-        eyebrow="GIT LFS / 大文件存储"
         title="Git LFS"
-        description="查看当前仓库的 LFS 跟踪规则、已跟踪文件与缺失对象；只执行安全的状态查看和对象获取。"
+        description="检查当前检出的跟踪规则、指针文件和本地对象。"
         actions={<button type="button" className="btn btn--ghost btn--small" onClick={() => setTick((value) => value + 1)} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} aria-hidden="true" />刷新</button>}
       />
       {loading && !data ? (
-        <div className="lfs-skeleton" aria-busy="true" aria-label="正在读取 Git LFS 状态">
+        <div className="lfs-skeleton" role="status" aria-busy="true" aria-label="正在读取 Git LFS 状态">
           <span className="skeleton lfs-skeleton__summary" />
           <span className="skeleton lfs-skeleton__panel" />
           <span className="skeleton lfs-skeleton__panel" />
@@ -224,8 +223,10 @@ export function LfsPage() {
               <span className={cn('lfs-overview__mark', missingCount > 0 && 'is-warning')}>{missingCount > 0 ? <CircleAlert size={24} aria-hidden="true" /> : <ShieldCheck size={24} aria-hidden="true" />}</span>
               <div>
                 <span className="section-label">STATUS / 当前检出</span>
-                <h2 id="lfs-overview-title">{missingCount > 0 ? '缺少 ' + missingCount + ' 个 LFS 对象' : '所有 LFS 对象都已在本地'}</h2>
-                <p>{missingCount > 0 ? '获取缺失对象只把对象下载到本机 LFS 缓存，不会修改工作区文件。' : '本地缓存已包含当前检出引用所需的全部 LFS 对象；仍可在需要时重新拉取并检出指针文件。'}</p>
+                <h2 id="lfs-overview-title">{fileCount === 0 ? (data.summary.patterns ? '已配置规则，当前没有 LFS 文件' : '当前检出未使用 Git LFS')
+                  : missingCount > 0 ? '缺少 ' + missingCount + ' 个 LFS 对象' : '所有 LFS 对象都已在本地'}</h2>
+                <p>{fileCount === 0 ? 'Git LFS 已安装。添加并提交受跟踪的文件后，这里会显示对象状态。'
+                  : missingCount > 0 ? '获取缺失对象只下载到本机缓存。拉取并检出还会替换未修改的指针文件。' : '当前检出所需的对象已在本机缓存中。'}</p>
               </div>
             </div>
             <dl className="lfs-stats">
@@ -235,11 +236,12 @@ export function LfsPage() {
               <div className={cn(missingCount > 0 && 'is-warning')}><dt>缺失对象</dt><dd>{missingCount}</dd></div>
             </dl>
           </section>
-          <section className="paper-panel lfs-actions" aria-labelledby="lfs-actions-title">
+          {(fileCount > 0 || actionBusy) && <section className="paper-panel lfs-actions" aria-labelledby="lfs-actions-title">
             <header className="panel-head">
               <div><span className="section-label">FETCH / PULL</span><h2 id="lfs-actions-title">获取 LFS 对象</h2></div>
               <span className="panel-head__hint">远程获取 · 不上传、不迁移、不修改跟踪规则</span>
             </header>
+            {!data.remotes.length && !actionBusy ? <p className="lfs-actions__note">尚未配置远程仓库，请先在远程页设置对象来源。</p> : <>
             <div className="lfs-actions__row">
               <div className="field lfs-remote">
                 <label htmlFor="lfs-remote">远程仓库</label>
@@ -254,6 +256,7 @@ export function LfsPage() {
               </div>
             </div>
             <p className="lfs-actions__note"><Info size={14} aria-hidden="true" /><span>“获取缺失对象”只下载到本机缓存；“拉取并检出”会在下载后只替换工作区中未修改的 LFS 指针文件，本地已修改的文件会被跳过。</span></p>
+            </>}
             {actionBusy && task ? (
               <div className="lfs-task" role="status" aria-live="polite">
                 <div className="lfs-task__head">
@@ -269,9 +272,9 @@ export function LfsPage() {
                 </div>
               </div>
             ) : null}
-          </section>
-          <div className="lfs-panels">
-            <section className="paper-panel lfs-panel" aria-labelledby="lfs-missing-title">
+          </section>}
+          {(fileCount > 0 || data.summary.patterns > 0) && <div className="lfs-panels">
+            {fileCount > 0 && <section className="paper-panel lfs-panel" aria-labelledby="lfs-missing-title">
               <header className="panel-head">
                 <div><span className="section-label">MISSING OBJECTS</span><h2 id="lfs-missing-title">缺失对象 <span>{missingCount}</span></h2></div>
                 <span className="panel-head__hint">当前检出引用所需、本地缓存中尚不存在的对象</span>
@@ -284,7 +287,7 @@ export function LfsPage() {
                   {data.missingTruncated ? <p className="lfs-truncated">仅显示前 {data.limit} 个缺失对象，共 {missingCount} 个。完整列表请使用命令行查看。</p> : null}
                 </>
               )}
-            </section>
+            </section>}
             <section className="paper-panel lfs-panel" aria-labelledby="lfs-patterns-title">
               <header className="panel-head">
                 <div><span className="section-label">TRACKING PATTERNS</span><h2 id="lfs-patterns-title">跟踪规则 <span>{data.summary.patterns}</span></h2></div>
@@ -305,22 +308,15 @@ export function LfsPage() {
                 </>
               )}
             </section>
-          </div>
-          <section className="paper-panel lfs-panel" aria-labelledby="lfs-files-title">
+          </div>}
+          {fileCount > 0 && <section className="paper-panel lfs-panel" aria-labelledby="lfs-files-title">
             <header className="panel-head">
               <div><span className="section-label">TRACKED FILES</span><h2 id="lfs-files-title">LFS 文件 <span>{data.summary.files}</span></h2></div>
               <span className="panel-head__hint">当前检出引用中的已跟踪文件，缺失项排在最前</span>
             </header>
-            {data.files.length === 0 ? (
-              <div className="lfs-empty"><Package size={22} aria-hidden="true" /><div><strong>当前检出中没有 LFS 文件</strong><span>添加并提交受 LFS 跟踪的文件后，它们会出现在这里。</span></div></div>
-            ) : (
-              <>
                 <ul className="lfs-list" aria-label="Git LFS 跟踪文件">{data.files.map((file) => <LfsFileRow key={file.oid + ':' + file.path} file={file} missing={!file.downloaded} />)}</ul>
                 {data.truncated ? <p className="lfs-truncated">仅显示前 {data.limit} 个文件，共 {fileCount} 个。完整列表请使用命令行查看。</p> : null}
-              </>
-            )}
-          </section>
-          <p className="lfs-footnote"><ShieldCheck size={14} aria-hidden="true" /><span>Gitrail 只通过参数数组调用 Git / git-lfs；不会自动下载安装 git-lfs，不会上传对象、托管凭据或自动迁移文件，也会拒绝仓库本地配置的自定义 LFS 传输代理。</span></p>
+          </section>}
         </>
       ) : null}
     </div>

@@ -7,6 +7,7 @@ import { ApiError, gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import type { RebaseBackup } from '../types';
 import { PageHeader } from '../components/PageHeader';
+import { capabilityOf } from '../lib/capabilities';
 import { DiffView } from '../components/DiffView';
 import { cn, relativeTime, absoluteTime } from '../lib/format';
 import {
@@ -219,7 +220,6 @@ export function RecoveryPage() {
   }, [expandedStash, repo.path, version, detailNonce]);
 
   async function reload() {
-    setTick((value) => value + 1);
     await refresh();
   }
 
@@ -292,7 +292,7 @@ export function RecoveryPage() {
   }
 
   async function applyStash(stash: RecoveryStash, drop: boolean) {
-    if (pending !== null) return;
+    if (busy || repo.operation || repo.counts.conflicted) return;
     setPending((drop ? 'pop:' : 'apply:') + stash.hash);
     try {
       await recoveryApi.restoreStash(repo.path, stash.hash, drop);
@@ -310,7 +310,7 @@ export function RecoveryPage() {
     confirm({
       title: '删除这条自动储藏？',
       description: '储藏 ' + stash.ref + ' 中保存的更改会被永久丢弃，无法恢复。',
-      details: <p className="confirm-note">如果只是想恢复改动，请使用“恢复并移除”或“仅应用”。</p>,
+      details: <p className="confirm-note">如果只是想恢复改动，请使用“应用成功后移除”或“应用并保留”。</p>,
       tone: 'danger',
       confirmLabel: '删除储藏',
       action: async () => {
@@ -322,14 +322,112 @@ export function RecoveryPage() {
     });
   }
 
-  const busy = pending !== null;
+  const busy = pending !== null || loading || !capabilityOf(repo, 'write').enabled;
+  const records = [
+    ...(overview?.backups ?? []).map((backup) => ({ kind: 'rollback' as const, backup, date: backup.at })),
+    ...(rebaseError ? [] : rebaseBackups ?? []).map((backup) => ({ kind: 'rebase' as const, backup, date: backup.at })),
+    ...(overview?.autoStashes ?? []).map((stash) => ({ kind: 'stash' as const, stash, date: stash.date })),
+  ].sort((a, b) => (Date.parse(b.date || '') || 0) - (Date.parse(a.date || '') || 0));
+
+  function renderRollback(backup: RecoveryBackup) {
+    const isExpanded = expandedBackup === backup.ref;
+    return (
+      <article className={cn('recovery-card', 'recovery-card--backup', isExpanded && 'is-expanded')} key={backup.ref} data-backup-ref={backup.ref}>
+        <div className="recovery-card__main">
+          <div className="recovery-card__icon"><History size={18} aria-hidden="true" /></div>
+          <div className="recovery-card__copy">
+            <div className="recovery-card__eyebrow">
+              <span className="recovery-mode">回退 · {backup.mode ? MODE_LABEL[backup.mode] : '旧版备份'}</span>
+              <span>{backup.previousBranch ? '分支 ' + backup.previousBranch : '分离 HEAD'}</span>
+              <time title={backup.at ? absoluteTime(backup.at) : undefined} dateTime={backup.at || undefined}>{backup.at ? relativeTime(backup.at) : '时间未知'}</time>
+            </div>
+            <h3><span>原 HEAD <code>{backup.oldShort}</code></span><span className="recovery-arrow" aria-hidden="true">→</span><span>回退到 <code>{backup.newShort || '—'}</code></span></h3>
+            <p className="recovery-card__subject">{backup.oldSubject || '（无法读取原提交信息）'}</p>
+            <small>{backup.oldAuthor ? backup.oldAuthor + ' · ' : ''}{backup.oldDate ? absoluteTime(backup.oldDate) : ''} · <code>{backup.id}</code></small>
+            <div className="recovery-card__badges">
+              {backup.canRestore ? <span className="recovery-pill recovery-pill--ok"><ShieldCheck size={13} aria-hidden="true" />可恢复</span> : backup.hasMetadata ? <span className="recovery-pill recovery-pill--warn"><ShieldAlert size={13} aria-hidden="true" />需要处理</span> : <span className="recovery-pill recovery-pill--muted">缺少元数据</span>}
+              {backup.autoStash ? <span className={cn('recovery-pill', backup.autoStashAvailable ? 'recovery-pill--info' : 'recovery-pill--warn')}><Archive size={13} aria-hidden="true" />{backup.autoStashAvailable ? '含自动储藏' : '自动储藏不可用'}</span> : null}
+            </div>
+          </div>
+          <div className="recovery-card__actions">
+            <button type="button" className="btn btn--primary btn--small" onClick={() => { void restore(backup); }} disabled={!backup.canRestore || busy} title={backup.canRestore ? '恢复原 HEAD、暂存区和未提交更改' : '当前状态不满足恢复条件，请查看下方保护提示'}>{pending === 'restore:' + backup.ref ? <LoaderCircle size={14} className="spin" /> : <RotateCcw size={14} />}恢复此备份</button>
+            <button type="button" className="btn btn--secondary btn--small recovery-toggle" onClick={() => { setExpandedBackup(isExpanded ? null : backup.ref); setDetailNonce((value) => value + 1); }} aria-expanded={isExpanded}>{isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}预览详情</button>
+            <button type="button" className="btn btn--ghost btn--small recovery-delete" onClick={() => removeBackup(backup)} disabled={busy} aria-label={'删除备份 ' + backup.id}><Trash2 size={14} />删除</button>
+          </div>
+        </div>
+        <GuardList blockers={backup.blockers} warnings={backup.warnings} />
+        {isExpanded ? (
+          <div className="recovery-card__detail">
+            {detailLoading ? <div className="diff-loading"><LoaderCircle size={20} className="spin" /><span>正在读取备份预览…</span></div> : detailError ? <div className="form-error" role="alert"><CircleAlert size={16} /><div className="form-error__copy"><strong>{detailError}</strong><button type="button" className="text-link" onClick={() => setDetailNonce((value) => value + 1)}>重试</button></div></div> : backupDetail && backupDetail.backup.ref === backup.ref ? <BackupDetailBody detail={backupDetail} /> : null}
+          </div>
+        ) : null}
+      </article>
+    );
+  }
+
+  function renderRebase(backup: RebaseBackup) {
+    return (
+      <article className="recovery-card recovery-card--backup recovery-card--rebase" key={backup.ref} data-rebase-backup-ref={backup.ref}>
+        <div className="recovery-card__main">
+          <div className="recovery-card__icon"><History size={18} aria-hidden="true" /></div>
+          <div className="recovery-card__copy">
+            <div className="recovery-card__eyebrow">
+              <span className="recovery-mode">交互式变基</span>
+              <span>{backup.branchKnown ? (backup.previousBranch ? '分支 ' + backup.previousBranch : '分离 HEAD') : '原分支未知'}</span>
+              <time title={backup.at ? absoluteTime(backup.at) : undefined} dateTime={backup.at || undefined}>{backup.at ? relativeTime(backup.at) : '时间未知'}</time>
+            </div>
+            <h3><span>原 HEAD <code>{backup.oldShort}</code></span><span className="recovery-arrow" aria-hidden="true">→</span><span>变基后 <code>{backup.resultShort || '—'}</code></span></h3>
+            <p className="recovery-card__subject">{backup.oldSubject || '（无法读取原提交信息）'}</p>
+            <small>{backup.oldAuthor ? backup.oldAuthor + ' · ' : ''}{backup.oldDate ? absoluteTime(backup.oldDate) : ''} · <code>{backup.id}</code></small>
+            <div className="recovery-card__badges">
+              {backup.canRestore ? <span className="recovery-pill recovery-pill--ok"><ShieldCheck size={13} aria-hidden="true" />可恢复</span> : backup.hasMetadata ? <span className="recovery-pill recovery-pill--warn"><ShieldAlert size={13} aria-hidden="true" />需要处理</span> : <span className="recovery-pill recovery-pill--muted">缺少恢复记录</span>}
+            </div>
+          </div>
+          <div className="recovery-card__actions">
+            <button type="button" className="btn btn--primary btn--small" onClick={() => restoreRebaseBackup(backup)} disabled={!backup.canRestore || busy} title={backup.canRestore ? '把分支移回变基前的提交并丢弃变基后的新历史' : '当前状态不满足恢复条件，请查看下方保护提示'}>{pending === 'rebase:' + backup.ref ? <LoaderCircle size={14} className="spin" /> : <Undo2 size={14} />}恢复变基前状态</button>
+          </div>
+        </div>
+        <details className="recovery-rebase-preview">
+          <summary>预览恢复目标</summary>
+          <p>将当前分支移回 <code>{backup.oldShort}</code>，变基后的提交将离开当前分支。恢复前会再次核对分支和工作区。</p>
+        </details>
+        <GuardList blockers={backup.blockers} warnings={[]} />
+      </article>
+    );
+  }
+
+  function renderStash(stash: RecoveryStash) {
+    const isExpanded = expandedStash === stash.hash;
+    return (
+      <article className={cn('recovery-card', 'recovery-card--stash', isExpanded && 'is-expanded')} key={stash.hash} data-stash-hash={stash.hash}>
+        <div className="recovery-card__main">
+          <div className="recovery-card__icon recovery-card__icon--stash"><Archive size={18} aria-hidden="true" /></div>
+          <div className="recovery-card__copy">
+            <div className="recovery-card__eyebrow"><code>{stash.ref}</code><span>自动储藏</span><time dateTime={stash.date || undefined}>{stash.date ? relativeTime(stash.date) : ''}</time></div>
+            <h3>{stash.message}</h3>
+            <small>{stash.author || '—'} · <code>{stash.hash.slice(0, 7)}</code>{stash.linkedBackupRef ? ' · 关联备份 ' + stash.linkedBackupRef.slice('refs/gitrail/backups/'.length) : ''}</small>
+          </div>
+          <div className="recovery-card__actions">
+            <button type="button" className="btn btn--primary btn--small" onClick={() => void applyStash(stash, false)} disabled={busy || Boolean(repo.operation || repo.counts.conflicted)} title="应用后保留这条储藏">{pending === 'apply:' + stash.hash ? <LoaderCircle size={14} className="spin" /> : <Undo2 size={14} />}应用并保留</button>
+                  <button type="button" className="btn btn--secondary btn--small" onClick={() => void applyStash(stash, true)} disabled={busy || Boolean(repo.operation || repo.counts.conflicted)} title="仅成功应用后才移除原储藏">{pending === 'pop:' + stash.hash && <LoaderCircle size={14} className="spin" />}应用成功后移除</button>
+            <button type="button" className="btn btn--ghost btn--small recovery-toggle" onClick={() => { setExpandedStash(isExpanded ? null : stash.hash); setDetailNonce((value) => value + 1); }} aria-expanded={isExpanded}>{isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}详情</button>
+            <button type="button" className="btn btn--ghost btn--small recovery-delete" onClick={() => removeStash(stash)} disabled={busy} aria-label={'删除自动储藏 ' + stash.ref}><Trash2 size={14} />删除</button>
+          </div>
+        </div>
+        {isExpanded ? (
+          <div className="recovery-card__detail">
+            {stashDetailLoading ? <div className="diff-loading"><LoaderCircle size={20} className="spin" /><span>正在读取自动储藏差异…</span></div> : stashDetailError ? <div className="form-error" role="alert"><CircleAlert size={16} /><div className="form-error__copy"><strong>{stashDetailError}</strong><button type="button" className="text-link" onClick={() => setDetailNonce((value) => value + 1)}>重试</button></div></div> : stashDetail && stashDetail.hash === stash.hash ? <DiffView patch={stashDetail.patch} truncated={stashDetail.truncated} compact emptyMessage="这条自动储藏没有文件差异。" /> : null}
+          </div>
+        ) : null}
+      </article>
+    );
+  }
   return (
     <div className="page recovery-page">
       <PageHeader
-        eyebrow="RECOVERY / 安全网"
         title="恢复中心"
-        description="回退与交互式变基前保存的原 HEAD、暂存区与未提交更改都留在仓库内部。关闭提示条、刷新页面或切换仓库后，仍然可以从这里预览并恢复。"
-        actions={<button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>}
+        description="按时间查看回退、变基前的备份与自动储藏，恢复前请核对目标和影响。"
+        actions={<button type="button" className="btn btn--ghost btn--small" onClick={() => void refresh()} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>}
       />
 
       {loading && !overview ? (
@@ -338,145 +436,40 @@ export function RecoveryPage() {
         <div className="state-block state-block--error"><CircleAlert size={26} /><strong>无法读取恢复中心</strong><span>{error}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setTick((value) => value + 1)}>重新加载</button></div>
       ) : overview ? (
         <>
-          <section className="recovery-current" aria-label="当前仓库状态">
+          {records.length > 0 && <section className="recovery-current" aria-label="当前仓库状态">
             <div><span>当前分支</span><strong>{overview.current.branch || (overview.current.head ? 'HEAD 分离' : '暂无提交')}</strong></div>
             <div><span>当前 HEAD</span><strong><code>{shortHash(overview.current.head)}</code></strong></div>
             <div><span>工作区</span><strong>{overview.current.counts.changed} 项未提交</strong><small>暂存 {overview.current.counts.staged} · 未暂存 {overview.current.counts.unstaged} · 未跟踪 {overview.current.counts.untracked}</small></div>
             <div><span>回退备份</span><strong>{overview.backups.length}</strong><small>refs/gitrail/backups</small></div>
-            <div><span>变基备份</span><strong>{rebaseBackups?.length ?? 0}</strong><small>refs/gitrail/rebase-backups</small></div>
+            <div><span>变基备份</span><strong>{rebaseError || rebaseLoading ? '—' : rebaseBackups?.length ?? 0}</strong><small>refs/gitrail/rebase-backups</small></div>
             <div><span>自动储藏</span><strong>{overview.autoStashes.length}</strong><small>共 {overview.totalStashes} 条储藏</small></div>
-          </section>
+          </section>}
           {overview.current.operation ? (
             <div className="inline-warning recovery-operation"><AlertTriangle size={16} aria-hidden="true" /><span>当前有未完成的操作（{overview.current.operation.label}）。请先在页面顶部继续或中止它，再恢复备份。</span></div>
           ) : null}
 
-          <section className="recovery-section" aria-labelledby="recovery-backups-title">
-            <div className="recovery-section__head">
-              <div><span className="section-label">BACKUP REFS</span><h2 id="recovery-backups-title">回退备份 <span>{overview.backups.length}</span></h2></div>
-              <p>每次回退前自动创建；恢复会把分支指针、暂存区快照与未提交更改一起带回去。</p>
+          {rebaseError && <div className="inline-warning recovery-operation" role="alert"><CircleAlert size={16} />
+            <span>{rebaseError}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setTick((value) => value + 1)}>重试</button>
+          </div>}
+          {rebaseLoading && !rebaseBackups && <p role="status">正在读取变基备份…</p>}
+          {!records.length && !rebaseLoading && !rebaseError && (
+            <div className="state-block recovery-empty">
+              <span className="state-block__icon"><ShieldCheck size={27} /></span>
+              <strong>目前没有备份或自动储藏</strong>
+              <span>这里仅显示 Gitrail 创建并仍然保留的记录。其他 Git 操作可先在引用日志中查找对应提交。</span>
+              <button type="button" className="btn btn--secondary btn--small" onClick={() => navigate('reflog')}>查看引用日志</button>
             </div>
-            {overview.backups.length === 0 ? (
-              <div className="state-block recovery-empty"><span className="state-block__icon"><ShieldCheck size={27} /></span><strong>目前没有可恢复的回退备份</strong><span>下次在时间线或引用日志里回退版本时，Gitrail 会先在这里保存一份可以恢复的备份。</span></div>
-            ) : (
+          )}
+          {records.length > 0 && (
+            <section className="recovery-section" aria-labelledby="recovery-list-title">
+              <div className="recovery-section__head"><h2 id="recovery-list-title">恢复记录 <span>{records.length}</span></h2>
+                <p>按保存时间从新到旧排列</p></div>
               <div className="recovery-list">
-                {overview.backups.map((backup) => {
-                  const isExpanded = expandedBackup === backup.ref;
-                  return (
-                    <article className={cn('recovery-card', 'recovery-card--backup', isExpanded && 'is-expanded')} key={backup.ref} data-backup-ref={backup.ref}>
-                      <div className="recovery-card__main">
-                        <div className="recovery-card__icon"><History size={18} aria-hidden="true" /></div>
-                        <div className="recovery-card__copy">
-                          <div className="recovery-card__eyebrow">
-                            <span className="recovery-mode">{backup.mode ? MODE_LABEL[backup.mode] : '旧版备份'}</span>
-                            <span>{backup.previousBranch ? '分支 ' + backup.previousBranch : '分离 HEAD'}</span>
-                            <time dateTime={backup.at || undefined}>{backup.at ? relativeTime(backup.at) : '时间未知'}</time>
-                          </div>
-                          <h3><span>原 HEAD <code>{backup.oldShort}</code></span><span className="recovery-arrow" aria-hidden="true">→</span><span>回退到 <code>{backup.newShort || '—'}</code></span></h3>
-                          <p className="recovery-card__subject">{backup.oldSubject || '（无法读取原提交信息）'}</p>
-                          <small>{backup.oldAuthor ? backup.oldAuthor + ' · ' : ''}{backup.oldDate ? absoluteTime(backup.oldDate) : ''} · <code>{backup.id}</code></small>
-                          <div className="recovery-card__badges">
-                            {backup.canRestore ? <span className="recovery-pill recovery-pill--ok"><ShieldCheck size={13} aria-hidden="true" />可恢复</span> : backup.hasMetadata ? <span className="recovery-pill recovery-pill--warn"><ShieldAlert size={13} aria-hidden="true" />需要处理</span> : <span className="recovery-pill recovery-pill--muted">缺少元数据</span>}
-                            {backup.autoStash ? <span className={cn('recovery-pill', backup.autoStashAvailable ? 'recovery-pill--info' : 'recovery-pill--warn')}><Archive size={13} aria-hidden="true" />{backup.autoStashAvailable ? '含自动储藏' : '自动储藏不可用'}</span> : null}
-                          </div>
-                        </div>
-                        <div className="recovery-card__actions">
-                          <button type="button" className="btn btn--primary btn--small" onClick={() => { void restore(backup); }} disabled={!backup.canRestore || busy} title={backup.canRestore ? '恢复原 HEAD、暂存区和未提交更改' : '当前状态不满足恢复条件，请查看下方保护提示'}>{pending === 'restore:' + backup.ref ? <LoaderCircle size={14} className="spin" /> : <RotateCcw size={14} />}恢复此备份</button>
-                          <button type="button" className="btn btn--secondary btn--small recovery-toggle" onClick={() => { setExpandedBackup(isExpanded ? null : backup.ref); setDetailNonce((value) => value + 1); }} aria-expanded={isExpanded}>{isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}详情</button>
-                          <button type="button" className="btn btn--ghost btn--small recovery-delete" onClick={() => removeBackup(backup)} disabled={busy} aria-label={'删除备份 ' + backup.id}><Trash2 size={14} />删除</button>
-                        </div>
-                      </div>
-                      <GuardList blockers={backup.blockers} warnings={backup.warnings} />
-                      {isExpanded ? (
-                        <div className="recovery-card__detail">
-                          {detailLoading ? <div className="diff-loading"><LoaderCircle size={20} className="spin" /><span>正在读取备份预览…</span></div> : detailError ? <div className="form-error" role="alert"><CircleAlert size={16} /><div className="form-error__copy"><strong>{detailError}</strong><button type="button" className="text-link" onClick={() => setDetailNonce((value) => value + 1)}>重试</button></div></div> : backupDetail && backupDetail.backup.ref === backup.ref ? <BackupDetailBody detail={backupDetail} /> : null}
-                        </div>
-                      ) : null}
-                    </article>
-                  );
-                })}
+                {records.map((record) => record.kind === 'rollback' ? renderRollback(record.backup)
+                  : record.kind === 'rebase' ? renderRebase(record.backup) : renderStash(record.stash))}
               </div>
-            )}
-          </section>
-
-          <section className="recovery-section" aria-labelledby="recovery-rebase-title">
-            <div className="recovery-section__head">
-              <div><span className="section-label">REBASE BACKUPS</span><h2 id="recovery-rebase-title">变基备份 <span>{rebaseBackups?.length ?? 0}</span></h2></div>
-              <p>每次交互式变基前自动保存的原 HEAD；刷新页面后仍可确认并恢复。恢复会丢弃本次变基产生的新历史。</p>
-            </div>
-            {rebaseLoading && !rebaseBackups ? (
-              <div className="recovery-skeleton" aria-hidden="true">{[0].map((item) => <span key={item} className="skeleton recovery-skeleton__card" />)}</div>
-            ) : rebaseError && !rebaseBackups ? (
-              <div className="inline-warning recovery-operation"><CircleAlert size={16} aria-hidden="true" /><span>{rebaseError}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setTick((value) => value + 1)}>重试</button></div>
-            ) : !rebaseBackups || rebaseBackups.length === 0 ? (
-              <div className="state-block recovery-empty"><span className="state-block__icon"><ShieldCheck size={27} /></span><strong>目前没有变基备份</strong><span>下次在时间线执行交互式变基时，Gitrail 会先在这里保存一份可恢复到变基前状态的备份。</span></div>
-            ) : (
-              <div className="recovery-list">
-                {rebaseBackups.map((backup) => (
-                  <article className="recovery-card recovery-card--backup recovery-card--rebase" key={backup.ref} data-rebase-backup-ref={backup.ref}>
-                    <div className="recovery-card__main">
-                      <div className="recovery-card__icon"><History size={18} aria-hidden="true" /></div>
-                      <div className="recovery-card__copy">
-                        <div className="recovery-card__eyebrow">
-                          <span className="recovery-mode">交互式变基</span>
-                          <span>{backup.branchKnown ? (backup.previousBranch ? '分支 ' + backup.previousBranch : '分离 HEAD') : '原分支未知'}</span>
-                          <time dateTime={backup.at || undefined}>{backup.at ? relativeTime(backup.at) : '时间未知'}</time>
-                        </div>
-                        <h3><span>原 HEAD <code>{backup.oldShort}</code></span><span className="recovery-arrow" aria-hidden="true">→</span><span>变基后 <code>{backup.resultShort || '—'}</code></span></h3>
-                        <p className="recovery-card__subject">{backup.oldSubject || '（无法读取原提交信息）'}</p>
-                        <small>{backup.oldAuthor ? backup.oldAuthor + ' · ' : ''}{backup.oldDate ? absoluteTime(backup.oldDate) : ''} · <code>{backup.id}</code></small>
-                        <div className="recovery-card__badges">
-                          {backup.canRestore ? <span className="recovery-pill recovery-pill--ok"><ShieldCheck size={13} aria-hidden="true" />可恢复</span> : backup.hasMetadata ? <span className="recovery-pill recovery-pill--warn"><ShieldAlert size={13} aria-hidden="true" />需要处理</span> : <span className="recovery-pill recovery-pill--muted">缺少恢复记录</span>}
-                        </div>
-                      </div>
-                      <div className="recovery-card__actions">
-                        <button type="button" className="btn btn--primary btn--small" onClick={() => restoreRebaseBackup(backup)} disabled={!backup.canRestore || busy} title={backup.canRestore ? '把分支移回变基前的提交并丢弃变基后的新历史' : '当前状态不满足恢复条件，请查看下方保护提示'}>{pending === 'rebase:' + backup.ref ? <LoaderCircle size={14} className="spin" /> : <Undo2 size={14} />}恢复变基前状态</button>
-                      </div>
-                    </div>
-                    <GuardList blockers={backup.blockers} warnings={[]} />
-                  </article>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="recovery-section" aria-labelledby="recovery-stashes-title">
-            <div className="recovery-section__head">
-              <div><span className="section-label">AUTO STASHES</span><h2 id="recovery-stashes-title">自动储藏 <span>{overview.autoStashes.length}</span></h2></div>
-              <p>彻底回退前自动收起的未提交更改。可以在这里直接预览、应用或删除。</p>
-            </div>
-            {overview.autoStashes.length === 0 ? (
-              <div className="recovery-empty-inline"><Archive size={17} aria-hidden="true" /><span>没有自动储藏。彻底回退时如果有未提交的更改，Gitrail 会把它们存到这里。</span></div>
-            ) : (
-              <div className="recovery-list">
-                {overview.autoStashes.map((stash) => {
-                  const isExpanded = expandedStash === stash.hash;
-                  return (
-                    <article className={cn('recovery-card', 'recovery-card--stash', isExpanded && 'is-expanded')} key={stash.hash} data-stash-hash={stash.hash}>
-                      <div className="recovery-card__main">
-                        <div className="recovery-card__icon recovery-card__icon--stash"><Archive size={18} aria-hidden="true" /></div>
-                        <div className="recovery-card__copy">
-                          <div className="recovery-card__eyebrow"><code>{stash.ref}</code><span>自动储藏</span><time dateTime={stash.date || undefined}>{stash.date ? relativeTime(stash.date) : ''}</time></div>
-                          <h3>{stash.message}</h3>
-                          <small>{stash.author || '—'} · <code>{stash.hash.slice(0, 7)}</code>{stash.linkedBackupRef ? ' · 关联备份 ' + stash.linkedBackupRef.slice('refs/gitrail/backups/'.length) : ''}</small>
-                        </div>
-                        <div className="recovery-card__actions">
-                          <button type="button" className="btn btn--primary btn--small" onClick={() => { void applyStash(stash, true); }} disabled={busy || Boolean(repo.operation)} title="恢复更改并从储藏列表移除">{pending === 'pop:' + stash.hash ? <LoaderCircle size={14} className="spin" /> : <Undo2 size={14} />}恢复并移除</button>
-                          <button type="button" className="btn btn--secondary btn--small" onClick={() => { void applyStash(stash, false); }} disabled={busy || Boolean(repo.operation)} title="应用后保留这条储藏">{pending === 'apply:' + stash.hash ? <LoaderCircle size={14} className="spin" /> : null}仅应用</button>
-                          <button type="button" className="btn btn--ghost btn--small recovery-toggle" onClick={() => { setExpandedStash(isExpanded ? null : stash.hash); setDetailNonce((value) => value + 1); }} aria-expanded={isExpanded}>{isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}详情</button>
-                          <button type="button" className="btn btn--ghost btn--small recovery-delete" onClick={() => removeStash(stash)} disabled={busy} aria-label={'删除自动储藏 ' + stash.ref}><Trash2 size={14} />删除</button>
-                        </div>
-                      </div>
-                      {isExpanded ? (
-                        <div className="recovery-card__detail">
-                          {stashDetailLoading ? <div className="diff-loading"><LoaderCircle size={20} className="spin" /><span>正在读取自动储藏差异…</span></div> : stashDetailError ? <div className="form-error" role="alert"><CircleAlert size={16} /><div className="form-error__copy"><strong>{stashDetailError}</strong><button type="button" className="text-link" onClick={() => setDetailNonce((value) => value + 1)}>重试</button></div></div> : stashDetail && stashDetail.hash === stash.hash ? <DiffView patch={stashDetail.patch} truncated={stashDetail.truncated} compact emptyMessage="这条自动储藏没有文件差异。" /> : null}
-                        </div>
-                      ) : null}
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
+            </section>
+          )}
         </>
       ) : null}
     </div>

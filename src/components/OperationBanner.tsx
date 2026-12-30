@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, ArrowRight, GitCommitHorizontal, Play, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, GitCommitHorizontal, Play } from 'lucide-react';
 import { gitApi } from '../api';
 import { useApp } from '../context/AppContext';
 import { capabilityOf } from '../lib/capabilities';
@@ -12,7 +12,6 @@ export function OperationBanner() {
   const { repo, navigate, confirm, toast, refresh, openModal } = useApp();
   const [busy, setBusy] = useState(false);
   const state = repo.operation;
-  const writeCap = capabilityOf(repo, 'write');
   const continueCap = capabilityOf(repo, 'continueOperation');
   const skipCap = capabilityOf(repo, 'skipOperation');
   const abortCap = capabilityOf(repo, 'abortOperation');

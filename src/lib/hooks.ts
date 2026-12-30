@@ -17,18 +17,20 @@ export async function copyText(text: string): Promise<boolean> {
     await navigator.clipboard.writeText(text);
     return true;
   } catch {
+    const active = document.activeElement;
+    const area = document.createElement('textarea');
     try {
-      const area = document.createElement('textarea');
       area.value = text;
       area.style.position = 'fixed';
       area.style.opacity = '0';
-      document.body.appendChild(area);
+      (active?.closest('dialog[open]') || document.body).appendChild(area);
       area.select();
-      const done = document.execCommand('copy');
-      area.remove();
-      return done;
+      return document.execCommand('copy');
     } catch {
       return false;
+    } finally {
+      area.remove();
+      if (active instanceof HTMLElement && active.isConnected) active.focus({ preventScroll: true });
     }
   }
 }

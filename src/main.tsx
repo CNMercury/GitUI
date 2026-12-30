@@ -20,6 +20,7 @@ import './styles/settings.css';
 import './styles/submodules.css';
 import './styles/lfs.css';
 import './styles/bisect.css';
+import './styles/diff-window.css';
 
 
 import App from './App';

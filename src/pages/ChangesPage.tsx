@@ -53,7 +53,7 @@ function FileRow({
 
 function ChangesSkeleton() {
   return (
-    <div className="changes-layout changes-skeleton" aria-label="正在加载工作区状态">
+    <div className="changes-layout changes-skeleton" role="status" aria-label="正在加载工作区状态">
       <span className="skeleton skeleton--panel skeleton--files" /><span className="skeleton skeleton--panel skeleton--diff" /><span className="skeleton skeleton--panel skeleton--commit" />
     </div>
   );
@@ -197,8 +197,8 @@ export function ChangesPage() {
   const parsedFile = parsedDiff && parsedDiff.files.length === 1 ? parsedDiff.files[0] : null;
   const selectableLines = useMemo(() => {
     const keys = new Set<string>();
-    parsedFile?.hunks.forEach((hunk, hunkIndex) => hunk.lines.forEach((line, lineIndex) => {
-      if (line.kind === 'add' || line.kind === 'del') keys.add(diffLineKey(hunkIndex, lineIndex));
+    parsedFile?.hunks.forEach((hunk, hunkIndex) => hunk.changeIndexes.forEach((lineIndex) => {
+      keys.add(diffLineKey(hunkIndex, lineIndex));
     }));
     return keys;
   }, [parsedFile]);
@@ -250,12 +250,7 @@ export function ChangesPage() {
   }
 
   function getHunkChangeLines(hunkIndex: number): number[] {
-    if (!parsedFile) return [];
-    const hunk = parsedFile.hunks[hunkIndex];
-    if (!hunk) return [];
-    const lines: number[] = [];
-    hunk.lines.forEach((line, lineIndex) => { if (line.kind === 'add' || line.kind === 'del') lines.push(lineIndex); });
-    return lines;
+    return parsedFile?.hunks[hunkIndex]?.changeIndexes ?? [];
   }
   function selectedPayload(): HunkLineSelection[] {
     const grouped = new Map<number, number[]>();
@@ -523,7 +518,7 @@ export function ChangesPage() {
                       </div>
                     ) : null}
                     <div className="diff-panel__body" role="region" aria-label={selection.path + ' 的差异'} aria-busy={diffLoading} tabIndex={0}>
-                      {diffLoading ? <div className="diff-loading"><LoaderCircle size={21} className="spin" /><span>正在读取差异…</span></div> : diffError ? <div className="state-block state-block--error"><CircleAlert size={24} /><strong>无法读取差异</strong><span>{diffError}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setDiffTick((value) => value + 1)}>重试</button></div> : diff ? <DiffView patch={diff.patch} parsedPatch={parsedDiff ?? undefined} hideFileHeader truncated={diff.truncated} emptyMessage="没有可显示的文本差异。" selection={selectionApi} /> : null}
+                      {diffLoading ? <div className="diff-loading"><LoaderCircle size={21} className="spin" /><span>正在读取差异…</span></div> : diffError ? <div className="state-block state-block--error"><CircleAlert size={24} /><strong>无法读取差异</strong><span>{diffError}</span><button type="button" className="btn btn--secondary btn--small" onClick={() => setDiffTick((value) => value + 1)}>重试</button></div> : diff ? <DiffView patch={diff.patch} parsedPatch={parsedDiff ?? undefined} wrapped={wrap} hideFileHeader truncated={diff.truncated} emptyMessage="没有可显示的文本差异。" selection={selectionApi} /> : null}
                     </div>
                   </>
                 )}

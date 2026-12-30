@@ -194,6 +194,18 @@ console.log('3 · anonymous GitHub overview');
   eq(result.rateLimit.remaining, 4996, 'lowest remaining quota is kept');
   eq(result.rateLimit.limit, 5000);
   eq(fetchState.calls.length, 4, 'four REST requests');
+  for (const section of ['pulls', 'releases', 'summary']) {
+    const start = fetchState.calls.length;
+    const scoped = await service.overview(repo, section);
+    const requests = fetchState.calls.slice(start).map((call) => call.path);
+    eq(requests.length, section === 'summary' ? 1 : 2, 'only the selected list is read');
+    eq(requests[0], '/repos/octo/demo');
+    if (section !== 'summary') eq(requests[1], '/repos/octo/demo/' + section);
+    eq(scoped.issues.length, 0, 'paginated Issue board owns its list');
+    eq(scoped.pullRequests.length, section === 'pulls' ? result.pullRequests.length : 0);
+    eq(scoped.releases.length, section === 'releases' ? result.releases.length : 0);
+  }
+  await assert.rejects(service.overview(repo, 'unknown'), { code: 'INVALID_GITHUB_SECTION' });
   ok(fetchState.calls.every((call) => authHeader(call) === null), 'anonymous requests carry no Authorization header');
   ok(fetchState.calls.every((call) => /^Gitrail\//.test(call.headers['User-Agent'])), 'user agent is set');
   ok(fetchState.calls.every((call) => call.headers.Accept === 'application/vnd.github+json'), 'GitHub API media type is set');

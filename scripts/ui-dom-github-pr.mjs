@@ -335,8 +335,9 @@ try {
   console.log('Anonymous threads rendered with REST fallback note');
 
   document.querySelector('.github-pr-back').click();
-  await waitFor(() => !document.querySelector('.github-pr-detail') && Boolean(document.querySelector('.github-grid')), 8000, 'back to overview');
-  ok(document.querySelector('.github-releases-card'), 'overview releases restored after back');
+  await waitFor(() => !document.querySelector('.github-pr-detail') && Boolean(document.querySelector('.github-sections')), 8000, 'back to overview');
+  ok(document.querySelector('[data-github-section=releases]'), 'release navigation restored after back');
+  ok(document.querySelector('[data-github-section=pulls][aria-pressed=true]'), 'back restores the selected PR list');
   ok(document.querySelector('.github-row--pr'), 'overview PR list restored after back');
 
   byText('.github-account__actions button', '连接 GitHub').click();

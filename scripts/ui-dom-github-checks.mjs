@@ -242,12 +242,12 @@ try {
   ok(document.querySelector('.github-row--pr .github-row__open'), 'PR row exposes detail button');
   document.querySelector('.github-row--pr .github-row__open').click();
   await waitFor(() => Boolean(document.querySelector('.github-pr-detail .github-pr-detail__title')), 15000, 'PR detail loads');
-  await waitFor(() => checksCalls.length >= 1, 10000, 'checks endpoint requested');
+  equal(checksCalls.length, 0, 'checks do not run until the user opens the tab');
+  byText('.github-pr-tab', '检查').click();
+  await waitFor(() => checksCalls.length === 1, 10000, 'checks endpoint requested once');
   await waitFor(() => (byText('.github-pr-tab', '检查')?.textContent || '').includes('5'), 10000, 'checks tab badge populated');
   ok(document.querySelector('.github-pr-detail__title'), 'existing PR detail still renders');
-  console.log('Checks fetched alongside PR detail without breaking overview');
-
-  byText('.github-pr-tab', '检查').click();
+  console.log('Checks fetched on demand without breaking overview');
   await waitFor(() => Boolean(document.querySelector('.github-merge-readiness')), 10000, 'checks tab renders');
   let card = document.querySelector('.github-merge-readiness');
   equal(card.dataset.mergeVerdict, 'ready', 'green checks + clean PR evaluates ready');

@@ -44,7 +44,16 @@
 .github-pill--warning { background: var(--warning-soft); color: var(--warning); }
 .github-pill--draft { background: var(--gold-soft); color: var(--gold); }
 
-.github-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr); gap: 18px; align-items: start; }
+.github-sections { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--border); margin: 0 0 14px; }
+.github-sections button { display: flex; align-items: center; gap: 7px; padding: 9px 13px; border-bottom: 2px solid transparent; color: var(--text-2); font-size: 13px; font-weight: 650; }
+.github-sections button[aria-pressed=true] { color: var(--moss); border-bottom-color: currentColor; }
+.github-sections button:hover { color: var(--moss); background: var(--moss-soft); }
+.github-setup { max-width: 100%; color: var(--text-2); text-align: left; font-size: 12px; }
+.github-setup summary { cursor: pointer; }
+@media (max-width: 520px) {
+  .github-sections button { justify-content: center; flex: 1; padding-inline: 2px; }
+  .github-sections button svg { display: none; }
+}
 .github-list-card { min-width: 0; padding: 18px 18px 8px; }
 .github-list-head { align-items: center; padding: 0 3px 12px; border-bottom: 1px solid var(--border); }
 .github-list-head h2 { display: flex; align-items: center; gap: 7px; }
@@ -172,7 +181,6 @@
   .github-repo__open { align-self: auto; margin-left: auto; }
 }
 @media (max-width: 980px) {
-  .github-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
   .github-branch { flex-direction: column; align-items: flex-start; padding: 15px; }

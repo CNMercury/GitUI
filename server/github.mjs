@@ -1136,7 +1136,10 @@ export function createGitHubService(options = {}) {
     }
   }
 
-  async function overview(repo) {
+  async function overview(repo, section = 'all') {
+    if (!['all', 'pulls', 'releases', 'summary'].includes(section)) {
+      throw new GitrailError('未知的 GitHub 数据分区。', { code: 'INVALID_GITHUB_SECTION' });
+    }
     const result = {
       remote: null,
       auth: emptyAuth(),
@@ -1177,10 +1180,15 @@ export function createGitHubService(options = {}) {
     result.repository = toRepository(repoResult.data, result.remote);
     result.rateLimit = mergeRateLimit(result.rateLimit, repoResult.rateLimit);
     const listSuffix = '?state=open&sort=updated&direction=desc&per_page=30';
+    // Older clients still receive all three lists. The Issue board has its
+    // own paginated endpoint and only needs metadata from this overview.
+    const list = (name, suffix) => (section === 'all' || section === name)
+      ? apiRequest(context.token, repoApiPath(result.remote) + suffix, { authSource: context.auth.source })
+      : { data: [], rateLimit: null };
     const [pullsResult, issuesResult, releasesResult] = await Promise.allSettled([
-      apiRequest(context.token, repoApiPath(result.remote) + '/pulls' + listSuffix, { authSource: context.auth.source }),
-      apiRequest(context.token, repoApiPath(result.remote) + '/issues' + listSuffix, { authSource: context.auth.source }),
-      apiRequest(context.token, repoApiPath(result.remote) + '/releases?per_page=10&sort=created&direction=desc', { authSource: context.auth.source }),
+      list('pulls', '/pulls' + listSuffix),
+      list('issues', '/issues' + listSuffix),
+      list('releases', '/releases?per_page=10&sort=created&direction=desc'),
     ]);
     let listError = null;
     if (pullsResult.status === 'fulfilled') {

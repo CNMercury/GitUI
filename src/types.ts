@@ -155,6 +155,7 @@ export interface SearchAuthorHit { name: string; email: string; count: number; }
 export interface SearchPathHit { path: string; count: number; }
 
 export interface SearchResponse {
+  revision?: string;
   query: string;
   scope: 'all' | 'current';
   commits: SearchCommit[];
@@ -829,7 +830,7 @@ export interface RollbackReceipt {
 export interface CommitTarget { hash: string; short: string; subject: string; date?: string; }
 
 export type ToastTone = 'success' | 'error' | 'info';
-export interface ToastItem { id: number; message: string; tone: ToastTone; }
+export interface ToastItem { repoPath?: string | null; id: number; message: string; tone: ToastTone; }
 
 export type TaskStatus = 'running' | 'succeeded' | 'failed' | 'cancelled';
 

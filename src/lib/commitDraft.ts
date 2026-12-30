@@ -6,6 +6,11 @@ export type DraftSnapshot = { draft: CommitDraft | null; memoryOnly: boolean };
 
 // A cleared entry also shadows stale storage if the browser rejects removeItem.
 const snapshots = new Map<string, DraftSnapshot>();
+
+export function hasMemoryDraft() {
+  return Array.from(snapshots.values()).some((entry) => entry.memoryOnly && entry.draft);
+}
+
 export function draftKey(repo: RepoInfo) {
   // The service has already resolved the worktree with realpath. Preserve case
   // for case-sensitive volumes and branch names.

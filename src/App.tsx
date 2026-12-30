@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { gitApi } from './api';
+import { THEME_KEY, PREFERENCES_EVENT, readTheme, type ThemePreference } from './lib/preferences';
+import { useMediaQuery } from './lib/hooks';
 import { useRepoUpdates } from './lib/useRepoUpdates';
 import { SettingsDialog } from './pages/SettingsPage';
 import { AppContext, type ConfirmOptions, type ModalSpec } from './context/AppContext';
@@ -18,21 +20,22 @@ import { ModalRoot } from './components/ModalRoot';
 import { ToastStack } from './components/ToastStack';
 import { LandingPage } from './pages/LandingPage';
 import { TimelinePage } from './pages/TimelinePage';
-import { OverviewPage } from './pages/OverviewPage';
 import { ChangesPage } from './pages/ChangesPage';
-import { BranchesPage } from './pages/BranchesPage';
-import { TagsPage } from './pages/TagsPage';
-import { StashesPage } from './pages/StashesPage';
-import { RemotesPage } from './pages/RemotesPage';
-import { SubmodulesPage } from './pages/SubmodulesPage';
-import { GitHubPage } from './pages/GitHubPage';
-import { ReflogPage } from './pages/ReflogPage';
-import { RecoveryPage } from './pages/RecoveryPage';
-import { WorktreesPage } from './pages/WorktreesPage';
-import { LfsPage } from './pages/LfsPage';
+import { deferredView } from './components/DeferredView';
+
+const OverviewPage = deferredView('总览', () => import('./pages/OverviewPage').then((m) => m.OverviewPage));
+const BranchesPage = deferredView('分支', () => import('./pages/BranchesPage').then((m) => m.BranchesPage));
+const TagsPage = deferredView('标签', () => import('./pages/TagsPage').then((m) => m.TagsPage));
+const StashesPage = deferredView('储藏', () => import('./pages/StashesPage').then((m) => m.StashesPage));
+const RemotesPage = deferredView('远程', () => import('./pages/RemotesPage').then((m) => m.RemotesPage));
+const SubmodulesPage = deferredView('子模块', () => import('./pages/SubmodulesPage').then((m) => m.SubmodulesPage));
+const GitHubPage = deferredView('GitHub 协作', () => import('./pages/GitHubPage').then((m) => m.GitHubPage));
+const ReflogPage = deferredView('引用日志', () => import('./pages/ReflogPage').then((m) => m.ReflogPage));
+const RecoveryPage = deferredView('恢复中心', () => import('./pages/RecoveryPage').then((m) => m.RecoveryPage));
+const WorktreesPage = deferredView('工作树', () => import('./pages/WorktreesPage').then((m) => m.WorktreesPage));
+const LfsPage = deferredView('Git LFS', () => import('./pages/LfsPage').then((m) => m.LfsPage));
 
 const LAST_REPO_KEY = 'gitrail.lastRepo';
-const THEME_KEY = 'gitrail.theme';
 const ROLLBACK_RECEIPT_KEY = 'gitrail.rollbackReceipt';
 const PAGE_IDS: PageId[] = ['timeline', 'overview', 'changes', 'branches', 'tags', 'stashes', 'recovery', 'worktrees', 'submodules', 'remotes', 'github', 'reflog', 'lfs'];
 const PAGE_TITLES: Record<PageId, string> = { timeline: '时间线', overview: '总览', changes: '变更', branches: '分支', tags: '标签', stashes: '储藏', recovery: '恢复中心', worktrees: '工作树', submodules: '子模块', remotes: '远程', github: 'GitHub 协作', reflog: '引用日志', lfs: 'Git LFS' };
@@ -40,11 +43,6 @@ const PAGE_TITLES: Record<PageId, string> = { timeline: '时间线', overview: '
 function pageFromHash(): PageId | null {
   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0];
   return (PAGE_IDS as string[]).includes(raw) ? raw as PageId : null;
-}
-
-function getInitialTheme(): 'light' | 'dark' {
-  try { const stored = window.localStorage.getItem(THEME_KEY); if (stored === 'light' || stored === 'dark') return stored; } catch {}
-  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
 function readRollbackReceipt(repoPath: string): RollbackReceipt | null {
@@ -62,18 +60,22 @@ export default function App() {
   const [repo, setRepo] = useState<RepoInfo | null>(null);
   const [route, setRoute] = useState<PageId>(() => pageFromHash() || 'timeline');
   const [version, setVersion] = useState(0);
-  const [themeState, setThemeState] = useState<'light' | 'dark'>(getInitialTheme);
+  const [themePreference, setThemePreference] = useState<ThemePreference>(readTheme);
+  const prefersDark = useMediaQuery('(prefers-color-scheme: dark)');
+  const themeState = themePreference === 'system' ? (prefersDark ? 'dark' : 'light') : themePreference;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const openSettings = useCallback(() => setSettingsOpen(true), []);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [modal, setModal] = useState<ModalSpec | null>(null);
   const [focusCommit, setFocusCommit] = useState<string | null>(null);
+  const [failedPath, setFailedPath] = useState('');
   const [landingNotice, setLandingNotice] = useState<string | null>(null);
   const [serviceOnline, setServiceOnline] = useState(true);
-  const [syncing, setSyncing] = useState<string | null>(null);
-  const [syncTask, setSyncTask] = useState<TaskSnapshot | null>(null);
-  const syncBusyRef = useRef(false);
+  const [syncs, setSyncs] = useState<Record<string, { action: string; task: TaskSnapshot | null }>>({});
+  const syncBusyRef = useRef(new Set<string>());
+  const syncing = repo ? syncs[repo.path]?.action ?? null : null;
+  const syncTask = repo ? syncs[repo.path]?.task ?? null : null;
   const repoPathRef = useRef<string | null>(null);
   const refreshSeqRef = useRef(0);
   const switchSeqRef = useRef(0);
@@ -82,23 +84,25 @@ export default function App() {
   const toastSeq = useRef(0);
   const toast = useCallback((message: string, tone: ToastTone = 'info') => {
     const id = ++toastSeq.current;
-    setToasts((current) => [...current.slice(-3), { id, message, tone }]);
-    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), tone === 'error' ? 6500 : 4500);
+    setToasts((current) => [...current.slice(-3), { id, message, tone, repoPath: repoPathRef.current }]);
+    window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), tone === 'error' ? 6500 : tone === 'success' ? 2800 : 4500);
   }, []);
   repoPathRef.current = repo?.path ?? null;
   const onRead = useCallback((next: RepoInfo) => { setRepo(next); setVersion((value) => value + 1); }, []);
-  const updates = useRepoUpdates(repo, repoPathRef, refreshSeqRef, onRead, toast);
+  const repoToast = useCallback((message: string, tone?: ToastTone) => {
+    if (repo?.path === repoPathRef.current) toast(message, tone);
+  }, [repo?.path, toast]);
+  const updates = useRepoUpdates(repo, repoPathRef, refreshSeqRef, onRead, repoToast);
   const { refresh } = updates;
   const retryConnection = useCallback(async () => {
     const boot = await gitApi.bootstrap();
     setBootstrapInfo(boot);
     setServiceOnline(true);
-    setLandingNotice(null);
+    setLandingNotice(null); setFailedPath('');
   }, []);
   useEffect(() => {
     document.documentElement.dataset.theme = themeState;
     document.documentElement.style.colorScheme = themeState;
-    try { window.localStorage.setItem(THEME_KEY, themeState); } catch {}
   }, [themeState]);
   useEffect(() => {
     if (!repo) return;
@@ -107,7 +111,16 @@ export default function App() {
       else window.localStorage.removeItem(ROLLBACK_RECEIPT_KEY);
     } catch {}
   }, [repo?.path, rollbackReceipt]);
-  const changeTheme = useCallback((next: 'light' | 'dark') => setThemeState(next), []);
+  useEffect(() => {
+    const syncTheme = () => setThemePreference(readTheme());
+    window.addEventListener(PREFERENCES_EVENT, syncTheme);
+    return () => window.removeEventListener(PREFERENCES_EVENT, syncTheme);
+  }, []);
+  const changeTheme = useCallback((next: ThemePreference) => {
+    setThemePreference(next);
+    try { window.localStorage.setItem(THEME_KEY, next); }
+    catch { toast('本地存储不可用，外观切换仅在当前页面生效。', 'error'); }
+  }, [toast]);
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -138,6 +151,7 @@ export default function App() {
           } catch (caught) {
             if (!alive || request !== switchSeqRef.current) return;
             try { window.localStorage.removeItem(LAST_REPO_KEY); } catch {}
+            setFailedPath(preferred);
             setLandingNotice('无法重新打开上次的仓库：' + (caught instanceof Error ? caught.message : '路径可能已移动。'));
             if (window.location.hash !== '#/welcome') window.history.replaceState(null, '', '#/welcome');
           }
@@ -181,7 +195,7 @@ export default function App() {
           repoPathRef.current = restored.path;
           setRollbackReceipt(readRollbackReceipt(restored.path));
           setModal(null); setPaletteOpen(false); setSidebarOpen(false); setSettingsOpen(false);
-          setRepo(restored); setLandingNotice(null); setServiceOnline(true);
+          setRepo(restored); setLandingNotice(null); setFailedPath(''); setServiceOnline(true);
           setVersion((value) => value + 1);
           try { window.localStorage.setItem(LAST_REPO_KEY, restored.path); } catch {}
         } catch (caught) {
@@ -189,6 +203,7 @@ export default function App() {
           refreshSeqRef.current += 1;
           repoPathRef.current = null;
           setRepo(null); setModal(null); setPaletteOpen(false); setSidebarOpen(false); setSettingsOpen(false);
+          setFailedPath(path);
           setLandingNotice('无法返回原仓库：' + (caught instanceof Error ? caught.message : '路径可能已移动。'));
           window.history.replaceState(null, '', '#/welcome');
           return;
@@ -237,7 +252,7 @@ export default function App() {
     repoPathRef.current = opened.path;
     setRepo(opened);
     try { window.localStorage.setItem(LAST_REPO_KEY, opened.path); } catch {}
-    setLandingNotice(null); setRollbackReceipt(readRollbackReceipt(opened.path)); setFocusCommit(null); setVersion((value) => value + 1);
+    setLandingNotice(null); setFailedPath(''); setRollbackReceipt(readRollbackReceipt(opened.path)); setFocusCommit(null); setVersion((value) => value + 1);
     setBootstrapInfo((previous) => previous ? { ...previous, recents: [{ path: opened.path, name: opened.name, lastOpened: new Date().toISOString() }, ...previous.recents.filter((entry) => entry.path !== opened.path)] } : previous);
     setRoute('timeline');
     if (window.location.hash !== '#/timeline') window.location.hash = '#/timeline';
@@ -253,7 +268,7 @@ export default function App() {
     try { window.localStorage.removeItem(LAST_REPO_KEY); } catch {}
     refreshSeqRef.current += 1;
     repoPathRef.current = null;
-    setRepo(null); setModal(null); setPaletteOpen(false); setSidebarOpen(false); setSettingsOpen(false); setRollbackReceipt(null); setLandingNotice(null);
+    setRepo(null); setModal(null); setPaletteOpen(false); setSidebarOpen(false); setSettingsOpen(false); setRollbackReceipt(null); setLandingNotice(null); setFailedPath('');
     if (window.location.hash !== '#/welcome') window.location.hash = '#/welcome';
     void gitApi.bootstrap().then((info) => setBootstrapInfo(info)).catch(() => {});
   }, []);
@@ -275,13 +290,14 @@ export default function App() {
   }, [toast]);
   const runSync = useCallback(async (action: 'fetch' | 'pull' | 'push' | 'force-push', remoteName?: string, options?: { expectedOid?: string; confirm?: boolean }) => {
     const currentPath = repo?.path;
-    if (!currentPath || syncBusyRef.current) return;
-    syncBusyRef.current = true;
-    setSyncing(action);
+    if (!currentPath || syncBusyRef.current.has(currentPath) || repoPathRef.current !== currentPath) return;
+    syncBusyRef.current.add(currentPath);
+    const update = (task: TaskSnapshot | null) => setSyncs((prev) => ({ ...prev, [currentPath]: { action, task } }));
+    update(null);
     try {
       const started = await gitApi.startSync(currentPath, action, remoteName, options);
-      setSyncTask(started.task);
-      const finished = await pollTask(started.taskId, started.task, (next) => setSyncTask(next));
+      update(started.task);
+      const finished = await pollTask(started.taskId, started.task, update);
       const stillCurrent = repoPathRef.current === currentPath;
       // If the user switched repositories while this ran, keep the new repo's state
       // and don't surface a toast that appears to belong to the new repo.
@@ -295,31 +311,45 @@ export default function App() {
         }
       }
     } catch (caught) { if (repoPathRef.current === currentPath) toast(caught instanceof Error ? caught.message : '同步失败', 'error'); }
-    finally { syncBusyRef.current = false; setSyncing(null); setSyncTask(null); }
+    finally {
+      syncBusyRef.current.delete(currentPath);
+      setSyncs((prev) => {
+        const next = { ...prev };
+        delete next[currentPath];
+        return next;
+      });
+    }
     if (repoPathRef.current === currentPath) await refresh();
   }, [repo?.path, refresh, toast]);
   const cancelSync = useCallback(async () => {
     const current = syncTask;
-    if (!current || current.status !== 'running') return;
+    const path = repo?.path;
+    if (!path || !current || current.status !== 'running') return;
     try {
       const result = await gitApi.cancelTask(current.id);
-      setSyncTask(result.task);
+      setSyncs((prev) => prev[path]?.task?.id === current.id ? { ...prev, [path]: { action: prev[path].action, task: result.task } } : prev);
+      if (repoPathRef.current !== path) return;
       if (result.task.cancelOutcome === 'not-cancellable') {
         toast(result.task.phaseMessage || '本地快进正在完成，无法中途取消。', 'info');
       }
-    } catch (caught) { toast(caught instanceof Error ? caught.message : '取消任务失败', 'error'); }
-  }, [syncTask, toast]);
+    } catch (caught) { repoToast(caught instanceof Error ? caught.message : '取消任务失败', 'error'); }
+  }, [repo?.path, syncTask, repoToast, toast]);
   const handleToastDismiss = useCallback((id: number) => setToasts((current) => current.filter((item) => item.id !== id)), []);
   if (booting) {
     return <div className="splash" role="status" aria-label="正在启动 Gitrail"><div className="splash__mark"><LogoMark size={48} /></div><span className="splash__word"><Wordmark /></span><p>正在展开版本航线…</p><span className="splash__bar"><i /></span></div>;
   }
   if (!repo) {
     const boot = bootstrapInfo ?? { version: '版本暂不可用', recents: [], defaultRepo: null, demoPresent: false };
-    return <><LandingPage bootstrap={boot} theme={themeState} setTheme={changeTheme} onOpened={handleOpened} initialNotice={landingNotice || boot.stateNotice || null} serviceOnline={serviceOnline} onRetry={retryConnection} /><ToastStack toasts={toasts} onDismiss={handleToastDismiss} /></>;
+    return <><LandingPage bootstrap={boot} theme={themeState} setTheme={changeTheme} onOpened={handleOpened}
+      initialPath={failedPath} onForgot={(path) => {
+        setBootstrapInfo((previous) => previous ? { ...previous, recents: previous.recents.filter((item) => item.path !== path) } : previous);
+        setLandingNotice(null); setFailedPath('');
+      }}
+      initialNotice={landingNotice || boot.stateNotice || null} serviceOnline={serviceOnline} onRetry={retryConnection} /><ToastStack toasts={toasts.filter((item) => !item.repoPath)} onDismiss={handleToastDismiss} /></>;
   }
   const value = {
-    repo, version, ...updates, openSettings, navigate, viewCommit, focusCommit, clearFocusCommit, toast, openModal, closeModal, confirm,
-    theme: themeState, setTheme: changeTheme, sidebarOpen, setSidebarOpen, openPalette, runSync, syncing, syncTask, cancelSync,
+    repo, version, ...updates, openSettings, navigate, viewCommit, focusCommit, clearFocusCommit, toast: repoToast, openModal, closeModal, confirm,
+    theme: themeState, themePreference, setTheme: changeTheme, sidebarOpen, setSidebarOpen, openPalette, runSync, syncing, syncTask, cancelSync,
     recents: bootstrapInfo?.recents ?? [], switchRepo, openLanding, rollbackReceipt, setRollbackReceipt,
   };
   let page;
@@ -354,9 +384,9 @@ export default function App() {
                 <button type="button" className="text-link" onClick={() => void refresh()} disabled={updates.refreshingRepo}>手动刷新</button>
               </div>
             ) : null}
-            <TaskBanner />
             <ReadOnlyBanner />
             <OperationBanner />
+            <TaskBanner />
             <RollbackBanner />
             <ErrorBoundary key={repo.path + ':' + route}>{page}</ErrorBoundary>
           </div>
@@ -364,7 +394,7 @@ export default function App() {
         <CommandPalette open={paletteOpen} onClose={closePalette} />
         <ModalRoot modal={modal} onClose={closeModal} />
         <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-        <ToastStack toasts={toasts} onDismiss={handleToastDismiss} />
+        <ToastStack key={repo.path} toasts={toasts.filter((item) => item.repoPath === null || item.repoPath === repo.path)} onDismiss={handleToastDismiss} />
       </div>
     </AppContext.Provider>
   );

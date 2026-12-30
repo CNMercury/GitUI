@@ -12,18 +12,18 @@ import { Dropdown, type MenuItem } from '../components/Dropdown';
 import { PageHeader } from '../components/PageHeader';
 
 function BranchesSkeleton() {
-  return <div className="branches-skeleton" aria-label="正在加载分支"><span className="skeleton skeleton--panel" /><span className="skeleton skeleton--panel" /><span className="skeleton skeleton--panel" /><span className="skeleton skeleton--panel" /></div>;
+  return <div className="branches-skeleton" role="status" aria-label="正在加载分支"><span className="skeleton skeleton--panel" /><span className="skeleton skeleton--panel" /><span className="skeleton skeleton--panel" /><span className="skeleton skeleton--panel" /></div>;
 }
 
 export function BranchesPage() {
   const app = useApp();
-  const { repo, version, refresh, toast, confirm, openModal, viewCommit, navigate } = app;
+  const { repo, historyVersion, refresh, toast, confirm, openModal, viewCommit, navigate } = app;
   const [data, setData] = useState<BranchesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const [pending, setPending] = useState<string | null>(null);
-  const currentName = repo.detached ? 'HEAD' : (repo.branch || 'main');
+  const currentName = repo.detached ? 'HEAD（分离）' : (repo.branch || '未命名分支');
   const writeCap = capabilityOf(repo, 'write');
   const createBranchCap = capabilityOf(repo, 'createBranch');
   const mergeCap = capabilityOf(repo, 'merge');
@@ -32,7 +32,7 @@ export function BranchesPage() {
     setLoading(true); setError(null);
     gitApi.branches(repo.path).then((result) => { if (!alive) return; setData(result); setLoading(false); }).catch((caught) => { if (!alive) return; setError(caught instanceof Error ? caught.message : '读取分支失败'); setData(null); setLoading(false); });
     return () => { alive = false; };
-  }, [repo.path, version, tick]);
+  }, [repo.path, historyVersion, tick]);
   async function switchTo(name: string) {
     setPending('switch:' + name);
     try { await gitApi.switchBranch(repo.path, name); toast('已切换到分支 ' + name, 'success'); await refresh(); }
@@ -42,7 +42,7 @@ export function BranchesPage() {
   function merge(branch: BranchInfo) {
     confirm({
       title: '合并 ' + branch.name + ' 到 ' + currentName + '？',
-      description: '将把这条分支的改动整合进当前分支。若两条分支已有分叉，会创建一个合并提交。',
+      description: '来源为 ' + branch.name + '，目标为 ' + currentName + '。若两个分支已有分叉，可能需要解决冲突并创建合并提交。',
       details: <div className="confirm-branch-summary"><span><GitBranch size={14} />{branch.name}</span><code>{branch.hash.slice(0, 7)}</code><small>{branch.subject}</small></div>,
       confirmLabel: '合并分支',
       action: async () => { await gitApi.mergeBranch(repo.path, branch.name, false); toast('已把 ' + branch.name + ' 合并到 ' + currentName, 'success'); await refresh(); },
@@ -61,7 +61,7 @@ export function BranchesPage() {
     const force = !branch.merged;
     confirm({
       title: (force ? '强制删除分支 ' : '删除分支 ') + branch.name + '？',
-      description: force ? '这条分支上有还没有合并进当前分支的提交。强制删除后，这些提交只能从引用日志或远程分支里找回。' : '这条分支已经合并进当前分支，可以安全删除。它的最新提交是 ' + branch.hash.slice(0, 7) + '。',
+      description: force ? '这条分支上有还没有合并进当前分支的提交。强制删除后，这些提交只能从引用日志或远程分支里找回。' : '当前提交已包含这条分支的提交。它的最新提交是 ' + branch.hash.slice(0, 7) + '。',
       details: <p className="confirm-note">删除只会移除本地分支引用，不会删除提交对象或远程分支。</p>,
       tone: 'danger', confirmLabel: force ? '强制删除分支' : '删除分支',
       action: async () => { await gitApi.deleteBranch(repo.path, branch.name, force); toast('已删除分支 ' + branch.name, 'info'); await refresh(); },
@@ -71,10 +71,10 @@ export function BranchesPage() {
     const noWrite = !writeCap.enabled;
     const blockedNote = writeCap.reason || '当前状态下不可用';
     return [
-      { label: '将 ' + currentName + ' 变基到此分支', description: branch.current ? '当前分支不能变基到自身' : noWrite ? blockedNote : '重放当前分支独有的提交', icon: Route, disabled: Boolean(repo.operation) || branch.current || noWrite, onClick: () => rebaseOnto(branch) },
+      { label: '将 ' + currentName + ' 变基到 ' + branch.name, description: branch.current ? '当前分支不能变基到自身' : noWrite ? blockedNote : '重放当前分支独有的提交', icon: Route, disabled: Boolean(repo.operation) || branch.current || noWrite, onClick: () => rebaseOnto(branch) },
       { label: '在时间线查看最新提交', description: branch.hash.slice(0, 7) + ' · ' + branch.subject, icon: GitBranch, onClick: () => viewCommit(branch.hash) },
       { label: '重命名分支', description: noWrite ? blockedNote : '修改本地分支名称', icon: Pencil, disabled: noWrite, onClick: () => openModal({ type: 'rename-branch', oldName: branch.name }) },
-      { label: '删除分支', description: branch.current ? '当前所在分支不能删除，请先切换到其他分支' : noWrite ? blockedNote : branch.merged ? '已合并，可以安全删除' : '仍有未合并的提交', icon: Trash2, danger: true, separatorBefore: true, disabled: branch.current || noWrite, onClick: () => remove(branch) },
+      { label: '删除分支', description: branch.current ? '当前所在分支不能删除，请先切换到其他分支' : noWrite ? blockedNote : branch.merged ? '当前提交已包含这条分支的提交' : '仍有未合并的提交', icon: Trash2, danger: true, separatorBefore: true, disabled: branch.current || noWrite, onClick: () => remove(branch) },
     ];
   }
   function trackRemote(branch: RemoteBranch) {
@@ -86,17 +86,16 @@ export function BranchesPage() {
       action: async () => { await gitApi.checkoutRemote(repo.path, branch.name); toast('已创建并切换到本地分支 ' + branch.branch, 'success'); await refresh(); },
     });
   }
-  const local = data?.local ?? [];
+  const local = [...(data?.local ?? [])].sort((a, b) => Number(b.current) - Number(a.current));
   const remote = data?.remote ?? [];
-  const mergedCount = local.filter((branch) => branch.merged).length;
+  const mergedCount = local.filter((branch) => !branch.current && branch.merged).length;
   return (
     <div className="page branches-page">
       <PageHeader
-        eyebrow="BRANCHES / 分支管理"
         title="分支"
-        description="每条分叉都有来处。创建、切换、合并或变基，所有分支状态一目了然。"
+        description={repo.detached ? "HEAD 已分离，切换到本地分支后可整理提交。" : "合并会更新当前分支，变基会重放当前分支的提交。"}
         actions={<>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
+          <button type="button" className="btn btn--ghost btn--small" onClick={() => void refresh()} disabled={loading}><RefreshCw size={15} className={loading ? 'spin' : ''} />刷新</button>
           <button type="button" className="btn btn--primary btn--small" onClick={() => openModal({ type: 'branch-create', startPoint: repo.head?.hash, startLabel: '当前 HEAD ' + (repo.head?.short || '') })} disabled={!createBranchCap.enabled} title={createBranchCap.reason || '新建分支'}><Plus size={15} />新建分支</button>
         </>}
       />
@@ -111,14 +110,14 @@ export function BranchesPage() {
             <div className="branch-summary__current"><span className="status-dot status-dot--light" /><span>当前分支 <strong>{currentName}</strong></span>{repo.head ? <code>{repo.head.short}</code> : null}</div>
           </div>
           <section className="branches-section" aria-labelledby="local-branches-heading">
-            <div className="section-heading section-heading--row"><div><span className="eyebrow">LOCAL BRANCHES</span><h2 id="local-branches-heading">本地分支<span>{local.length}</span></h2></div><p>切换是即时的。合并与变基前会把影响范围告诉你。</p></div>
+            <div className="section-heading section-heading--row"><div><h2 id="local-branches-heading">本地分支<span>{local.length}</span></h2></div></div>
             {local.length === 0 ? <div className="state-block"><GitBranch size={26} /><strong>还没有本地分支</strong><span>完成第一次提交后，就可以在这里创建和管理分支。</span></div> : (
               <div className="branch-grid">
                 {local.map((branch) => (
                   <article className={cn('branch-card', 'branch-card--tone-' + avatarTone(branch.name), branch.current && 'is-current')} key={branch.name}>
                     <header className="branch-card__head">
                       <span className="branch-card__icon"><GitBranch size={18} /></span>
-                      <div className="branch-card__name"><h3 title={branch.name}>{branch.name}</h3><div className="branch-card__chips">{branch.current ? <span className="chip chip--current">当前分支</span> : null}{branch.merged ? <span className="chip chip--merged">已合并</span> : <span className="chip chip--open">未合并</span>}</div></div>
+                      <div className="branch-card__name"><h3 title={branch.name}>{branch.name}</h3><div className="branch-card__chips">{branch.current ? <span className="chip chip--current">当前分支</span> : null}{!branch.current && (branch.merged ? <span className="chip chip--merged">已合并到 {currentName}</span> : <span className="chip chip--open">未合并</span>)}</div></div>
                     </header>
                     <button type="button" className="branch-card__commit" onClick={() => viewCommit(branch.hash)} title="在时间线中查看"><span><strong>{branch.subject}</strong><small><code>{branch.hash.slice(0, 7)}</code> · {branch.author} · {relativeTime(branch.date)}</small></span></button>
                     <div className="branch-card__sync">
@@ -128,7 +127,8 @@ export function BranchesPage() {
                       {branch.current ? (<span className="branch-card__current-note">HEAD 正在这里</span>) : (
                         <button type="button" className="btn btn--secondary btn--small" onClick={() => { void switchTo(branch.name); }} disabled={pending !== null || !writeCap.enabled} title={writeCap.reason || '切换到 ' + branch.name}>{pending === 'switch:' + branch.name ? <LoaderCircle size={14} className="spin" /> : <ArrowLeftRight size={14} />}切换</button>
                       )}
-                      {!branch.current ? <button type="button" className="btn btn--secondary btn--small" onClick={() => merge(branch)} disabled={pending !== null || !mergeCap.enabled} title={mergeCap.reason || '合并到 ' + currentName}><GitMerge size={14} />合并到 {currentName}</button> : null}
+                      {branch.merged && !branch.current ? <button type="button" className="btn btn--ghost btn--small" onClick={() => viewCommit(branch.hash)}>查看最新提交</button> : null}
+                      {!branch.current && !branch.merged ? <button type="button" className="btn btn--secondary btn--small" onClick={() => merge(branch)} disabled={pending !== null || !mergeCap.enabled} title={mergeCap.reason || '合并到 ' + currentName}><GitMerge size={14} />合并到 {currentName}</button> : null}
                       <Dropdown label={'分支 ' + branch.name + ' 的更多操作'} className="icon-btn icon-btn--bordered" trigger={<MoreHorizontal size={18} />} items={branchMenu(branch)} />
                     </footer>
                   </article>
@@ -138,7 +138,7 @@ export function BranchesPage() {
           </section>
           <section className="paper-panel remote-panel" aria-labelledby="remote-branches-heading">
             <header className="panel-head"><div><span className="section-label">REMOTE BRANCHES</span><h2 id="remote-branches-heading">远程跟踪分支 <span className="panel-count">{remote.length}</span></h2></div><button type="button" className="text-link" onClick={() => navigate('remotes')}>管理远程 <ArrowLeftRight size={13} /></button></header>
-            {remote.length === 0 ? <div className="panel-empty">还没有远程跟踪分支。先在“远程”页添加地址并获取更新；或者，这台仓库只属于你的本地。</div> : (
+            {remote.length === 0 ? <div className="panel-empty">还没有远程跟踪分支。配置远程并获取更新后，这里会显示可跟踪的分支。</div> : (
               <div className="remote-branch-list">
                 {remote.map((branch) => {
                   const localExists = local.some((item) => item.name === branch.branch);

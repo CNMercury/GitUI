@@ -73,7 +73,10 @@
 .recovery-detail__ref { margin: 12px 0 0; overflow-wrap: anywhere; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .recovery-detail__ref code { color: var(--text-2); font-size: 9.5px; }
 
-.recovery-empty { min-height: 260px; }
+.recovery-empty { min-height: 220px; }
+.recovery-rebase-preview { margin-top: 10px; font-size: 13px; color: var(--text-2); }
+.recovery-rebase-preview summary { cursor: pointer; color: var(--moss); font-weight: 650; }
+.recovery-rebase-preview p { padding: 8px 0; overflow-wrap: anywhere; }
 .recovery-empty-inline { display: flex; align-items: center; gap: 9px; padding: 15px 16px; border: 1px dashed var(--border-strong); border-radius: 14px; background: var(--surface); color: var(--muted); font-size: 12px; line-height: 1.55; }
 .recovery-empty-inline svg { flex: 0 0 auto; color: var(--moss); }
 .recovery-skeleton { display: flex; flex-direction: column; gap: 11px; }

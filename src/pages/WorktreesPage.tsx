@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  AlertTriangle, CheckCircle2, CircleAlert, FolderGit2, FolderOpen, GitBranch, GitFork, Info,
+  AlertTriangle, CheckCircle2, CircleAlert, Copy, FolderGit2, FolderOpen, GitBranch, GitFork, Info,
   LoaderCircle, Lock, Plus, RefreshCw, ShieldCheck, Trash2, Unlink,
 } from 'lucide-react';
 import { ApiError, gitApi } from '../api';
@@ -9,6 +9,7 @@ import { PageHeader } from '../components/PageHeader';
 import { ModalShell } from '../components/Modal';
 import { capabilityOf } from '../lib/capabilities';
 import { cn } from '../lib/format';
+import { copyText } from '../lib/hooks';
 import type { BranchInfo, RepoInfo, WorktreeInfo, WorktreesResponse } from '../types';
 
 const WORKTREE_PATH_MAX = 1024;
@@ -508,17 +509,16 @@ export function WorktreesPage() {
     });
   }
 
-  const worktrees = data?.worktrees ?? [];
+  const worktrees = [...(data?.worktrees ?? [])].sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent));
   const linkedCount = worktrees.filter((item) => !item.isMain).length;
   const dirtyCount = worktrees.filter((item) => item.dirty === true).length;
   return (
     <div className="page worktrees-page">
       <PageHeader
-        eyebrow="WORKTREES / 工作树管理"
         title="工作树"
-        description="同一个仓库，多个独立工作目录。查看每个工作树的路径、分支、HEAD、锁定与工作区状态；新建、移除和清理都不会改变当前窗口所在仓库。"
+        description="当前窗口置顶。主工作区和当前工作树均受保护。"
         actions={<>
-          <button type="button" className="btn btn--ghost btn--small" onClick={() => { setTick((value) => value + 1); void refresh(); }} disabled={loading}>
+          <button type="button" className="btn btn--ghost btn--small" onClick={() => void refresh()} disabled={loading}>
             <RefreshCw size={15} className={loading ? 'spin' : ''} aria-hidden="true" />刷新
           </button>
           <button
@@ -544,7 +544,7 @@ export function WorktreesPage() {
       />
 
       {loading && !data ? (
-        <div className="worktrees-skeleton" aria-label="正在加载工作树">
+        <div className="worktrees-skeleton" role="status" aria-label="正在加载工作树">
           <span className="skeleton" /><span className="skeleton" /><span className="skeleton" />
         </div>
       ) : loadError && !data ? (
@@ -577,8 +577,8 @@ export function WorktreesPage() {
 
           <section aria-labelledby="worktrees-heading">
             <div className="section-heading section-heading--row">
-              <div><span className="eyebrow">LINKED WORKTREES</span><h2 id="worktrees-heading">工作树<span>{worktrees.length}</span></h2></div>
-              <p>新建、移除和清理只作用于目标工作树；当前窗口所在仓库不会被自动切换。主工作区始终受保护，不能被移除。</p>
+              <div><h2 id="worktrees-heading">工作树<span>{worktrees.length}</span></h2></div>
+              <p>创建和清理工作树不会自动切换当前窗口。</p>
             </div>
             {worktrees.length === 0 ? (
               <div className="state-block"><GitFork size={26} aria-hidden="true" /><strong>还没有工作树</strong><span>点击页头的“新建工作树”，为一个分支准备独立的工作目录。</span></div>
@@ -611,8 +611,13 @@ export function WorktreesPage() {
                       </header>
 
                       <div className="worktree-card__path">
-                        <span>路径</span>
-                        <code title={worktree.path}>{worktree.path}</code>
+                        <div><span>路径</span>
+                          <button type="button" className="text-link" aria-label={'复制路径 ' + worktree.name} onClick={async () => {
+                            const copied = await copyText(worktree.path);
+                            toast(copied ? '已复制工作树路径' : '无法复制，请选择下方路径手动复制。', copied ? 'success' : 'error');
+                          }}><Copy size={14} />复制路径</button>
+                        </div>
+                        <code title={worktree.path} dir="auto">{worktree.path}</code>
                       </div>
 
                       <dl className="worktree-card__meta">

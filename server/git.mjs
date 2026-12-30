@@ -1,5 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { createHash } from 'node:crypto';
+import { createSearchCache, searchPage } from './search-cache.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -364,7 +366,10 @@ export async function findRepoRoot(inputPath) {
   let stat;
   try {
     stat = await fs.stat(resolved);
-  } catch {
+  } catch (error) {
+    if (error.code === 'EACCES' || error.code === 'EPERM') {
+      throw new GitrailError('无法读取此目录，请检查本机访问权限。', { status: 403, code: 'PATH_DENIED' });
+    }
     throw new GitrailError('路径不存在，请检查路径是否正确。', { status: 404, code: 'PATH_NOT_FOUND' });
   }
   if (!stat.isDirectory()) throw new GitrailError('请选择一个文件夹，而不是文件。', { code: 'NOT_DIRECTORY' });
@@ -374,6 +379,9 @@ export async function findRepoRoot(inputPath) {
   }
   const top = await runGit(resolved, ['rev-parse', '--show-toplevel']);
   const detail = [top.stdout, top.stderr].filter(Boolean).join('\n').trim().slice(0, 2000);
+  if (!top.ok && /permission denied|access is denied|dubious ownership/i.test(detail)) {
+    throw new GitrailError('Git 无法访问此仓库，请核对目录权限与所有者。', { status: 403, code: 'PATH_DENIED', detail });
+  }
   if (!top.ok) throw new GitrailError('此路径不在 Git 仓库中，请输入仓库根目录或其子目录。', { code: 'NOT_A_REPO', detail });
   const root = top.stdout.trim();
   try { return await fs.realpath(root); } catch { return path.resolve(root); }
@@ -788,13 +796,18 @@ export async function getRepoInfo(repo, { includeStatus = false } = {}) {
   };
 }
 
+const REF_FORMAT = '%(refname)%00%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(symref)';
+
 async function readAllRefs(repo, options = {}) {
-  const format = '%(refname)%00%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(HEAD)%00%(symref)';
-  const args = ['for-each-ref', '--format=' + format];
+  const args = ['for-each-ref', '--format=' + REF_FORMAT];
   if (options.mergedInto) args.push('--merged=' + options.mergedInto);
-  const r = await gitOrThrow(repo, args);
+  const r = await gitOrThrow(repo, args, { signal: options.signal });
+  return parseRefs(r.stdout);
+}
+
+function parseRefs(stdout) {
   const map = {};
-  for (const line of r.stdout.split(/\r?\n/)) {
+  for (const line of stdout.split(/\r?\n/)) {
     if (!line) continue;
     const f = line.split('\0');
     const full = f[0], short = f[1], objectType = f[2], objectName = f[3], peeled = f[4], isHead = f[5], symref = f[6];
@@ -926,7 +939,32 @@ function matchesSearchTokens(haystack, tokens) {
   return tokens.every((token) => text.includes(token));
 }
 
+const searchCache = createSearchCache();
+
+// Watch notifications may be coalesced or absent. Validate refs, upstream
+// names and every worktree HEAD directly, including detached checkouts.
+async function searchSnapshot(repo, signal) {
+  const [head, refs, trees] = await Promise.all([
+    runGit(repo, ['rev-parse', '--is-shallow-repository', '--git-common-dir', '--verify', '--quiet', 'HEAD'], { signal }),
+    runGit(repo, ['for-each-ref', '--format=' + REF_FORMAT + '%00%(upstream:short)'], { signal }),
+    runGit(repo, ['worktree', 'list', '--porcelain', '-z'], { signal }),
+  ]);
+  if (![head, refs, trees].every((r) => r.ok && !r.stderr)) return null;
+  const [shallow, common, oid, ...extra] = head.stdout.trimEnd().split(/\r?\n/);
+  if (shallow !== 'false' || !common || extra.length || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(oid)) return null;
+  // Grafts and a shallow boundary can change reachability without moving refs.
+  try { await fs.stat(path.resolve(repo, common, 'info', 'grafts')); return null; }
+  catch (error) { if (error.code !== 'ENOENT') return null; }
+  const revision = createHash('sha256').update(repo).update('\0').update(head.stdout)
+    .update(refs.stdout).update('\0').update(trees.stdout).digest('hex');
+  return { revision, refs: refs.stdout };
+}
+
 export async function searchRepository(repo, options = {}) {
+  return readSearch(repo, options, true);
+}
+
+async function readSearch(repo, options, retry) {
   const query = String(options.q ?? options.query ?? '').trim();
   const tokens = searchTokens(query);
   const scope = options.scope === 'current' ? 'current' : 'all';
@@ -939,18 +977,25 @@ export async function searchRepository(repo, options = {}) {
     totals: { commits: 0, branches: 0, tags: 0, authors: 0, paths: 0 },
   };
   if (tokens.length === 0) return result;
-  const headPresent = await hasHead(repo);
+  const signal = options.signal;
+  const request = { query, scope, skip, limit };
+  const key = createHash('sha256').update(JSON.stringify([scope, mergesOnly, tokens])).digest('hex');
+  const snapshot = await searchSnapshot(repo, signal);
+  const cached = searchCache.read(snapshot?.revision, key, request);
+  if (cached) return cached;
+
+  const headPresent = Boolean(snapshot) || await hasHead(repo);
   if (scope === 'current' && !headPresent) return result;
-  const refs = await readAllRefs(repo, scope === 'current' ? { mergedInto: 'HEAD' } : {});
-  if (scope === 'all' && !headPresent && Object.keys(refs).length === 0) return result;
-  let revArgs;
-  if (scope === 'current') revArgs = ['HEAD'];
-  else {
-    revArgs = ['--exclude=refs/gitrail/*', '--all'];
-    if (headPresent) revArgs.push('HEAD');
-  }
-  const logRes = await runGit(repo, ['log', '--no-show-signature', '--date-order', '--encoding=UTF-8', '--format=' + SEARCH_LOG_FORMAT, '--name-only', '-z', ...revArgs], { maxBuffer: 256 * 1024 * 1024, timeout: 60000 });
-  if (!logRes.ok) throw gitErrorFromResult(logRes);
+  const refs = scope === 'all' && snapshot ? parseRefs(snapshot.refs)
+    : await readAllRefs(repo, { mergedInto: scope === 'current' ? 'HEAD' : null, signal });
+  if (!headPresent && !Object.keys(refs).length) return result;
+  const revArgs = scope === 'current' ? ['HEAD'] : ['--exclude=refs/gitrail/*', '--all', ...(headPresent ? ['HEAD'] : [])];
+  const [logRes, branchData, tags] = await Promise.all([
+    gitOrThrow(repo, ['log', '--no-show-signature', '--date-order', '--encoding=UTF-8', '--format=' + SEARCH_LOG_FORMAT, '--name-only', '-z', ...revArgs],
+      { maxBuffer: 256 * 1024 * 1024, timeout: 60000, signal }),
+    listBranches(repo, { signal, forSearch: true }),
+    listTags(repo, { signal }),
+  ]);
   const allRows = parseSearchHistory(logRes.stdout);
   // Branches and tags remain navigable independently of the commit filter.
   const reachable = new Set(allRows.map((row) => row.hash));
@@ -984,7 +1029,6 @@ export async function searchRepository(repo, options = {}) {
     const { paths: _paths, ...commit } = row;
     matchedCommits.push({ ...commit, matchedFields, matchedPaths });
   }
-  const branchData = await listBranches(repo);
   const branchHits = [];
   for (const branch of branchData.local) {
     const haystack = [branch.name, branch.upstream || '', branch.subject || '', branch.author || '', branch.hash].join('\n');
@@ -997,7 +1041,7 @@ export async function searchRepository(repo, options = {}) {
     if (matchesSearchTokens(haystack, tokens)) branchHits.push({ name: remote.name, hash: remote.hash, current: false, remote: true, remoteName: remote.remote, branch: remote.branch, date: remote.date, author: remote.author, subject: remote.subject, upstream: null });
   }
   const tagHits = [];
-  for (const tag of await listTags(repo)) {
+  for (const tag of tags) {
     const haystack = [tag.name, tag.message || '', tag.targetSubject || '', tag.targetAuthor || '', tag.tagger || '', tag.hash].join('\n');
     if (scope === 'current' && !reachable.has(tag.hash)) continue;
     if (matchesSearchTokens(haystack, tokens)) tagHits.push(tag);
@@ -1009,16 +1053,29 @@ export async function searchRepository(repo, options = {}) {
     .map(([path, count]) => ({ path, count }))
     .filter((entry) => matchesSearchTokens(entry.path, tokens))
     .sort((a, b) => b.count - a.count || a.path.localeCompare(b.path));
-  const total = matchedCommits.length;
-  const page = matchedCommits.slice(skip, skip + limit);
-  const pageRefs = {};
-  for (const commit of page) { if (refs[commit.hash]) pageRefs[commit.hash] = refs[commit.hash]; }
-  return {
-    query, scope, commits: page, refs: pageRefs, total, hasMore: skip + page.length < total, limit, skip,
-    branches: branchHits, tags: tagHits,
+  const full = {
+    commits: matchedCommits, refs, branches: branchHits, tags: tagHits,
     authors: authorHits.slice(0, 20), paths: pathHits.slice(0, 30),
-    totals: { commits: total, branches: branchHits.length, tags: tagHits.length, authors: authorHits.length, paths: pathHits.length },
+    totals: { commits: matchedCommits.length, branches: branchHits.length, tags: tagHits.length, authors: authorHits.length, paths: pathHits.length },
   };
+  if (snapshot) {
+    const after = await searchSnapshot(repo, signal);
+    if (after?.revision !== snapshot.revision) {
+      if (retry && !signal?.aborted) return readSearch(repo, options, false);
+      throw new GitrailError('搜索时仓库引用持续变化，请稍后重新搜索。', { status: 409, code: 'SEARCH_CHANGED' });
+    }
+    full.revision = snapshot.revision;
+    if (!signal?.aborted) searchCache.write(snapshot.revision, key, full);
+  } else {
+    // Uncacheable histories (e.g. shallow clones) can still paginate. Compare
+    // ordered results before appending a page, even if their count is unchanged.
+    const revision = createHash('sha256').update(repo).update('\0');
+    for (const commit of matchedCommits) revision.update(commit.hash).update('\0');
+    for (const ref of [...branchHits, ...tagHits]) revision.update(ref.name).update('\0').update(ref.hash).update('\0');
+    for (const [hash, names] of refNames) revision.update(hash).update(names).update('\0');
+    full.revision = revision.digest('hex');
+  }
+  return searchPage(full, request);
 }
 
 export async function getFileHistory(repo, file, options = {}) {
@@ -1241,11 +1298,11 @@ function parseUpstreamTrack(track) {
   return result;
 }
 
-export async function listBranches(repo) {
+export async function listBranches(repo, { signal, forSearch = false } = {}) {
   const localFmt = '%(refname:short)%00%(objectname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track)%00%(committerdate:iso-strict)%00%(authorname)%00%(subject)';
-  const localRes = await gitOrThrow(repo, ['for-each-ref', '--sort=-committerdate', '--format=' + localFmt, 'refs/heads']);
-  const mergedRes = await runGit(repo, ['branch', '--merged', 'HEAD', '--format=%(refname:short)']);
-  const merged = new Set(mergedRes.ok ? mergedRes.stdout.split(/\r?\n/).filter(Boolean) : []);
+  const localRes = await gitOrThrow(repo, ['for-each-ref', '--sort=-committerdate', '--format=' + localFmt, 'refs/heads'], { signal });
+  const mergedRes = forSearch ? null : await runGit(repo, ['branch', '--merged', 'HEAD', '--format=%(refname:short)'], { signal });
+  const merged = new Set(mergedRes?.ok ? mergedRes.stdout.split(/\r?\n/).filter(Boolean) : []);
   const local = [];
   for (const line of localRes.stdout.split(/\r?\n/)) {
     if (!line) continue;
@@ -1256,7 +1313,7 @@ export async function listBranches(repo) {
   }
   local.sort((a, b) => Number(b.current) - Number(a.current) || String(b.date).localeCompare(String(a.date)));
   const remoteFmt = '%(refname)%00%(refname:short)%00%(objectname)%00%(*objectname)%00%(committerdate:iso-strict)%00%(authorname)%00%(subject)%00%(symref)';
-  const remoteRes = await gitOrThrow(repo, ['for-each-ref', '--sort=-committerdate', '--format=' + remoteFmt, 'refs/remotes']);
+  const remoteRes = await gitOrThrow(repo, ['for-each-ref', '--sort=-committerdate', '--format=' + remoteFmt, 'refs/remotes'], { signal });
   const remote = [];
   for (const line of remoteRes.stdout.split(/\r?\n/)) {
     if (!line) continue;
@@ -2292,9 +2349,9 @@ export async function undoRollback(repo, payload = {}) {
   return { head: oldHead, short: oldHead.slice(0, 7), restoredAutoStash: Boolean(autoStashRef) };
 }
 
-export async function listTags(repo) {
+export async function listTags(repo, { signal } = {}) {
   const fmt = '%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(creatordate:iso-strict)%00%(taggername)%00%(contents:subject)';
-  const r = await gitOrThrow(repo, ['for-each-ref', '--sort=-creatordate', '--format=' + fmt, 'refs/tags']);
+  const r = await gitOrThrow(repo, ['for-each-ref', '--sort=-creatordate', '--format=' + fmt, 'refs/tags'], { signal });
   const tags = [];
   const hashes = new Set();
   for (const line of r.stdout.split(/\r?\n/)) {
@@ -2307,7 +2364,7 @@ export async function listTags(repo) {
     tags.push({ name: f[0], annotated, hash, date: f[4], tagger: f[5] || '', message: (f[6] || '').trim() });
   }
   if (hashes.size > 0) {
-    const rs = await runGit(repo, ['log', '--no-walk=unsorted', '--format=%H%x1f%s%x1f%an%x1f%cI', ...hashes]);
+    const rs = await runGit(repo, ['log', '--no-walk=unsorted', '--format=%H%x1f%s%x1f%an%x1f%cI', ...hashes], { signal });
     const info = new Map();
     if (rs.ok) {
       for (const line of rs.stdout.split(/\r?\n/)) {
@@ -2794,10 +2851,21 @@ export async function createStash(repo, { message = '', includeUntracked = false
   return { hash: after, message: msg, includeUntracked: Boolean(includeUntracked), output: cleanOutput(r) };
 }
 
-export async function stashAction(repo, ref, action) {
+// A new stash renumbers every stash@{n}. Recheck the UI's object ID inside
+// the mutation lock before asking Git to operate on a numbered entry.
+async function checkStash(repo, ref, expectedHash) {
+  if (expectedHash == null) return;
+  const current = await runGit(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', ref]);
+  if (!current.ok || current.stdout.trim() !== expectedHash) {
+    throw new GitrailError('储藏列表已变化，请刷新后重新选择。', { status: 409, code: 'STASH_STALE' });
+  }
+}
+
+export async function stashAction(repo, ref, action, expectedHash) {
   if (!/^stash@\{\d+\}$/.test(String(ref))) throw new GitrailError('无效的储藏记录。', { code: 'INVALID_STASH' });
   if (!['pop', 'apply', 'drop'].includes(action)) throw new GitrailError('未知的储藏操作。', { code: 'INVALID_STASH_ACTION' });
   if (action !== 'drop') await assertNoOperation(repo);
+  await checkStash(repo, ref, expectedHash);
   const r = await runGit(repo, ['stash', action, ref], { allowFail: true, timeout: 60000 });
   if (!r.ok) {
     if (action !== 'drop') {
@@ -2809,12 +2877,14 @@ export async function stashAction(repo, ref, action) {
   return { ref, action, output: cleanOutput(r) };
 }
 
-export async function getStashDiff(repo, ref) {
+export async function getStashDiff(repo, ref, expectedHash) {
   if (!/^stash@\{\d+\}$/.test(String(ref))) throw new GitrailError('无效的储藏记录。', { code: 'INVALID_STASH' });
+  await checkStash(repo, ref, expectedHash);
   let r = await runGit(repo, ['stash', 'show', '--patch', '--include-untracked', '--no-color', '--unified=3', ref]);
   if (!r.ok) r = await runGit(repo, ['stash', 'show', '--patch', '--no-color', '--unified=3', ref]);
   if (!r.ok) throw gitErrorFromResult(r);
   let patch = r.stdout;
+  await checkStash(repo, ref, expectedHash);
   const truncated = patch.length > 400000;
   if (truncated) patch = patch.slice(0, 400000);
   return { ref, patch, truncated };
@@ -2823,7 +2893,11 @@ export async function getStashDiff(repo, ref) {
 export async function getReflog(repo, limit = 80) {
   const fmt = '%H%x1f%h%x1f%gd%x1f%gs%x1f%cd%x1f%an';
   const r = await runGit(repo, ['reflog', 'show', '--date=iso-strict', '--format=' + fmt, '-n', String(Math.min(Math.max(limit, 1), 200)), 'HEAD']);
-  if (!r.ok) return [];
+  if (!r.ok) {
+    const head = await runGit(repo, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    if (head.code === 1) return [];
+    throw gitErrorFromResult(r);
+  }
   const rows = [];
   for (const line of r.stdout.split(/\r?\n/)) {
     if (!line) continue;

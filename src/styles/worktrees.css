@@ -30,7 +30,9 @@
 .worktree-card__chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 3px; }
 
 .worktree-card__path { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.worktree-card__path > span { color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: 0.04em; }
+.worktree-card__path > div { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.worktree-card__path .text-link { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+.worktree-card__path > div > span { color: var(--muted); font-size: 10px; font-weight: 650; letter-spacing: 0.04em; }
 .worktree-card__path code { display: block; padding: 7px 9px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); color: var(--text-2); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; }
 
 .worktree-card__meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
@@ -100,6 +102,12 @@
   .worktree-summary__current { width: 100%; margin-left: 0; }
 }
 @media (max-width: 560px) {
+  .worktree-summary { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; margin-bottom: 10px; }
+  .worktree-summary__current { grid-column: 1 / -1; padding: 7px 8px; }
+  .worktree-summary > div:not(.worktree-summary__current) { padding: 8px; }
+  .worktree-summary__icon { display: none; }
+  .worktrees-page .section-heading--row { margin-top: 12px; }
+  .worktrees-page .page-header__actions > .btn--secondary:disabled { display: none; }
   .worktree-card__meta { grid-template-columns: 1fr; }
   .worktree-hint-card__row { grid-template-columns: 1fr; gap: 1px; }
 }

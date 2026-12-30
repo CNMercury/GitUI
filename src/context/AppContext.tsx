@@ -44,7 +44,8 @@ export interface AppContextValue {
   closeModal: () => void;
   confirm: (options: ConfirmOptions) => void;
   theme: 'light' | 'dark';
-  setTheme: (theme: 'light' | 'dark') => void;
+  themePreference: 'light' | 'dark' | 'system';
+  setTheme: (theme: 'light' | 'dark' | 'system') => void;
   sidebarOpen: boolean;
   setSidebarOpen: (open: boolean) => void;
   openPalette: () => void;

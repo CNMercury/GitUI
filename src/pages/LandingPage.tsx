@@ -3,7 +3,7 @@ import {
   ArrowRight, Check, CircleAlert, CircleCheck, CloudDownload, Command, FolderGit2, FolderOpen, GitBranch,
   GitCommitHorizontal, LoaderCircle, Moon, Plus, ShieldCheck, Sparkles, Sun, Tag,
 } from 'lucide-react';
-import { gitApi } from '../api';
+import { ApiError, gitApi } from '../api';
 import type { Bootstrap, RepoInfo, TaskSnapshot } from '../types';
 import { pollTask } from '../lib/tasks';
 import { cn, relativeTime } from '../lib/format';
@@ -14,6 +14,12 @@ import { LogoMark, Wordmark } from '../components/Logo';
 type LandingTab = 'open' | 'new' | 'clone';
 type Notice = { tone: 'error' | 'success'; message: string };
 const LANDING_TABS: LandingTab[] = ['open', 'new', 'clone'];
+
+function parentPath(path: string) {
+  const index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  if (index < 0) return path;
+  return path.slice(0, index === 0 || path[index - 1] === ':' ? index + 1 : index);
+}
 
 function LandingArt() {
   return (
@@ -75,13 +81,15 @@ function extractDroppedPath(dataTransfer: DataTransfer): { path?: string; error?
 }
 
 export function LandingPage({
-  bootstrap, theme, setTheme, onOpened, initialNotice, serviceOnline = true, onRetry,
+  bootstrap, theme, setTheme, onOpened, onForgot, initialPath, initialNotice, serviceOnline = true, onRetry,
 }: {
   bootstrap: Bootstrap;
   theme: 'light' | 'dark';
   setTheme: (theme: 'light' | 'dark') => void;
   onOpened: (repo: RepoInfo) => void;
   initialNotice?: string | null;
+  initialPath: string;
+  onForgot: (path: string) => void;
   serviceOnline?: boolean;
   onRetry: () => Promise<void>;
 }) {
@@ -103,7 +111,9 @@ export function LandingPage({
   const [dragOver, setDragOver] = useState<LandingTab | null>(null);
   const [cloneElapsed, setCloneElapsed] = useState(0);
   const cloneStatusRef = useRef<HTMLDivElement>(null);
-  const [openPath, setOpenPath] = useState('');
+  const [openPath, setOpenPath] = useState(initialPath);
+  const [failedRecent, setFailedRecent] = useState(initialPath);
+  const canForget = tab === 'open' && failedRecent && recents.some((entry) => entry.path === failedRecent);
   const [newPath, setNewPath] = useState('');
   const [newBranch, setNewBranch] = useState(() => readPreferences().initialBranch);
   const [cloneUrl, setCloneUrl] = useState('');
@@ -122,7 +132,7 @@ export function LandingPage({
 
   function showError(message: string) { setNotice({ tone: 'error', message }); }
   function showSuccess(message: string) { setNotice({ tone: 'success', message }); }
-  function changeTab(next: LandingTab) { if (locked) return; setTab(next); if (serviceOnline) setNotice(null); setDragOver(null); }
+  function changeTab(next: LandingTab) { if (locked) return; setTab(next); setFailedRecent(''); if (serviceOnline) setNotice(null); setDragOver(null); }
 
   function handleTabKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, current: LandingTab) {
     const currentIndex = LANDING_TABS.indexOf(current);
@@ -141,7 +151,7 @@ export function LandingPage({
   function pathFor(kind: LandingTab) { return kind === 'open' ? openPath : kind === 'new' ? newPath : clonePath; }
   function fieldId(kind: LandingTab) { return kind === 'open' ? 'landing-open-path' : kind === 'new' ? 'landing-new-path' : 'landing-clone-path'; }
   function setPathFor(kind: LandingTab, value: string) {
-    if (kind === 'open') setOpenPath(value); else if (kind === 'new') setNewPath(value); else setClonePath(value);
+    if (kind === 'open') { setOpenPath(value); setFailedRecent(''); } else if (kind === 'new') setNewPath(value); else setClonePath(value);
     if (serviceOnline) setNotice(null);
   }
   async function chooseDirectory(kind: LandingTab) {
@@ -182,7 +192,27 @@ export function LandingPage({
     if (!path.trim()) { showError('请输入本地 Git 仓库的路径。'); return; }
     setBusy(source); setNotice(null);
     try { const result = await gitApi.openRepo(path.trim()); onOpened(result.repo); }
-    catch (caught) { showError(caught instanceof Error ? caught.message : '无法打开这个仓库'); }
+    catch (caught) {
+      const value = path.trim();
+      if (caught instanceof ApiError && ['PATH_NOT_FOUND', 'PATH_DENIED', 'NOT_A_REPO', 'NOT_DIRECTORY', 'BARE_REPO'].includes(caught.code)
+        && recents.some((entry) => entry.path === value)) {
+        setTab('open'); setOpenPath(value); setFailedRecent(value);
+        showError(caught.code === 'PATH_NOT_FOUND' ? '找不到原目录，仓库可能已移动。请选择新位置。' : caught.message);
+        requestAnimationFrame(() => document.getElementById('landing-open-path')?.focus());
+      } else showError(caught instanceof Error ? caught.message : '无法打开这个仓库');
+    }
+    finally { setBusy(null); }
+  }
+  async function forgetRecent() {
+    if (!canForget || locked) return;
+    setBusy('forget');
+    try {
+      await gitApi.forgetRepo(failedRecent);
+      onForgot(failedRecent);
+      setFailedRecent('');
+      showSuccess('已从最近列表移除，本地文件没有变化。');
+      requestAnimationFrame(() => document.getElementById('landing-open-path')?.focus());
+    } catch (caught) { showError(caught instanceof Error ? caught.message : '无法更新最近列表。'); }
     finally { setBusy(null); }
   }
   async function submitOpen(event: FormEvent) { event.preventDefault(); await openRepository(openPath, 'open'); }
@@ -243,7 +273,7 @@ export function LandingPage({
         <div className="landing-art__body">
           <div className="landing-art__copy">
             <span className="landing-art__eyebrow"><i />YOUR HISTORY, IN VIEW</span>
-            <h1>把版本历史，<br />变成一条<br /><em>看得见的航线。</em></h1>
+            <div className="landing-art__slogan">把版本历史，<br />变成一条<br /><em>看得见的航线。</em></div>
             <p>Gitrail 把提交、分支与撤销，变成清晰可点击的视觉操作。<br className="landing-br" />代码始终留在你的机器上，每一步都有迹可循。</p>
           </div>
           <LandingArt />
@@ -257,7 +287,7 @@ export function LandingPage({
           <button type="button" className="icon-btn landing-theme" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} aria-label={theme === 'light' ? '切换到深色外观' : '切换到浅色外观'} title={theme === 'light' ? '切换到深色外观' : '切换到浅色外观'}>{theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}</button>
         </div>
         <div className="landing-form-wrap">
-          <div className="landing-access__heading"><span className="eyebrow">START HERE</span><h2>{tab === 'open' ? '打开一个 Git 仓库' : tab === 'new' ? '新建一个 Git 仓库' : '克隆一个远程仓库'}</h2><p>{tab === 'open' ? '输入本地仓库的路径，从系统选择目录，或从最近打开的地方继续。本地核心无需账号；需要协作时，再连接 GitHub。' : tab === 'new' ? '选择一个目录并设置初始分支，Gitrail 会在本机创建新的 Git 仓库。' : '输入远程地址和本地目录，完成克隆后直接进入仓库工作台。'}</p></div>
+          <div className="landing-access__heading"><span className="eyebrow">START HERE</span><h1>{tab === 'open' ? '打开一个 Git 仓库' : tab === 'new' ? '新建一个 Git 仓库' : '克隆一个远程仓库'}</h1><p>{tab === 'open' ? '输入本地仓库的路径，从系统选择目录，或从最近打开的地方继续。本地核心无需账号；需要协作时，再连接 GitHub。' : tab === 'new' ? '选择一个目录并设置初始分支，Gitrail 会在本机创建新的 Git 仓库。' : '输入远程地址和本地目录，完成克隆后直接进入仓库工作台。'}</p></div>
           <div className="landing-tabs" role="tablist" aria-label="仓库来源">
             <button type="button" role="tab" id="landing-tab-open" aria-selected={tab === 'open'} aria-controls="landing-panel" tabIndex={tab === 'open' ? 0 : -1} className={cn(tab === 'open' && 'is-active')} onClick={() => changeTab('open')} onKeyDown={(event) => handleTabKeyDown(event, 'open')} disabled={locked}><FolderOpen size={15} />打开仓库</button>
             <button type="button" role="tab" id="landing-tab-new" aria-selected={tab === 'new'} aria-controls="landing-panel" tabIndex={tab === 'new' ? 0 : -1} className={cn(tab === 'new' && 'is-active')} onClick={() => changeTab('new')} onKeyDown={(event) => handleTabKeyDown(event, 'new')} disabled={locked}><Plus size={15} />新建仓库</button>
@@ -265,11 +295,15 @@ export function LandingPage({
           </div>
           <div id="landing-panel" role="tabpanel" aria-labelledby={'landing-tab-' + tab} className="landing-panel">
             {notice ? <div className={cn('landing-alert', notice.tone === 'success' && 'landing-alert--success')} role={notice.tone === 'error' ? 'alert' : 'status'} aria-atomic="true">{notice.tone === 'error' ? <CircleAlert size={17} aria-hidden="true" /> : <CircleCheck size={17} aria-hidden="true" />}<span>{notice.message}</span></div> : null}
+            {canForget && <div className="recent-recovery">
+              <button type="button" className="text-link" disabled={locked} onClick={() => void forgetRecent()}>从最近列表移除</button>
+              <span>只移除这条记录，保留本地文件。</span>
+            </div>}
             {tab === 'open' ? (
               <form className="landing-form" onSubmit={(event) => { void submitOpen(event); }} aria-busy={busy === 'open'}>
                 <div className={cn('field landing-path-field', dragOver === 'open' && 'is-drag-over')} data-drop-zone="open" {...dropHandlers('open')}>
                   <label htmlFor="landing-open-path">本地仓库路径</label>
-                  <div className="path-picker"><div className="input-with-icon"><FolderGit2 size={17} aria-hidden="true" /><input id="landing-open-path" autoFocus value={openPath} onChange={(event) => setPathFor('open', event.target.value)} placeholder="例如 C:\Projects\my-notes" autoComplete="off" disabled={busyAny} /></div><button type="button" className="path-picker__browse" onClick={() => { void chooseDirectory('open'); }} disabled={locked}>{picking === 'open' ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />}{picking === 'open' ? '选择中…' : '选择目录'}</button></div>
+                  <div className="path-picker"><div className="input-with-icon"><FolderGit2 size={17} aria-hidden="true" /><input id="landing-open-path" autoFocus value={openPath} onChange={(event) => setPathFor('open', event.target.value)} placeholder="例如 C:\Projects\my-notes" autoComplete="off" disabled={busyAny} /></div><button type="button" className="path-picker__browse" onClick={() => { void chooseDirectory('open'); }} disabled={locked}>{picking === 'open' ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <FolderOpen size={15} aria-hidden="true" />}{picking === 'open' ? '选择中…' : canForget ? '重新选择目录' : '选择目录'}</button></div>
                   <small>支持仓库根目录或其任意子目录。Git 会自动识别仓库。也可以把文件夹拖到此区域。</small>
                 </div>
                 <button type="submit" className="btn btn--primary landing-submit" disabled={locked}>{busy === 'open' ? <LoaderCircle size={16} className="spin" /> : <FolderOpen size={16} />}{busy === 'open' ? '正在打开…' : '打开仓库'} <ArrowRight size={15} /></button>
@@ -322,11 +356,11 @@ export function LandingPage({
             {busy === 'demo' ? <LoaderCircle size={17} className="spin" /> : <ArrowRight size={17} />}
           </button>
           <section className="landing-recents" aria-labelledby="recent-heading">
-            <div className="landing-recents__head"><h3 id="recent-heading">最近打开</h3><span>{recents.length} 个仓库</span></div>
+            <div className="landing-recents__head"><h2 id="recent-heading">最近打开</h2><span>{recents.length} 个仓库</span></div>
             {recents.length === 0 ? <p className="landing-recents__empty">还没有最近仓库。输入一个路径，或先载入演示仓库。</p> : recents.slice(0, 4).map((entry) => (
-              <button type="button" className="recent-row" key={entry.path} onClick={() => { void openRepository(entry.path, 'recent:' + entry.path); }} disabled={locked}>
+              <button type="button" className="recent-row" key={entry.path} title={entry.path} onClick={() => { void openRepository(entry.path, 'recent:' + entry.path); }} disabled={locked}>
                 <span className="recent-row__icon"><FolderGit2 size={17} /></span>
-                <span className="recent-row__copy"><strong>{entry.name}</strong><small title={entry.path}>{entry.path}</small></span>
+                <span className="recent-row__copy"><strong>{entry.name}</strong><small dir="rtl"><bdi dir="ltr">{parentPath(entry.path)}</bdi></small></span>
                 <span className="recent-row__time">{entry.lastOpened ? relativeTime(entry.lastOpened) : ''}</span>
                 {busy === 'recent:' + entry.path ? <LoaderCircle size={15} className="spin" /> : <ArrowRight size={15} />}
               </button>

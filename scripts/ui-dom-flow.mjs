@@ -114,7 +114,9 @@ try {
   await waitFor(() => document.querySelectorAll('.flow-stage').length === 4 && document.querySelectorAll('.latest-row').length === 5, 30000, 'overview data');
   ok(document.querySelector('.hero-branch h2').textContent.includes('main'), 'overview hero branch');
   equal(document.querySelectorAll('.branch-mini').length, 3);
-  ok(document.querySelectorAll('.mini-commit').length > 0, 'hero mini timeline rendered');
+  equal(document.querySelectorAll('.mini-commit').length, 0, 'no duplicate commit list');
+  ok(document.querySelector('.hero-actions').textContent.includes('核对暂存内容'), 'staged changes get priority');
+  ok(byText('.flow-stage', '待拉取').textContent.includes('1'), 'upstream direction and count');
   console.log('overview flow stages and recent rows loaded');
 
   clickNav('变更');
@@ -150,6 +152,9 @@ try {
   await waitFor(() => document.querySelectorAll('.remote-branch').length === 2, 30000, 'remote branches');
   ok(document.querySelector('.branch-summary').textContent.includes('当前分支 main'), 'branch summary current');
   ok(document.querySelector('.branch-card.is-current')?.textContent.includes('main'), 'current branch card');
+  ok(document.querySelector('.branch-card').classList.contains('is-current'), 'current branch first');
+  const merged = byText('.branch-card', '已合并到 main');
+  ok(merged && !merged.querySelector('.branch-card__actions').textContent.includes('合并到'), 'merged tip offers navigation instead of redundant merge');
   const moreButton = document.querySelector('.branch-card .icon-btn'); moreButton.click();
   await waitFor(() => Boolean(document.querySelector('.dropdown-menu')), 3000, 'branch dropdown');
   ok(document.querySelectorAll('.dropdown-menu .dropdown-item').length === 4, 'branch menu has 4 items');
@@ -182,7 +187,11 @@ try {
   clickNav('引用日志');
   await waitFor(() => document.querySelectorAll('.reflog-selector').length >= 5, 30000, 'reflog rows');
   ok(document.querySelector('.reflog-selector').textContent === 'HEAD@{0}', 'reflog selector numbering');
-  ok(byText('.reflog-row__actions button', '回到此状态') || document.querySelector('.reflog-current'), 'reflog rollback action exists');
+  ok(byText('.reflog-row__actions button', '预览回退'), 'reflog preview action exists');
+  byText('.reflog-row__actions button', '查看提交').click();
+  await waitFor(() => Boolean(document.querySelector('dialog[open] .diff-view')), 10000, 'inspect reflog commit without resetting');
+  document.querySelector('dialog[open] .modal__close').click();
+  await waitFor(() => !document.querySelector('dialog[open]'), 3000, 'reflog modal closes');
 
   document.querySelector('.top-search').click();
   await waitFor(() => Boolean(document.querySelector('.palette')), 3000, 'command palette');

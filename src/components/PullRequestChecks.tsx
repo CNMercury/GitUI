@@ -29,7 +29,7 @@ function checksErrorText(caught: unknown, fallback: string): string {
 }
 
 /** Read PR/HEAD Checks + commit statuses independently from the G1 detail bundle. */
-export function usePullRequestChecks(repoPath: string, number: number, refreshToken: unknown, authenticated: boolean): PullRequestChecksController {
+export function usePullRequestChecks(repoPath: string, number: number, refreshToken: unknown, authenticated: boolean, enabled: boolean): PullRequestChecksController {
   const [data, setData] = useState<GitHubPullRequestChecksResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -39,6 +39,7 @@ export function usePullRequestChecks(repoPath: string, number: number, refreshTo
   const keyRef = useRef<string>('');
   const requestKey = repoPath + '\u0000' + String(number);
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
     if (keyRef.current !== requestKey) {
       keyRef.current = requestKey;
@@ -58,7 +59,7 @@ export function usePullRequestChecks(repoPath: string, number: number, refreshTo
       setLoading(false);
     });
     return () => { alive = false; };
-  }, [requestKey, refreshToken, authenticated, tick, repoPath, number]);
+  }, [requestKey, refreshToken, authenticated, tick, repoPath, number, enabled]);
 
   function reload() { setMoreError(null); setTick((value) => value + 1); }
 

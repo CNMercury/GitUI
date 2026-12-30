@@ -112,26 +112,46 @@ async function buildJs() {
       warn(warning);
     },
   });
+  const single = process.argv.includes('--single');
   const result = await bundle.generate({
     format: 'es',
-    inlineDynamicImports: true,
+    inlineDynamicImports: single,
+    // No lazy module should import the file that calls createRoot. Hosts may
+    // load that entry with a query suffix or mount it again in another window.
+    manualChunks: single ? undefined : { workspace: [path.join(SRC, 'App.tsx')] },
     entryFileNames: 'index-[hash].js',
-    chunkFileNames: 'chunk-[hash].js',
+    chunkFileNames: '[name]-[hash].js',
+    // Let Rollup hash the final bytes and their dependency graph.
+    plugins: [{
+      name: 'minify-ui',
+      async renderChunk(code) {
+        const result = await minify(code, { module: true, compress: { passes: 1 }, mangle: true, format: { comments: false } });
+        return { code: result.code ?? code, map: null };
+      },
+    }],
     assetFileNames: '[name]-[hash][extname]',
     sourcemap: false,
   });
-  let entry = null;
-  for (const item of result.output) {
-    if (item.type === 'chunk') {
-      const target = path.join(ASSETS, item.fileName);
-      const minified = await minify(item.code, { module: true, compress: { passes: 1 }, mangle: true, format: { comments: false } });
-      fs.writeFileSync(target, minified.code || item.code, 'utf8');
-      if (item.isEntry) entry = item.fileName;
-    }
-  }
   await bundle.close();
+  const chunks = new Map(result.output.filter((item) => item.type === 'chunk').map((item) => [item.fileName, item]));
+  const entry = [...chunks.values()].find((item) => item.isEntry);
   if (!entry) throw new Error('No JavaScript entry emitted');
-  return { name: entry, bytes: fs.statSync(path.join(ASSETS, entry)).size };
+  for (const chunk of chunks.values()) {
+    for (const dependency of [...chunk.imports, ...chunk.dynamicImports]) {
+      if (!chunks.has(dependency)) throw new Error('Missing UI chunk: ' + dependency);
+      if (dependency === entry.fileName) throw new Error('Chunk imports the UI entry: ' + chunk.fileName);
+    }
+    fs.writeFileSync(path.join(ASSETS, chunk.fileName), chunk.code, 'utf8');
+  }
+  const initial = new Set();
+  function visit(chunk) {
+    if (initial.has(chunk)) return;
+    initial.add(chunk);
+    for (const dependency of chunk.imports) visit(chunks.get(dependency));
+  }
+  visit(entry);
+  const bytes = (items) => [...items].reduce((total, chunk) => total + Buffer.byteLength(chunk.code), 0);
+  return { name: entry.fileName, bytes: bytes(initial), total: bytes(chunks.values()), count: chunks.size };
 }
 
 async function main() {
@@ -150,7 +170,7 @@ async function main() {
   console.log('Gitrail UI built');
   console.log('  HTML  dist/index.html');
   console.log('  CSS   assets/' + css.name + '  ' + (css.bytes / 1024).toFixed(1) + ' KB  (' + css.fonts + ' fonts)');
-  console.log('  JS    assets/' + js.name + '  ' + (js.bytes / 1024).toFixed(1) + ' KB');
+  console.log('  JS    assets/' + js.name + '  ' + (js.bytes / 1024).toFixed(1) + ' KiB initial / ' + (js.total / 1024).toFixed(1) + ' KiB total (' + js.count + ' chunks)');
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });

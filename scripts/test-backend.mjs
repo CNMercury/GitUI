@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as g from '../server/git.mjs';
+import { createSearchCache } from '../server/search-cache.mjs';
 import { initRepository, cloneRepository } from '../server/repos.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,6 +44,29 @@ async function expectReject(promise, code) {
   return caught;
 }
 
+console.log('0 · bounded read-only search reuse');
+{
+  const cache = createSearchCache({ maxEntries: 2, maxBytes: 1024, ttl: 5000 });
+  const full = { commits: [{ hash: 'abc', subject: 'first' }], refs: { abc: ['main'] }, totals: { commits: 1 } };
+  const read = (id, version = 'v1') => cache.read(version, id, { skip: 0, limit: 1 });
+  eq(read('a'), null);
+  cache.write('v1', 'a', full);
+  cache.write('v1', 'b', full);
+  read('a').commits[0].subject = 'modified';
+  eq(read('a').commits[0].subject, 'first', 'reads are independent');
+  cache.write('v1', 'c', full);
+  eq(read('b'), null, 'oldest query evicted');
+  cache.write('v1', 'huge', { ...full, commits: [{ hash: 'abc', subject: 'x'.repeat(2000) }] });
+  eq(read('huge'), null, 'oversize entries are not retained');
+  eq(read('a', 'v2'), null, 'version switch invalidates previous keys');
+  cache.write('v1', 'late', full);
+  eq(read('late', 'v2'), null, 'late result cannot replace current snapshot');
+  const short = createSearchCache({ ttl: 1 });
+  short.read('v1', 'a', {});
+  short.write('v1', 'a', full);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  eq(short.read('v1', 'a', { skip: 0, limit: 1 }), null, 'idle entries expire');
+}
 console.log('1 · repository reads');
 {
   const info = await g.getRepoInfo(DEMO);
@@ -331,7 +355,18 @@ console.log('5 · cherry-pick, revert, tags, stashes');
   eq(stashes.length, 1); ok(stashes[0].message.includes('wip: writing roadmap'));
   const diff = await g.getStashDiff(repo, stashes[0].ref);
   ok(diff.patch.includes('roadmap'), 'stash diff includes untracked file');
-  await g.stashAction(repo, stashes[0].ref, 'pop');
+  await write(repo, 'incoming.txt', 'newer stash');
+  await g.createStash(repo, { message: 'another stash', includeUntracked: true });
+  const [newer, original] = await g.listStashes(repo);
+  eq(original.hash, stashes[0].hash);
+  await expectReject(g.getStashDiff(repo, newer.ref, original.hash), 'STASH_STALE');
+  for (const action of ['apply', 'pop', 'drop']) {
+    await expectReject(g.stashAction(repo, newer.ref, action, original.hash), 'STASH_STALE');
+  }
+  eq((await g.listStashes(repo)).length, 2, 'stale actions leave both stashes untouched');
+  eq((await g.getStatus(repo)).files.length, 0, 'stale actions leave the worktree untouched');
+  await g.stashAction(repo, newer.ref, 'drop', newer.hash);
+  await g.stashAction(repo, stashes[0].ref, 'pop', original.hash);
   eq((await g.listStashes(repo)).length, 0);
   eq((await g.getStatus(repo)).files.length, 3);
 }
@@ -503,6 +538,25 @@ console.log('7 · full-refs search, file history and blame (100+ commits)');
   eq(pagedFraction.limit, 10, 'fractional search limit is truncated');
   eq(pagedFraction.skip, 2, 'fractional search skip is truncated');
   eq((await g.searchRepository(repo, { q: '   ' })).totals.commits, 0, 'blank search returns nothing');
+
+  const crossBlock = await g.searchRepository(repo, { q: '  全历史回归样本  ', limit: 21, skip: 95 });
+  const unpaged = await g.searchRepository(repo, { q: '全历史回归样本', limit: 500 });
+  ok(paged.revision && paged.revision === crossBlock.revision, 'stable revision across page boundaries');
+  assert.deepEqual(crossBlock.commits, unpaged.commits.slice(95, 116));
+  assert.deepEqual(Object.keys(crossBlock.refs), crossBlock.commits.filter((row) => unpaged.refs[row.hash]).map((row) => row.hash));
+  eq(crossBlock.total, unpaged.total, 'unaligned page has same total');
+  const mixed = await g.searchRepository(repo, { q: 'W4 路径作者 w4-search-path' });
+  eq(mixed.total, 1, 'tokens can match author and path together');
+  const caseMatch = await g.searchRepository(repo, { q: 'w4   路径作者 W4-search-path' });
+  eq(caseMatch.query, 'w4   路径作者 W4-search-path', 'normalized entries preserve caller spelling');
+  assert.deepEqual(caseMatch.commits, mixed.commits);
+  const controller = new AbortController();
+  controller.abort();
+  await expectReject(g.searchRepository(repo, { q: '全历史回归样本', signal: controller.signal }), 'GIT_CANCELLED');
+  await g.gitOrThrow(repo, ['tag', '-f', 'w4tag-2026', baseHead]);
+  const tagMoved = await g.searchRepository(repo, { q: 'w4tag-2026' });
+  ok(tagMoved.revision !== paged.revision && tagMoved.tags.some((tag) => tag.hash === baseHead), 'moved tag invalidates unchanged ref count');
+  await g.gitOrThrow(repo, ['tag', '-f', 'w4tag-2026', refCommit]);
 
   const archiveTree = (await g.gitOrThrow(repo, ['rev-parse', refCommit + '^{tree}'])).stdout.trim();
   const archiveCommit = (await g.gitOrThrow(repo, ['commit-tree', archiveTree, '-p', refCommit, '-m', 'W4 自定义引用唯一提交'])).stdout.trim();

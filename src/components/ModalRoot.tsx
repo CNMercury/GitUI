@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useState, type FormEvent } from 'react';
 import { AlertTriangle, ArrowRight, CircleAlert, LoaderCircle, RotateCcw, ShieldCheck, Undo2 } from 'lucide-react';
 import { ApiError, gitApi } from '../api';
 import { useApp, type ConfirmOptions, type ModalSpec } from '../context/AppContext';
@@ -6,10 +6,10 @@ import type { CommitTarget } from '../types';
 import { absoluteTime, cn, relativeTime } from '../lib/format';
 import { capabilityOf } from '../lib/capabilities';
 import { ModalShell } from './Modal';
-import { BlameModal, FileHistoryModal } from './FileViews';
-import { RebaseModal, RebaseRecoveryModal } from './RebaseModal';
-import { ForcePushModal } from './ForcePushModal';
-import { BisectModal } from './BisectModal';
+import { deferredView } from './DeferredView';
+
+const AdvancedModal = deferredView<{ modal: ModalSpec; onClose: () => void }>('历史工具',
+  () => import('./AdvancedModal').then((m) => m.AdvancedModal), (props) => props.onClose);
 
 
 
@@ -359,16 +359,10 @@ function RenameBranchModal({ oldName, onClose }: { oldName: string; onClose: () 
 export function ModalRoot({ modal, onClose }: { modal: ModalSpec | null; onClose: () => void }) {
   if (!modal) return null;
   if (modal.type === 'confirm') return <ConfirmModal options={modal} onClose={onClose} />;
-  if (modal.type === 'rebase') return <RebaseModal base={modal.base} startHash={modal.startHash} onClose={onClose} />;
-  if (modal.type === 'rebase-complete') return <RebaseRecoveryModal completion={modal.completion} onClose={onClose} />;
-  if (modal.type === 'bisect') return <BisectModal onClose={onClose} />;
   if (modal.type === 'rollback') return <RollbackModal target={modal.target} onClose={onClose} />;
   if (modal.type === 'branch-create') return <BranchCreateModal startPoint={modal.startPoint} startLabel={modal.startLabel} initialName={modal.initialName} onClose={onClose} />;
   if (modal.type === 'tag-create') return <TagCreateModal target={modal.target} targetLabel={modal.targetLabel} initialName={modal.initialName} onClose={onClose} />;
   if (modal.type === 'stash-create') return <StashCreateModal onClose={onClose} />;
   if (modal.type === 'rename-branch') return <RenameBranchModal oldName={modal.oldName} onClose={onClose} />;
-  if (modal.type === 'file-history') return <FileHistoryModal file={modal.file} rev={modal.rev} revLabel={modal.revLabel} all={modal.all} onClose={onClose} />;
-  if (modal.type === 'blame') return <BlameModal file={modal.file} rev={modal.rev} revLabel={modal.revLabel} onClose={onClose} />;
-  if (modal.type === 'force-push') return <ForcePushModal onClose={onClose} />;
-  return null;
+  return <AdvancedModal modal={modal} onClose={onClose} />;
 }

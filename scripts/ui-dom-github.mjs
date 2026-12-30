@@ -58,7 +58,7 @@ const releases = [
 ];
 let phase = 'anonymous';
 const oauthAuth = { authenticated: true, login: 'octo-oauth', name: 'OAuth User', avatarUrl: null, htmlUrl: 'https://github.com/octo-oauth', source: 'oauth', invalid: false };
-const calls = { overview: 0, session: [], pulls: [], disconnect: 0, push: [], publish: [], oauthStart: [], oauthPoll: 0, oauthCancel: [], releases: [], assets: [], branches: 0 };
+const calls = { overview: 0, sections: [], issueReads: 0, session: [], pulls: [], disconnect: 0, push: [], publish: [], oauthStart: [], oauthPoll: 0, oauthCancel: [], releases: [], assets: [], branches: 0 };
 const latestPulls = [...pulls];
 let pushMode = 'ok';
 let includeReleases = true;
@@ -82,7 +82,17 @@ function overviewPayload() {
 }
 async function mockGitHub(url, init = {}) {
   const method = (init.method || 'GET').toUpperCase();
-  if (method === 'GET' && url.pathname === '/api/github/overview') { calls.overview += 1; return jsonResponse(overviewPayload()); }
+  if (method === 'GET' && url.pathname === '/api/github/overview') {
+    calls.overview += 1;
+    const section = url.searchParams.get('section');
+    calls.sections.push(section);
+    const result = overviewPayload();
+    return jsonResponse({ ...result, issues: [], pullRequests: section === 'pulls' ? result.pullRequests : [], releases: section === 'releases' ? result.releases : [] });
+  }
+  if (method === 'GET' && url.pathname === '/api/github/issues') {
+    calls.issueReads += 1;
+    return jsonResponse({ issues, state: 'open', page: 1, perPage: 10, hasMore: false });
+  }
   if (method === 'GET' && url.pathname === '/api/github/branches') {
     calls.branches += 1;
     return jsonResponse({ remote, defaultBranch: 'main', branches: [{ name: 'main', sha: '1111111', protected: true }, { name: 'feature/github', sha: '2222222', protected: false }, { name: 'docs/github', sha: '3333333', protected: false }], rateLimit: { remaining: 4995, limit: 5000, resetAt: null } });
@@ -90,7 +100,7 @@ async function mockGitHub(url, init = {}) {
   if (method === 'POST' && url.pathname === '/api/github/session') {
     const token = JSON.parse(init.body || '{}').token;
     calls.session.push(token);
-    if (token === 'github_pat_ui_valid_token') { phase = 'session'; return jsonResponse({ ok: true, auth: sessionAuth, rateLimit: { remaining: 4999, limit: 5000, resetAt: null } }); }
+    if (token === 'github_pat_ui_valid_token') { phase = phase === 'noRemote' ? 'noRemoteSession' : 'session'; return jsonResponse({ ok: true, auth: sessionAuth, rateLimit: { remaining: 4999, limit: 5000, resetAt: null } }); }
     return jsonResponse({ error: 'GitHub 凭据无效或已过期，请重新连接 GitHub。', code: 'GITHUB_AUTH_INVALID', detail: null }, 401);
   }
   if (method === 'POST' && url.pathname === '/api/github/disconnect') { calls.disconnect += 1; phase = 'anonymous'; oauthConnected = false; return jsonResponse({ ok: true, auth: anonAuth, rateLimit: null, clearedSession: true }); }
@@ -220,14 +230,23 @@ try {
   ok(document.querySelector('.github-repo__meta').textContent.includes('main'), 'default branch shown');
   ok(document.querySelector('.github-repo__stats').textContent.includes('1.2k'), 'stars are compacted');
   equal(document.querySelectorAll('.github-row--pr').length, 2, 'two pull requests shown');
-  equal(document.querySelectorAll('.github-row--issue').length, 2, 'two issues shown');
+  equal(calls.sections.join(','), 'pulls', 'initial view only asks for PRs');
+  equal(calls.issueReads, 0, 'Issue board is not prefetched');
+  equal(document.querySelectorAll('.github-row--release').length, 0, 'release list deferred');
   ok(document.querySelector('.github-row--pr').textContent.includes('feature/github'), 'PR branch pair shown');
   ok(byText('.github-row--pr', '草稿'), 'draft badge shown');
+  document.querySelector('[data-github-section=issues]').click();
+  await waitFor(() => document.querySelectorAll('.github-row--issue').length === 2, 5000, 'two issues shown');
+  equal(calls.issueReads, 1, 'one paginated request for issues');
+  equal(calls.overview, 1, 'no duplicate overview for issues');
   ok(document.querySelector('.github-row--issue').textContent.includes('docs'), 'issue labels shown');
   ok(!byText('.page-header__actions button', '新建 Pull Request'), 'anonymous users do not get a create button');
   const external = document.querySelector('.github-repo__title a');
   equal(external.getAttribute('target'), '_blank'); equal(external.getAttribute('rel'), 'noopener noreferrer');
   console.log('GitHub repository, stats and lists loaded for anonymous access');
+  document.querySelector('[data-github-section=releases]').click();
+  await waitFor(() => document.querySelectorAll('.github-row--release').length === 3, 5000, 'release section visible');
+  equal(calls.sections.at(-1), 'releases', 'releases loaded on demand');
   equal(document.querySelectorAll('.github-row--release').length, 3, 'three releases shown');
   ok(document.querySelector('.github-releases-head').textContent.includes('版本发布'), 'releases heading shown');
   ok(document.querySelector('.github-releases-head a')?.getAttribute('href')?.endsWith('/releases'), 'all-releases link shown');
@@ -238,6 +257,8 @@ try {
   ok(byText('.github-row--release', '草稿'), 'draft release badge shown');
   ok(!document.querySelector('.github-releases-head').textContent.includes('undefined'), 'release rendering is complete');
   console.log('GitHub release list rendered');
+  document.querySelector('[data-github-section=pulls]').click();
+  await waitFor(() => Boolean(document.querySelector('.github-row--pr')), 5000, 'PR list restored');
 
   const branchPanel = document.querySelector('.github-branch');
   ok(branchPanel, 'branch push panel shown');
@@ -337,7 +358,15 @@ try {
   await waitFor(() => Boolean(document.querySelector('.github-empty')), 10000, 'empty GitHub remote state');
   ok(document.querySelector('.github-empty').textContent.includes('还没有关联 GitHub'), 'no-remote explanation shown');
   ok(document.querySelector('.github-empty').textContent.includes('git remote add origin https://github.com/<owner>/<repo>.git'), 'remote setup command shown');
-  ok(byText('.github-empty__actions button', '前往远程仓库'), 'remote page shortcut shown');
+  ok(byText('.github-empty__actions button', '关联已有仓库'), 'remote page shortcut shown');
+  byText('.github-empty__actions button', '发布新仓库').click();
+  await waitFor(() => Boolean(document.querySelector('dialog[open] #github-token')), 4000, 'publishing asks for auth first');
+  ok(document.querySelector('dialog[open]').textContent.includes('环境变量仍保留'), 'credential clearing scope explained before sign-in');
+  setInputValue(document.querySelector('#github-token'), 'github_pat_ui_valid_token');
+  document.querySelector('dialog[open] button[type="submit"]').click();
+  await waitFor(() => document.querySelector('.github-account__name')?.textContent.includes('@octo-user'), 8000, 'signed in without publishing');
+  equal(calls.publish.length, 0, 'sign-in never creates a repository');
+  ok(!document.querySelector('dialog[open]'), 'login returns to explicit publish choice');
   console.log('No-remote empty state passed');
 
   phase = 'error';
@@ -354,7 +383,7 @@ try {
   byText('.page-header__actions button', '刷新').click();
   await waitFor(() => Boolean(document.querySelector('.github-empty')), 10000, 'authenticated no-remote state');
   ok(document.querySelector('.github-account__name')?.textContent.includes('@octo-user'), 'account remains authenticated for publishing');
-  const publishTrigger = byText('.github-empty__actions button', '发布到 GitHub');
+  const publishTrigger = byText('.github-empty__actions button', '发布新仓库');
   ok(publishTrigger && !publishTrigger.disabled, 'publish action is available for an authenticated non-empty repo');
   ok(document.querySelector('.github-empty__publish-note')?.textContent.includes('main'), 'publish note names the current branch');
   publishTrigger.click();
@@ -383,6 +412,8 @@ try {
 
 
   // ---- Release 创建与产物上传 ----
+  document.querySelector('[data-github-section=releases]').click();
+  await waitFor(() => Boolean(document.querySelector('.github-releases-head__publish')), 5000, 'publish release controls loaded on demand');
   const publishReleaseTrigger = document.querySelector('.github-releases-head__publish');
   ok(publishReleaseTrigger && publishReleaseTrigger.textContent.includes('发布版本'), 'authenticated users can publish a GitHub Release');
   ok(document.querySelector('.github-releases-card').textContent.includes('Gitrail-1.2.0-win-x64.zip'), 'existing release assets are listed');

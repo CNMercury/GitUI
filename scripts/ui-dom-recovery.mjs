@@ -148,7 +148,7 @@ try {
   const restoreButton = buttonByText(document.querySelector('.recovery-card--backup'), '恢复此备份');
   ok(restoreButton && !restoreButton.disabled, 'restore button enabled'); restoreButton.click();
   await waitFor(async () => (await repoInfo()).head.hash === initialHeadOne, 30000, 'HEAD restored after recovery centre restore');
-  await waitFor(() => document.body.textContent.includes('目前没有可恢复的回退备份'), 20000, 'backup consumed and empty state shown');
+  await waitFor(() => Boolean(document.querySelector('.recovery-list, .recovery-empty')) && !document.querySelector('[data-backup-ref]'), 20000, 'backup consumed and empty state shown');
   const restored = await repoInfo();
   equal(restored.counts.staged, 1, 'staged change restored'); equal(restored.counts.unstaged, 1, 'unstaged change restored'); equal(restored.counts.untracked, 1, 'untracked file restored');
   equal(statusSignature(await statusInfo()), initialStatus, 'exact pre-rollback status restored');
@@ -168,7 +168,7 @@ try {
   const freshRestore = buttonByText(document.querySelector('.recovery-card--backup'), '恢复此备份');
   ok(freshRestore && !freshRestore.disabled, 'fresh restore button enabled'); freshRestore.click();
   await waitFor(async () => (await repoInfo()).head.hash === initialHeadOne, 30000, 'HEAD restored after refresh');
-  await waitFor(() => document.body.textContent.includes('目前没有可恢复的回退备份'), 20000, 'fresh backup consumed');
+  await waitFor(() => Boolean(document.querySelector('.recovery-list, .recovery-empty')) && !document.querySelector('[data-backup-ref]'), 20000, 'fresh backup consumed');
   equal(statusSignature(await statusInfo()), initialStatus, 'refreshed page restores staged/unstaged/untracked exactly');
 
   console.log('3 · dirty worktree is refused without overwriting, then allowed after cleanup');
@@ -194,7 +194,7 @@ try {
   guardedButton = buttonByText(document.querySelector('.recovery-card--backup'), '恢复此备份');
   guardedButton.click();
   await waitFor(async () => (await repoInfo()).head.hash === initialHeadOne, 30000, 'restore after cleanup');
-  await waitFor(() => document.body.textContent.includes('目前没有可恢复的回退备份'), 20000, 'cleanup backup consumed');
+  await waitFor(() => Boolean(document.querySelector('.recovery-list, .recovery-empty')) && !document.querySelector('[data-backup-ref]'), 20000, 'cleanup backup consumed');
   equal(statusSignature(await statusInfo()), initialStatus, 'dirty guard test did not lose original changes');
 
   console.log('4 · switch repository from the sidebar -> stays on recovery centre and restores repo-two');
