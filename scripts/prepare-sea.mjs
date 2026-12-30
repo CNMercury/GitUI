@@ -21,6 +21,7 @@ export function prepareSea() {
   const files = walk(DIST);
   for (const file of files) {
     const key = path.relative(DIST, file).split(path.sep).join('/');
+    if (key === '.gitrail-ui') continue;
     assets[key] = file;
   }
   if (!assets['index.html']) throw new Error('dist/index.html missing — run the UI build first');

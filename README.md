@@ -6,13 +6,31 @@ Gitrail 1.5.2 是一套本地运行的 Git 可视化管理工具：用时间线�
 用分支卡片管理分叉，用三栏工作区完成暂存、差异审阅与提交。界面完整中文化，仓库数据与本地历史留在本机，
 由真实 Git CLI 驱动；本地功能不要求账号，GitHub 协作是可选连接。
 
-## 直接运行（Windows EXE，无需 Node.js）
+## 验收当前源码
+
+Windows 用户安装好 Git 和 Node.js（含 npm）后，可以双击项目根目录的 **[start-gitrail.cmd](start-gitrail.cmd)**。首次启动需要联网安装依赖。界面构建完成且服务就绪后，浏览器会打开本次启动的地址。请保持终端窗口开启，使用 `Ctrl+C` 停止服务。
+
+也可以在项目根目录的终端运行以下命令。
+
+```powershell
+npm install          # 首次运行或依赖有变化时执行
+npm start -- --open  # 在默认浏览器打开当前项目
+```
+
+- `npm start` 会检查前端源码和 `dist/` 的内容。源码更新、缺少文件或产物不匹配时，会自动执行与 `npm run build` 相同的类型检查和构建。省略 `--open` 可只在终端打印访问地址。直接运行 `node server/index.mjs` 会跳过构建检查。
+- 默认从 4173 开始选择端口。不同构建、不同目录或独立版占用该端口时，使用终端打印的 **源码版** 地址。旧书签和已打开的标签页仍可能指向旧服务。用 `npm start -- --port 4390` 可固定端口，端口被占用时会提示失败。
+- 持续修改源码时运行 `npm run dev`，打开 Vite 打印的 `http://127.0.0.1:5173/`。页面支持热更新，开发接口由同一次启动自动连接。
+- 验收变更页时，打开有改动的仓库，点击“变更”（`#/changes`），关闭“自动换行”并选择含长行的文件。可以直接拖动差异区底部的横向滚动条。切换长短文件时，外框高度保持稳定，差异内容在面板内滚动。
+
+## 运行已打包版本（Windows EXE，无需 Node.js）
+
+**合并源码不会更新已经生成的 EXE。** `release/` 和 `dist/` 都是本地构建产物。要让 EXE 包含本次修改，需要在 Windows 上用 Node.js 24 运行 `npm run build:exe`，该命令会替换 `release/Gitrail.exe`。
 
 **[release/Gitrail.exe](release/Gitrail.exe)** 是自包含的 Windows x64 可执行程序，已内嵌 Node 运行时、Express API、
 全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.5.2-win-x64.zip`。
 
 1. 双击 **release/Gitrail.exe**（首次启动约需 1–2 秒）；
-2. 程序只在 `127.0.0.1` 启动本地服务，并自动打开默认浏览器，地址为 `http://127.0.0.1:4173`；
+2. 程序只在 `127.0.0.1` 启动本地服务，并自动打开默认浏览器，默认地址为 `http://127.0.0.1:4173`；
 3. 在起始页输入任意本地 Git 仓库路径（或从最近仓库选择），即可开始管理。
 4. 保持控制台窗口打开；关闭它或按 `Ctrl+C` 即停止服务。
 
@@ -30,22 +48,17 @@ Gitrail.exe --help           # 查看帮助
 ```
 
 - 默认端口 4173 被其他程序占用时，会自动尝试后续端口；
-- 检测到**同版本** Gitrail 已在运行会直接打开已有地址；检测到**旧版本**占用默认端口时，会自动换用下一个端口；
+- 从当前源码重新打包的 EXE 仅在构建和运行配置相符时复用已有服务。旧版 EXE 可能只检查版本号，建议先关闭旧窗口；
 - EXE 运行状态保存在 `%APPDATA%\Gitrail\state.json`；“载入演示仓库”会在 `%APPDATA%\Gitrail\demo` 中生成演示仓库；
 - 目标 Git 仓库原地使用，不会被复制或移动。
 
-从源码运行（开发/自定义）：
+其他开发命令
 
 ```bash
-npm install
 npm run demo      # 可选：重建 Aster Notes 演示仓库（22 个提交 / 3 条分支 / 3 个标签）
 npm run build     # TypeScript 类型检查 + 生产构建
-npm start         # http://127.0.0.1:4173
 npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24）
 ```
-
-源码开发模式（Vite HMR + API 热重启，仅普通终端）：`npm run dev` → `http://127.0.0.1:5173`。
-`start-gitrail.cmd` 仍可用于源码版一键启动；如果它之前用普通权限启动过旧版服务，请先关闭旧窗口再体验新 EXE。
 
 ## 1.5.2 GitHub 连接持久化
 
@@ -130,7 +143,7 @@ npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24�
   采用 roving tabindex，Tab 不会在 22 个提交行间反复停留。
 - **错误边界**：页面局部渲染异常时显示友好的恢复面板，不再整页白屏；仓库数据不受影响。
 - **可访问性**：新增“跳到主要内容”skip link、只读状态 live region、更明显的 `:focus-visible` 焦点反馈与提示；
-- **独立 EXE 体验**：SEA 单文件、内嵌资源、自定义应用图标与文件版本信息、自动打开浏览器、端口回退、同版本实例探测与旧版本端口避让；
+- **独立 EXE 体验**：SEA 单文件、内嵌资源、自定义应用图标与文件版本信息、自动打开浏览器、端口回退、当前构建实例探测与其他实例端口避让；
 - **启动界面**：`--help` / `--version`、启动横幅（地址、数据目录、说明）与 `Ctrl+C` 停止提示；
 - **文档与测试**：新增 readonly DOM 流程、键盘导航断言、EXE 构建流水线与发布说明。
 
@@ -296,7 +309,7 @@ build-exe/              EXE 构建中间产物
 release/                Gitrail.exe、便携 ZIP、README.txt、SHA256SUMS.txt
 demo-repo/              Aster Notes 演示仓库（真实分支、合并、标签、远程、未提交改动）
 demo-origin.git/        演示仓库的本地裸远程
-dist/                   已构建前端（npm start 直接读取）
+dist/                   已构建前端（npm start 会检查并按需更新）
 ```
 
 ### 后端接口概览
@@ -328,12 +341,12 @@ dist/                   已构建前端（npm start 直接读取）
 
 ```bash
 npm run demo                 # 干净 checkout 先补齐 gitignored 的 demo-repo / demo-origin.git
-npm test                     # 后端总回归：22 个套件，4915 项检查
+npm test                     # 后端总回归，22 个套件
 npm run build                # tsc --noEmit + 生产 UI 构建
 node scripts/check-css.mjs   # CSS 解析
-# 先启动当前源码构建的服务，然后：
-UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all     # 21 条 happy-dom 界面流程，1372 项
-UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:a11y    # 真实 Chrome / axe 可访问性 E2E，177 项
+# 在另一个终端运行 npm start，将下方端口替换为本次启动的实际端口
+UI_TEST_BASE=http://127.0.0.1:4173 npm run test:ui:all     # 21 条 happy-dom 界面流程
+npm run test:ui:a11y         # 自启隔离服务，检查 Chrome 布局、滚动和可访问性
 ```
 
 2026-12-28 在 Windows 源码环境验证 1.5.0 发布候选：`npm test` 的 22 个后端/后段专项套件（4855 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 177 项通过；`npm run build`、`npm run build:exe` 与 `node scripts/check-css.mjs` 通过。生成后的 1.5.0 EXE 通过 `--version`、文件版本元数据、隔离端口启动（`/api/health` 返回 `version=1.5.0`、`bundled=true`）与 ZIP 解压哈希校验。真实 Chrome 在 640 / 390 CSS px 下遍历主要页面无横向页面溢出，axe 无新增违规（timeline 的既有 `label-content-name-mismatch` 基线保留）；200% 场景使用 640 CSS px 等效布局，不是浏览器缩放菜单。

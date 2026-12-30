@@ -59,7 +59,8 @@
 .diff-panel__meta > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .diff-totals { display: inline-flex; flex: 0 0 auto; gap: 6px; }
 .diff-totals b { font-weight: 650; }
-.diff-panel__body { flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; padding: 11px 11px 14px; }
+/* Keep absolute screen-reader labels inside the same scrollport as their lines. */
+.diff-panel__body { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; overflow-y: auto; padding: 11px 11px 14px; }
 .diff-empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 410px; padding: 60px 24px; text-align: center; }
 .diff-empty-state__icon { display: grid; place-items: center; width: 60px; height: 60px; margin-bottom: 3px; border-radius: 18px; background: var(--success-soft); color: var(--success); }
 .diff-empty-state h2 { font-size: 18px; }
@@ -216,9 +217,13 @@
   .conflict-versions .conflict-pane__head { min-height: 0; }
 }
 
-.changes-layout { display: grid; grid-template-columns: clamp(220px, 20%, 276px) minmax(0, 1fr) clamp(280px, 26.7%, 344px); gap: 12px; align-items: stretch; }
-.changes-page { --viewport: calc(100dvh / var(--ui-font-scale, 1)); --work-height: max(260px, calc(var(--viewport) - 148px)); }
-.changes-layout > .paper-panel { display: flex; flex-direction: column; min-width: 0; height: var(--work-height); overflow: hidden; }
+/* Use the space left by the toolbar and any repository notices. Diff content
+   must never determine the height of the grid or its sibling panels. */
+.app-content:has(.changes-page), .changes-page { display: flex; flex-direction: column; flex: 1 0 0px; min-height: 0; }
+.app-content:has(.changes-page) > *, .changes-page > * { flex-shrink: 0; }
+.changes-page { --viewport: calc(100dvh / var(--ui-font-scale, 1)); }
+.changes-layout { display: grid; flex: 1 0 260px; min-height: 0; grid-template-rows: minmax(0, 1fr); grid-template-columns: clamp(220px, 20%, 276px) minmax(0, 1fr) clamp(280px, 26.7%, 344px); gap: 12px; align-items: stretch; }
+.changes-layout > .paper-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .changes-layout :is(.file-panel__head, .diff-panel__head, .commit-panel__head) { display: flex; flex: none; align-items: center; gap: 8px; min-height: 56px; padding: 9px 13px; border-bottom: 1px solid var(--border); }
 .changes-layout h2 { font-size: 16px; font-weight: 720; margin: 0; }
 .changes-layout .btn--tiny { min-height: 29px; padding-inline: 9px; font-size: 12px; }
@@ -245,12 +250,12 @@
 .diff-panel .diff-panel__meta .wrap-toggle { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; padding: 2px 6px; border-radius: 6px; }
 .diff-panel .wrap-toggle[aria-pressed=true] { background: var(--moss-soft); }
 .diff-panel .file-options { width: 30px; height: 30px; }
-.diff-panel .diff-panel__body:not(.diff-panel__body--conflict) { overflow: auto; padding: 0; container-type: inline-size; }
+.diff-panel .diff-panel__body:not(.diff-panel__body--conflict) { overflow: auto; padding: 0; }
 .diff-panel__body:focus-visible { outline-offset: -3px; }
 .diff-panel__body > .diff-view > .diff-file { border: 0; border-radius: 0; }
-/* The panel body owns both scroll axes for ordinary diffs. */
+/* Scroll both axes on the body. Measure sticky headers inside the scrollbar. */
 .diff-panel__body > .diff-view:not(.diff-window) > .diff-file { overflow: visible; }
-.diff-panel__body > .diff-view:not(.diff-window) .diff-scroll { overflow: visible; container-type: normal; }
+.diff-panel__body > .diff-view:not(.diff-window) .diff-scroll { overflow: visible; }
 .diff-panel__body > .diff-view .diff-hunk__lines { padding: 0; }
 .diff-panel .diff-scroll { container-type: inline-size; }
 /* Keep hunk actions visible while scrolling across a long line of code. */
@@ -332,17 +337,39 @@
   .commit-footer .form-error { max-height: 46px; }
   .file-summary { padding-block: 5px; }
 }
-.changes-page:not([data-layout=wide]) { --work-height: max(320px, calc(var(--viewport) - 210px)); }
+.changes-page[data-layout=wide] .changes-layout { margin-bottom: 2px; }
 .changes-page:not([data-layout=wide]) .skeleton--commit,
 .changes-page[data-layout=single] .skeleton--diff { display: none; }
-.changes-page[data-layout=split] .changes-layout { grid-template-columns: clamp(220px, 26%, 280px) minmax(0, 1fr); }
-.changes-page[data-layout=single] .changes-layout { grid-template-columns: minmax(0, 1fr); }
+.changes-page[data-layout=split] .changes-layout { flex-basis: 315px; grid-template-columns: clamp(220px, 26%, 280px) minmax(0, 1fr); }
+.changes-page[data-layout=single] .changes-layout { flex-basis: 384px; grid-template-columns: minmax(0, 1fr); }
 [data-layout=single] [data-step=files] .diff-panel,
 [data-layout=single] [data-step=diff] .file-panel,
 .changes-page:not([data-layout=wide]) .commit-panel:not(.is-open) { display: none; }
 .commit-launch { position: sticky; bottom: 0; z-index: 5; grid-column: 1 / -1; display: flex; justify-content: flex-end; padding: 4px 0 max(8px, env(safe-area-inset-bottom)); background: var(--bg); }
 .commit-launch .btn { min-width: 240px; min-height: 44px; }
 [data-layout=single] .commit-launch .btn { width: 100%; }
+/* In short windows the sticky commit button would cover the diff scrollbar. */
+@media (max-height: 620px) {
+  .app-content:has(.changes-page) { padding-block: 6px; }
+  .changes-page .page-header { margin-bottom: 6px; min-height: 32px; }
+  .changes-page .page-header h1 { font-size: 20px; }
+  .changes-page .page-header__copy { flex-direction: row; align-items: center; gap: 8px; min-width: 0; }
+  .changes-page .page-header p { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .changes-page .page-header__actions .btn { min-height: 32px; }
+  .changes-page[data-layout=single] .changes-layout { flex-basis: 346px; }
+  .changes-layout { row-gap: 6px; }
+  .commit-launch { position: static; padding-top: 0; }
+  .changes-page :is(.diff-panel__meta, .hunk-selection-bar) { padding-block: 3px; min-height: 36px; }
+  .changes-page .diff-panel__head { min-height: 42px; padding-block: 4px; }
+  .changes-page .back-files { min-height: 30px; padding-block: 2px; }
+}
+@media (max-height: 480px) {
+  .app-main:has(.changes-page) .topbar { height: 44px; }
+  .changes-page[data-layout=split] .changes-layout { flex-basis: 302px; }
+  .changes-page .diff-panel .hunk-selection-bar__actions { width: auto; margin-left: auto; }
+  .changes-page .diff-window__hint { padding-block: 1px 3px; }
+  .changes-page .diff-window__tools { padding-top: 3px; }
+}
 .has-commit-drawer { overflow: hidden; }
 body:has(.changes-page) .toast-stack { right: auto; left: 50%; top: 10px; bottom: auto; transform: translateX(-50%); }
 body.has-commit-drawer .toast-stack { z-index: 89; }
@@ -365,4 +392,13 @@ body.has-commit-drawer .toast-stack { z-index: 89; }
   .diff-panel .diff-hunk__header--selectable { gap: 3px 6px; }
   .diff-panel .diff-hunk__range { flex-basis: 86px; }
   .conflict-banner { margin: 8px; }
+}
+@media (max-width: 355px) {
+  .diff-panel .diff-panel__path { flex-basis: 44px; }
+  .diff-panel__path > svg { display: none; }
+  .diff-panel .diff-panel__actions .btn { padding-inline: 5px; }
+  .diff-panel .hunk-selection-bar__actions .btn { padding-inline: 3px; gap: 2px; }
+}
+@container (max-width: 300px) {
+  .diff-panel .diff-hunk__range { flex-basis: 36px; }
 }

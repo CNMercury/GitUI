@@ -223,15 +223,16 @@ console.log('4 · GitHub token stays in the temporary child environment');
   eq(configuredRemote, 'https://github.com/octo/demo.git', 'configured remote is the GitHub HTTPS URL');
   const token = 'ghp_forcelease_test_token_1234567890';
   const base64Token = Buffer.from('x-access-token:' + token, 'utf8').toString('base64');
+  const inherited = Number(process.env.GIT_CONFIG_COUNT || 0);
   const authEnv = buildGitHubAuthEnv(configuredRemote, token);
-  ok(authEnv.GIT_CONFIG_VALUE_0.startsWith('AUTHORIZATION: basic '), 'GitHub auth header is prepared through temporary environment config');
+  ok(authEnv['GIT_CONFIG_VALUE_' + inherited].startsWith('AUTHORIZATION: basic '), 'GitHub auth header is prepared through temporary environment config');
   const invocation = buildForcePushInvocation({
     remoteName: 'origin', upstreamRef: 'refs/heads/main', expectedOid: preview.lease.oid,
     remoteUrl: configuredRemote, token,
   });
-  eq(invocation.env.GIT_CONFIG_COUNT, '1', 'force push invocation carries the temporary Git config env');
-  eq(invocation.env.GIT_CONFIG_KEY_0, 'http.https://github.com/.extraheader');
-  ok(invocation.env.GIT_CONFIG_VALUE_0.startsWith('AUTHORIZATION: basic '), 'authorization header is passed through env, not argv');
+  eq(invocation.env.GIT_CONFIG_COUNT, String(inherited + 1), 'force push appends one temporary Git config entry');
+  eq(invocation.env['GIT_CONFIG_KEY_' + inherited], 'http.https://github.com/.extraheader');
+  eq(invocation.env['GIT_CONFIG_VALUE_' + inherited], 'AUTHORIZATION: basic ' + base64Token, 'authorization header is passed through env, not argv');
   eq(invocation.args[0], '-c', 'credentials are kept local to the push invocation');
   eq(invocation.args[1], 'credential.helper=');
   eq(invocation.args[2], 'push');

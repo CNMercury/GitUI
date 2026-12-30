@@ -15,6 +15,8 @@ function indexPatch(parsed: ParsedPatch, hideHeader?: boolean) {
   const changes: number[] = [];
   const selectable: number[] = [];
   let lines = 0;
+  let widthSample = '';
+  let columns = 0;
   for (const file of parsed.files) {
     if (!hideHeader || parsed.files.length > 1) rows.push({ kind: 'file', file });
     if (!file.hunks.length) rows.push({ kind: 'binary', file });
@@ -27,12 +29,18 @@ function indexPatch(parsed: ParsedPatch, hideHeader?: boolean) {
         if (change) selectable.push(rows.length);
         previousChange = change;
         rows.push({ kind: 'line', file, line, hunkIndex, lineIndex });
+        // A wide line can be outside the mounted rows. Pick a sample by
+        // approximate columns, then let the browser measure it in the real font.
+        if (line.kind !== 'meta' && line.text.length * 2 > columns) {
+          const width = line.text.replace(/[\t\u2e80-\u9fff\uac00-\ud7af\uff01-\uff60]/g, '  ').length;
+          if (width > columns) { columns = width; widthSample = line.text; }
+        }
         lines++;
       });
     });
   }
   const estimates = Float64Array.from(rows, (row) => row.kind === 'line' ? 27 : 38);
-  return { rows, changes, selectable, lines, estimates };
+  return { rows, changes, selectable, lines, estimates, widthSample };
 }
 
 function rowText(row: Row) {
@@ -48,7 +56,7 @@ export function WindowedDiff({ className, parsed, patch, selection, hideFileHead
   truncated: boolean;
   wrapped: boolean;
 }) {
-  const { rows, changes, selectable, lines, estimates } = useMemo(() => indexPatch(parsed, hideFileHeader), [parsed, hideFileHeader]);
+  const { rows, changes, selectable, lines, estimates, widthSample } = useMemo(() => indexPatch(parsed, hideFileHeader), [parsed, hideFileHeader]);
   const [raw, setRaw] = useState(false);
   const [query, setQuery] = useState('');
   const [match, setMatch] = useState<{ index: number } | null>(null);
@@ -181,6 +189,11 @@ export function WindowedDiff({ className, parsed, patch, selection, hideFileHead
               return <div key={index} data-diff-row={index} role="listitem" aria-posinset={index + 1} aria-setsize={rows.length}
                 className={index === hits[cursor] ? 'diff-window__hit' : undefined}>{renderRow(row, index === hits[cursor] ? query : undefined)}</div>;
             })}
+            {!wrapped && widthSample && (
+              <div className="diff-line diff-window__measure" aria-hidden="true">
+                <span className="diff-text">{widthSample}</span>
+              </div>
+            )}
           </div>
         </div>
       )}

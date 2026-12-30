@@ -1,5 +1,6 @@
 import express from 'express';
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -51,22 +52,25 @@ const oauthStateReady = (async () => {
 })();
 
 const argv = process.argv.slice(IS_SEA ? 1 : 2);
+const devMode = !IS_SEA && process.env.GITRAIL_DEV === '1';
 let port = Number(process.env.PORT) || 4173;
 let portExplicit = Boolean(process.env.PORT);
 let defaultRepo = process.env.GITRAIL_REPO || '';
 let noOpen = process.env.GITRAIL_NO_OPEN === '1';
+let autoOpen = IS_SEA;
 let showHelp = false;
 let showVersion = false;
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === '--port' && argv[i + 1]) { port = Number(argv[++i]) || port; portExplicit = true; }
   if (argv[i] === '--repo' && argv[i + 1]) defaultRepo = argv[++i];
   if (argv[i] === '--no-open') noOpen = true;
+  if (argv[i] === '--open') autoOpen = true;
   if (argv[i] === '--help' || argv[i] === '-h') showHelp = true;
   if (argv[i] === '--version' || argv[i] === '-v') showVersion = true;
 }
 if (showVersion) { console.log(APP_VERSION); process.exit(0); }
 if (showHelp) {
-  console.log('Gitrail ' + APP_VERSION + ' — 本地 Git 可视化工作台\n\n用法：\n  Gitrail.exe [选项]\n  node server/index.mjs [选项]\n\n选项：\n  --port <number>   指定本地端口（默认 4173；被占用时自动尝试下一个可用端口）\n  --repo <path>     启动后自动打开指定仓库\n  --no-open         启动后不自动打开浏览器（EXE 默认打开）\n  --version         显示版本号\n  --help            显示这段帮助\n\n数据目录：' + DATA_DIR + '\nGitHub 账号授权：设置 GITHUB_OAUTH_CLIENT_ID（OAuth App Client ID，需启用 Device Flow），或在“连接 GitHub”弹窗中填写。\n服务只监听 127.0.0.1，不会暴露到局域网。');
+  console.log('Gitrail ' + APP_VERSION + ' — 本地 Git 可视化工作台\n\n用法：\n  Gitrail.exe [选项]\n  node server/index.mjs [选项]\n\n选项：\n  --port <number>   固定本地端口（省略时从 4173 起自动选择）\n  --repo <path>     启动后自动打开指定仓库\n  --open            在服务就绪后打开实际访问地址\n  --no-open         启动后不自动打开浏览器（EXE 默认打开）\n  --version         显示版本号\n  --help            显示这段帮助\n\n数据目录：' + DATA_DIR + '\nGitHub 账号授权：设置 GITHUB_OAUTH_CLIENT_ID（OAuth App Client ID，需启用 Device Flow），或在“连接 GitHub”弹窗中填写。\n服务只监听 127.0.0.1，不会暴露到局域网。');
   process.exit(0);
 }
 
@@ -302,7 +306,7 @@ app.get('/api/events', wrap(async (req, res) => {
 
 
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, name: 'Gitrail', version: APP_VERSION, bundled: IS_SEA, dataDir: DATA_DIR, time: new Date().toISOString() });
+  res.json({ ok: true, name: 'Gitrail', version: APP_VERSION, bundled: IS_SEA, instanceId, dataDir: DATA_DIR, time: new Date().toISOString() });
 });
 
 app.get('/api/bootstrap', wrap(async (req, res) => {
@@ -918,6 +922,26 @@ if (IS_SEA && seaModule && typeof seaModule.getAssetKeys === 'function') {
 }
 const hasBundledUi = IS_SEA && bundledAssetKeys.includes('index.html');
 
+// Two checkouts (or a checkout and an EXE) can have the same version. Capture
+// the running build once, before later edits to the files on disk.
+function instanceFingerprint() {
+  const hash = createHash('sha256').update(JSON.stringify([APP_VERSION, IS_SEA, process.execPath, APP_ROOT, DATA_DIR, defaultRepo]));
+  if (IS_SEA) {
+    const { size, mtimeMs } = fs.statSync(process.execPath);
+    hash.update(size + ':' + mtimeMs);
+    if (hasBundledUi) hash.update(Buffer.from(seaModule.getAsset('index.html')));
+  } else {
+    const dir = path.resolve(path.dirname(process.argv[1]), '..', 'server');
+    for (const name of fs.readdirSync(dir).filter((name) => name.endsWith('.mjs')).sort()) {
+      hash.update(name).update(fs.readFileSync(path.join(dir, name)));
+    }
+    const html = path.join(distDir, 'index.html');
+    if (fs.existsSync(html)) hash.update(fs.readFileSync(html));
+  }
+  return hash.digest('hex');
+}
+const instanceId = devMode ? null : instanceFingerprint();
+
 function sendBundledAsset(res, key, asset) {
   const ext = path.extname(key).toLowerCase();
   const contentTypes = {
@@ -934,7 +958,9 @@ function sendBundledAsset(res, key, asset) {
   res.status(200).send(asset);
 }
 
-if (hasBundledUi) {
+if (devMode) {
+  app.get('/', (_req, res) => res.type('text/plain').send('Gitrail 开发接口已启动。请打开终端显示的 Vite 前端地址。'));
+} else if (hasBundledUi) {
   app.use((req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     if (req.path.startsWith('/api')) return next();
@@ -991,7 +1017,7 @@ app.use((err, req, res, next) => {
 
 async function existingGitrailInfo(candidatePort) {
   try {
-    const response = await fetch('http://127.0.0.1:' + candidatePort + '/api/health', { signal: AbortSignal.timeout(1200) });
+    const response = await fetch('http://127.0.0.1:' + candidatePort + '/api/health', { redirect: 'error', signal: AbortSignal.timeout(1200) });
     if (!response.ok) return null;
     const data = await response.json();
     return data && data.name === 'Gitrail' ? data : null;
@@ -1009,7 +1035,7 @@ function listenOnce(candidatePort) {
 }
 
 function openBrowser(url) {
-  if (noOpen) return;
+  if (noOpen || !autoOpen) return;
   try {
     const command = process.platform === 'win32' ? 'cmd.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
     const args = process.platform === 'win32' ? ['/d', '/c', 'start', '', url] : [url];
@@ -1023,7 +1049,6 @@ async function startServer() {
   const firstPort = port;
   const candidates = portExplicit ? [firstPort] : Array.from({ length: 21 }, (_, index) => firstPort + index);
   let lastError = null;
-  let olderVersionFound = null;
   for (let index = 0; index < candidates.length; index++) {
     const candidatePort = candidates[index];
     try {
@@ -1032,35 +1057,26 @@ async function startServer() {
       console.log('');
       console.log('  Gitrail ' + APP_VERSION + ' · 本地 Git 工作台');
       console.log('  ────────────────────────────────────────────');
-      console.log('  已启动   ' + url);
+      console.log((devMode ? '  开发接口 ' : IS_SEA ? '  独立版   ' : '  源码版   ') + url);
       console.log('  数据目录 ' + DATA_DIR);
       if (defaultRepo) console.log('  默认仓库 ' + defaultRepo);
-      if (candidatePort !== firstPort) console.log('  端口 ' + firstPort + (olderVersionFound ? ' 正被旧版本 Gitrail ' + olderVersionFound + ' 占用' : ' 已被占用') + '，已自动改用 ' + candidatePort + '。');
+      if (candidatePort !== firstPort) console.log('  端口 ' + firstPort + ' 已被占用，已自动改用 ' + candidatePort + '。');
       console.log('  关闭此窗口或按 Ctrl+C 可停止服务。');
       console.log('');
-      if (IS_SEA && !noOpen) openBrowser(url);
-      return;
+      openBrowser(url);
+      return url;
     } catch (error) {
       lastError = error;
-      if (error && error.code === 'EADDRINUSE') {
+      if (error?.code !== 'EADDRINUSE') break;
+      if (!portExplicit && instanceId) {
         const existing = await existingGitrailInfo(candidatePort);
-        if (existing && existing.version === APP_VERSION) {
+        if (existing?.instanceId === instanceId && existing.version === APP_VERSION && existing.bundled === IS_SEA) {
           const url = 'http://127.0.0.1:' + candidatePort;
-          console.log('检测到同版本 Gitrail 已在运行：' + url);
-          if (IS_SEA && !noOpen) openBrowser(url);
-          process.exit(0);
-        }
-        if (existing) {
-          olderVersionFound = existing.version || '未知版';
-          if (portExplicit) {
-            console.error('端口 ' + candidatePort + ' 正被旧版本 Gitrail ' + olderVersionFound + ' 占用。请先关闭旧窗口，或省略 --port 以自动使用下一个可用端口。');
-            process.exitCode = 1;
-            return;
-          }
-          continue;
+          console.log('当前构建的 Gitrail 已在运行，使用 ' + url);
+          openBrowser(url);
+          return url;
         }
       }
-      if (!error || error.code !== 'EADDRINUSE') break;
     }
   }
   console.error('[gitrail] 无法启动服务：' + (lastError && lastError.message ? lastError.message : '未知错误'));
@@ -1069,4 +1085,4 @@ async function startServer() {
 }
 
 process.on('SIGINT', () => { console.log(''); console.log('Gitrail 已停止。'); process.exit(0); });
-startServer();
+export const serverReady = startServer();

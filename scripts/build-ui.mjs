@@ -7,6 +7,7 @@ import { nodeResolve } from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
 import ts from 'typescript';
 import { minify } from 'terser';
+import { recordUiBuild, uiSourceId } from './build.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
@@ -155,18 +156,21 @@ async function buildJs() {
 }
 
 async function main() {
+  const sourceId = uiSourceId();
   fs.rmSync(DIST, { recursive: true, force: true });
   fs.mkdirSync(ASSETS, { recursive: true });
   const css = buildCss();
   const js = await buildJs();
   const publicDir = path.join(ROOT, 'public');
-  if (fs.existsSync(publicDir)) fs.cpSync(publicDir, DIST, { recursive: true });
+  // Node 24 on Windows can abort during cpSync in a non-ASCII checkout.
+  if (fs.existsSync(publicDir)) await fs.promises.cp(publicDir, DIST, { recursive: true });
   let html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const marker = '<script type="module" src="/src/main.tsx"></script>';
   if (!html.includes(marker)) throw new Error('index.html entry marker not found');
   html = html.replace('</head>', '    <link rel="stylesheet" href="/assets/' + css.name + '" />\n  </head>');
   html = html.replace(marker, '<script type="module" src="/assets/' + js.name + '"></script>');
   fs.writeFileSync(path.join(DIST, 'index.html'), html, 'utf8');
+  if (!process.argv.includes('--single')) recordUiBuild(sourceId);
   console.log('Gitrail UI built');
   console.log('  HTML  dist/index.html');
   console.log('  CSS   assets/' + css.name + '  ' + (css.bytes / 1024).toFixed(1) + ' KB  (' + css.fonts + ' fonts)');

@@ -127,7 +127,9 @@ export function useDiffWindow(estimates: Float64Array, wrapped: boolean, raw: bo
       update(target);
     });
     observer.observe(node);
-    for (const row of Array.from(code.children)) observer.observe(row);
+    for (const row of Array.from(code.children)) {
+      if (row.hasAttribute('data-diff-row')) observer.observe(row);
+    }
     return () => observer.disconnect();
   }, [layout, range, raw, wrapped]);
 

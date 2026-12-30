@@ -242,6 +242,43 @@ async function checkNoOverflow(label) {
   return info;
 }
 
+async function checkChangesViewport(repo) {
+  // Only the last line is wide. In a windowed diff it starts outside the DOM.
+  for (const count of [1, 150, 1200]) {
+    const lines = count === 1 ? 'short' : 'line\n'.repeat(count - 1) + 'wide line '.repeat(32);
+    fs.writeFileSync(path.join(repo, 'change-' + count + '.txt'), lines + '\n');
+  }
+  await setViewport(1366, 768);
+  await goHash('#/changes', '.file-row');
+  let baseline;
+  for (const count of [1, 150, 1200, 1]) {
+    const file = 'change-' + count + '.txt';
+    const selector = JSON.stringify('.file-row[title="' + file + '"]');
+    await cdpRef.waitFor('document.querySelector(' + selector + ') !== null');
+    await cdpRef.eval('document.querySelector(' + selector + ').click()');
+    await cdpRef.waitFor(`document.querySelector('.diff-panel__path strong')?.title === '${file}'
+      && !!document.querySelector('.diff-panel__body[aria-busy=false] .diff-line--add')`);
+    const result = await cdpRef.eval(`(() => {
+      const panel = document.querySelector('.diff-panel');
+      const scroller = panel.querySelector('.diff-window__viewport') || panel.querySelector('.diff-panel__body');
+      const rect = scroller.getBoundingClientRect();
+      const initial = [scroller.scrollLeft, scroller.scrollTop];
+      scroller.scrollLeft = 120;
+      return {
+        size: [document.documentElement.scrollHeight, document.documentElement.scrollWidth, panel.offsetHeight],
+        initial, left: scroller.scrollLeft, top: scroller.scrollTop,
+        inside: rect.bottom <= innerHeight && rect.bottom <= panel.getBoundingClientRect().bottom,
+        vertical: scroller.scrollHeight > scroller.clientHeight
+      };
+    })()`);
+    baseline ??= result.size;
+    equal(result.size.join(','), baseline.join(','), '切换文件保持页面与面板尺寸 ' + file);
+    check(result.initial.join(',') === '0,0' && result.inside, '差异从左上角开始且底边可见 ' + file);
+    if (count > 1) check(result.vertical && result.left === 120 && result.top === 0, '首屏可独立横向滚动 ' + file);
+  }
+  pass('变更页切换长短文件保持高度，普通和按需渲染的差异均可从顶部横向滚动');
+}
+
 async function scanAxe(name, selector = null) {
   const target = selector ? 'document.querySelector(' + JSON.stringify(selector) + ')' : 'document';
   const expression = '(async()=>{const target=' + target + '; if(!target) return {missing:true}; const result=await axe.run(target,{runOnly:{type:"tag",values:' + JSON.stringify(AXE_TAGS) + '},resultTypes:["violations"]}); return {violations:result.violations.map(v=>({id:v.id,impact:v.impact,help:v.help,helpUrl:v.helpUrl,nodes:v.nodes.map(n=>({target:n.target,html:(n.html||"").slice(0,500),failureSummary:n.failureSummary}))}))};})()';
@@ -493,7 +530,7 @@ async function main() {
   await cdpRef.key('Enter');
   await cdpRef.waitFor('Boolean(document.querySelector(".detail-panel.is-open[role=dialog]"))', 5000, '详情抽屉打开为 dialog');
   await cdpRef.waitFor('document.querySelector(".detail-panel.is-open")?.contains(document.activeElement)', 5000, '详情焦点进入');
-  await sleep(450);
+  await cdpRef.waitFor('!!document.querySelector(".detail-panel.is-open .detail-content")', 15000, '加载提交详情操作项');
   const detailFocus = await focusableInfo('.detail-panel.is-open');
   check(Boolean(detailFocus && detailFocus.activeInside && detailFocus.count >= 3), '详情抽屉焦点位于内部且具备操作项');
   for (let index = 0; index < detailFocus.count; index += 1) {
@@ -573,6 +610,8 @@ async function main() {
   await cdpRef.waitFor('!document.querySelector("#settings-dialog")', 5000, '恢复偏好后关闭设置');
   await sleep(140);
   pass('字号与密度可恢复默认，初始分支仍保持 trunk');
+
+  await checkChangesViewport(fixture.primary);
 
   log('欢迎页：初始分支偏好与克隆进度');
   await cdpRef.focus('.repo-card');

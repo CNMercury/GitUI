@@ -15,8 +15,12 @@
 .diff-window__hint span:last-child { color: var(--moss); }
 .diff-window .diff-truncated { border-radius: 0; }
 .diff-window .diff-window__viewport, .diff-window__raw { flex: 1 1 auto; min-height: 0; overflow: auto; overflow-anchor: none; position: relative; container-type: inline-size; }
+.diff-window__viewport { scrollbar-gutter: stable; }
+.diff-window__measure { height: 0; overflow: hidden; visibility: hidden; user-select: none; }
+.diff-window__measure .diff-text { grid-column: -2; }
 .diff-window .diff-window__viewport:focus-visible, .diff-window__raw:focus-visible { outline-offset: -3px; }
-.diff-window__raw { margin: 0; padding: 12px; white-space: pre; font: 12px/1.7 var(--font-mono); color: var(--text); }
+.diff-window__raw { margin: 0; padding: 12px; white-space: pre; font: 12px/20px var(--font-mono); color: var(--text); }
+.diff-panel.is-wrapped .diff-window__raw { white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-window .diff-file__header, .diff-window .diff-hunk__header, .diff-window .diff-binary { position: sticky; left: 0; width: 100cqi; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .diff-window .diff-file__header { font-family: var(--font-sans); }
 .diff-window .diff-line .diff-no { padding-inline: 1px 4px !important; font-size: 11px; }
@@ -26,7 +30,7 @@
 .diff-window__hit > * { outline: 2px solid var(--accent); outline-offset: -2px; }
 @container (max-width: 350px) {
   .diff-window__tools { flex-wrap: wrap; gap: 2px; padding-inline: 6px; }
-  .diff-window__search { flex-basis: 100px; }
+  .diff-window__search { flex-basis: 50px; }
   .diff-window__search > svg { display: none; }
   .diff-window__hint { font-size: 11px; padding-inline: 7px; }
 }

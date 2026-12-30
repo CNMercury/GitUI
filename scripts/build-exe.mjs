@@ -22,8 +22,7 @@ function run(command, args) {
 async function main() {
   if (process.platform !== 'win32') throw new Error('Gitrail.exe must be built on Windows.');
   console.log('Building Gitrail ' + APP_VERSION + ' for Windows x64...');
-  run(process.execPath, [path.join(ROOT, 'node_modules', 'typescript', 'bin', 'tsc'), '--noEmit']);
-  run(process.execPath, [path.join(ROOT, 'scripts', 'build-ui.mjs')]);
+  run(process.execPath, [path.join(ROOT, 'scripts', 'build.mjs')]);
   const server = await bundleServer();
   console.log('Bundled server: ' + (server.bytes / 1024 / 1024).toFixed(2) + ' MB');
   prepareSea();
@@ -79,8 +78,8 @@ async function main() {
     '  Windows 10/11 x64；已安装 Git 2.35+ 并可在 PATH 中调用 git。',
     '',
     '提示：',
-    '  - 如果之前用 start-gitrail.cmd 启动过旧版服务，请先关闭它的窗口；',
-    '    新版 Gitrail.exe 检测到同版本已在运行会直接打开现有地址，检测到旧版本则会自动改用下一个端口。',
+    '  - 仅当运行中的实例与当前构建和配置一致时才会复用。默认端口被其他程序占用时会自动换用后续端口。',
+    '    使用 --port 固定端口时，端口被占用会提示失败。请使用本次启动打印的地址。',
     '  - 这是本地工具，没有 Gitrail 账号或云端上传；服务只监听 127.0.0.1。只有主动使用 GitHub 功能时才会连接 GitHub API。',
     '  - 请对需要写入的仓库保留当前 Windows 用户权限（不要在只读目录里暂存/提交）。',
     ''

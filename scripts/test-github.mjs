@@ -359,11 +359,14 @@ console.log('6 · creating pull requests');
 console.log('7 · branch push helper, token auth config and non-forcing guards');
 {
   const token = 'ghp_test_token_1234567890';
+  const inherited = Number(process.env.GIT_CONFIG_COUNT || 0);
   const authEnv = buildGitHubAuthEnv('https://github.com/octo/demo.git', token);
-  eq(authEnv.GIT_CONFIG_COUNT, '1', 'one temporary Git config entry');
-  eq(authEnv.GIT_CONFIG_KEY_0, 'http.https://github.com/.extraheader');
-  ok(authEnv.GIT_CONFIG_VALUE_0.startsWith('AUTHORIZATION: basic '), 'basic auth header is prepared');
-  eq(Buffer.from(authEnv.GIT_CONFIG_VALUE_0.slice('AUTHORIZATION: basic '.length), 'base64').toString('utf8'), 'x-access-token:' + token);
+  eq(authEnv.GIT_CONFIG_COUNT, String(inherited + 1), 'one temporary Git config entry appended');
+  eq(Object.keys(authEnv).length, 3, 'only the count and the new key/value pair are set');
+  eq(authEnv['GIT_CONFIG_KEY_' + inherited], 'http.https://github.com/.extraheader');
+  const header = authEnv['GIT_CONFIG_VALUE_' + inherited];
+  ok(header.startsWith('AUTHORIZATION: basic '), 'basic auth header is prepared');
+  eq(Buffer.from(header.slice('AUTHORIZATION: basic '.length), 'base64').toString('utf8'), 'x-access-token:' + token);
   ok(!JSON.stringify(authEnv).includes(token), 'raw token is not stored in env value');
   eq(Object.keys(buildGitHubAuthEnv('http://github.com/octo/demo.git', token)).length, 0, 'token is never sent over plaintext HTTP');
   eq(Object.keys(buildGitHubAuthEnv('git@github.com:octo/demo.git', token)).length, 0, 'SSH remotes use SSH credentials');
