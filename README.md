@@ -2,7 +2,7 @@
 
 > 把版本历史，变成一条看得见的航线。
 
-Gitrail 1.5.2 是一套本地运行的 Git 可视化管理工具：用时间线整理提交历史，用可点击的节点回退版本，
+Gitrail 1.5.5 是一套本地运行的 Git 可视化管理工具：用时间线整理提交历史，用可点击的节点回退版本，
 用分支卡片管理分叉，用三栏工作区完成暂存、差异审阅与提交。界面完整中文化，仓库数据与本地历史留在本机，
 由真实 Git CLI 驱动；本地功能不要求账号，GitHub 协作是可选连接。
 
@@ -27,7 +27,7 @@ npm start -- --open  # 在默认浏览器打开当前项目
 **合并源码不会更新已经生成的 EXE。** `release/` 和 `dist/` 都是本地构建产物。要让 EXE 包含本次修改，需要在 Windows 上用 Node.js 24 运行 `npm run build:exe`，该命令会替换 `release/Gitrail.exe`。
 
 **[release/Gitrail.exe](release/Gitrail.exe)** 是自包含的 Windows x64 可执行程序，已内嵌 Node 运行时、Express API、
-全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.5.2-win-x64.zip`。
+全部前端资源与字体。也可以直接下载便携压缩包：`release/Gitrail-v1.5.5-win-x64.zip`。
 
 1. 双击 **release/Gitrail.exe**（首次启动约需 1–2 秒）；
 2. 程序只在 `127.0.0.1` 启动本地服务，并自动打开默认浏览器，默认地址为 `http://127.0.0.1:4173`；
@@ -60,13 +60,21 @@ npm run build     # TypeScript 类型检查 + 生产构建
 npm run build:exe # 重新构建 release/Gitrail.exe（需要 Windows + Node 24）
 ```
 
+## 1.5.5 体验与性能优化
+
+- **页面按需加载**：除时间线与变更页外，其余页面改为独立代码块按需加载；首次打开只下载当前所需资源，失败时可单独重试加载。
+- **长差异与时间线更流畅**：变更页的大 diff 仅渲染视口附近的差异行，支持跳转、搜索与键盘操作；时间线拆分加载逻辑，切换范围或搜索时取消过期请求并保留正在阅读的位置。
+- **全历史搜索与自动刷新**：服务端为搜索增加按仓库版本隔离的分页缓存，并在请求关闭时取消 Git 读取；同一仓库的多个刷新监听共享文件监听器，使用尾沿去抖与最大等待，避免持续写入拖住刷新。
+- **提交草稿与并发保护**：提交表单独立渲染，未提交的标题与说明保存在当前标签页会话中，可清空并撤销；提交、回退与储藏操作会校验目标 HEAD / 分支 / 储藏，目标已变化时拒绝覆盖并提示刷新。
+- **启动与实例复用**：`npm start` 根据源码与构建产物摘要决定是否重新构建；打包版按构建、运行时、数据目录等指纹识别兼容实例，默认端口被占用时继续回退，使用 `--port` 固定端口时仍明确提示失败。
+
+完整功能见“产品地图”和“更多能力”，安全边界与已知限制见后文。`release/` 中 1.5.2 及更早的压缩包保留为历史版本。
+
 ## 1.5.2 GitHub 连接持久化
 
 - **账号授权与个人访问令牌都会持久化**：OAuth 设备码授权与个人访问令牌（PAT）验证通过后，写入本机数据目录的 `github-credentials.json`（源码模式为 `<仓库目录>/.gitrail/github-credentials.json`，EXE 模式为 `%APPDATA%\Gitrail\github-credentials.json`；POSIX 下权限 0600，Windows 继承用户目录 ACL，经临时文件原子替换；本地 JSON 文件未额外加密，依赖用户目录权限保护，请勿共享该数据目录）。重启 Gitrail 后自动恢复连接，无需再次授权或粘贴令牌。
 - **断开连接清除本机凭据**：GitHub 账号卡片的“断开连接”会删除保存的令牌，不会在 GitHub 上撤销应用授权（账号授权需到 GitHub 设置 → Applications 自行撤销）。凭据失效时仍显示“已失效”并可通过“清除凭据”移除，不会静默当作已连接。
 - **启动校验与安全边界**：只恢复形状合法的 `oauth` / `session` 凭据；每次读取仍会通过 GitHub `/user` 验证，失效令牌会被标记为无效。令牌不会进入 `state.json`、`/api/bootstrap`、`/api/health`、响应体、日志或 Git 配置；保存或清除失败会返回明确的错误并保持原有连接状态不变。
-
-完整功能见“产品地图”和“更多能力”，安全边界与已知限制见后文。`release/` 中 1.5.1 及更早的压缩包保留为历史版本。
 
 ## 1.5.1 修复与起始页优化
 
@@ -252,9 +260,9 @@ X.509 提交签名、SSH `gpg.ssh.defaultKeyCommand` 签名方式、GPG/SSH 私�
 
 Gitrail.exe 使用 Node.js 24 的 **Single Executable Application（SEA）** 机制构建：
 
-- 约 89.9 MB 的单文件，内含 Node 24 运行时、Rollup 打包后的 Express 服务（约 1.62 MB）以及 16 个前端资源（JS/CSS/字体/favicon/index.html）；
-- 生产前端约 748 KB JS（压缩后）+ 288 KB CSS，字体全部本地内嵌；只有使用 GitHub 功能时才请求 GitHub API；
-- 应用图标与版本资源：`assets/gitrail.ico`、ProductName `Gitrail`、FileVersion `1.5.2.0`；
+- 约 89.9 MB 的单文件，内含 Node 24 运行时、Rollup 打包后的 Express 服务（约 1.63 MB）以及 29 个内嵌资源（14 个 JS 分块、CSS、12 个字体、favicon 与 index.html）；
+- 生产前端首屏约 466 KiB JS + 304 KB CSS，所有 JS 分块合计约 785 KiB；字体全部本地内嵌，非首屏页面按需加载，只有使用 GitHub 功能时才请求 GitHub API；
+- 应用图标与版本资源：`assets/gitrail.ico`、ProductName `Gitrail`、FileVersion `1.5.5.0`；
 - 源码模式数据目录：`<仓库目录>/.gitrail/`；EXE 模式：`%APPDATA%\Gitrail\`；也可用 `GITRAIL_DATA_DIR` 覆盖；
 - GitHub 登录凭据：数据目录下的 `github-credentials.json`（个人访问令牌或 OAuth 访问令牌，仅由 Gitrail 服务端读取；断开连接会删除）；`state.json` 只保存最近仓库与 OAuth Client ID 等非令牌状态；
 - 演示仓库：源码模式在项目根目录；EXE 模式在 `%APPDATA%\Gitrail\demo\`。
@@ -288,7 +296,7 @@ scripts/
   seed-demo.mjs, demo-lib.mjs   重建演示仓库（Aster Notes）
   build-ui.mjs          TypeScript 转译 + Rollup 打包 + 字体/CSS/HTML 生成（不依赖 esbuild 子进程）
   build-server.mjs      用 Rollup 把服务端打包成 CJS SEA 入口
-  prepare-sea.mjs       生成 sea-config.json（16 个内嵌资源）
+  prepare-sea.mjs       生成 sea-config.json（29 个内嵌资源）
   build-exe.mjs         一键：UI → server bundle → SEA blob → 图标/版本 → postject → SHA256
   make-icon.py          Pillow 生成 256px 图标与多尺寸 .ico
   test-backend.mjs      后端 Git 行为测试（在 .test-sandbox 副本中运行）
@@ -355,8 +363,10 @@ npm run test:ui:a11y         # 自启隔离服务，检查 Chrome 布局、滚�
 
 2026-12-29 在 Windows 源码环境验证 1.5.2 发布候选：`npm test` 的 22 个后端/后段专项套件（4915 项）通过；`npm run test:ui:all` 的 21 条界面流程（1372 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 177 项通过；`npm run build`、`npm run build:exe` 与 `node scripts/check-css.mjs` 通过。新增的 GitHub 凭据持久化测试覆盖个人访问令牌与 OAuth 设备码授权落盘、重启恢复、断开清除、损坏/不可读文件回退、保存/清除失败保护与 POSIX 文件权限；隔离服务测试确认保存的令牌不会出现在 `/api/bootstrap`、`/api/health` 与 `state.json`。生成后的 1.5.2 EXE 通过 `--version`（1.5.2）、文件版本元数据（1.5.2.0）、隔离端口启动（`/api/health` 返回 `version=1.5.2`、`bundled=true`）与 ZIP 解压哈希校验；在隔离数据目录预置 `github-credentials.json` 后启动，可观察到持久化凭据被恢复并用于 GitHub 校验（`auth.source=session`），`/api/bootstrap` 与 `/api/health` 不泄露令牌。
 
+2026-12-31 在 Windows 源码环境验证 1.5.5 发布候选：22 个后端/专项套件共 5001 项检查通过；`npm run test:ui:all` 的 21 条界面流程（1415 项）通过；`npm run test:ui:a11y` 的真实 Chrome E2E 191 项通过；`npm run build`、`npm run build:exe` 与 `node scripts/check-css.mjs` 通过。生成后的 1.5.5 EXE 通过 `--version`（1.5.5）、文件版本元数据（1.5.5.0）、隔离端口启动（`/api/health` 返回 `version=1.5.5`、`bundled=true`）与 ZIP 解压哈希校验。
+
 **已知范围外：** Git hooks 管理、多远程同步策略、Git 凭据管理、X.509 签名与私钥托管、LFS 上传/migrate 与编辑后的属性感知暂存、PR auto-merge/管理员绕过/检查重跑等；各条工作流的详细限制见 `docs/` 下的相关契约与集成文档。
-**发布物：** 本次发布为 1.5.2，`release/` 下的 `Gitrail.exe`、`Gitrail-v1.5.2-win-x64.zip`、`README.txt` 与 `SHA256SUMS.txt` 已按本版本重建；1.1.0–1.5.1 的 ZIP 保留为历史版本。`release/` 不参与 Git 跟踪，GitHub Release 附件需另行上传。
+**发布物：** 本次发布为 1.5.5，`release/` 下的 `Gitrail.exe`、`Gitrail-v1.5.5-win-x64.zip`、`README.txt` 与 `SHA256SUMS.txt` 已按本版本重建；1.1.0–1.5.2 的 ZIP 保留为历史版本。`release/` 不参与 Git 跟踪，GitHub Release 附件需另行上传。
 
 `test:ui*` 需要已启动的当前服务（默认 `http://127.0.0.1:4173`，可用 `UI_TEST_BASE` 覆盖）；部分 `ui-dom-*` 测试在未设置 `UI_TEST_BASE` 时会自起随机端口的隔离服务。GitHub 界面测试通过模拟 `/api/github/*` 响应运行，不会访问真实 GitHub 或提交真实 PR。
 
